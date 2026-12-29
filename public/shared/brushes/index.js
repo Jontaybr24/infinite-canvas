@@ -2,17 +2,26 @@
 
 import { BRUSH_FAMILIES, BRUSH_META } from './meta.js';
 import { LINE_BRUSHES } from './line.js';
+import { PRESSURE_BRUSHES } from './pressure.js';
+import { DRY_BRUSHES } from './dry.js';
+import { WET_BRUSHES } from './wet.js';
+import { AIR_BRUSHES } from './air.js';
 import { makeRng } from './rng.js';
 
 const DRAWERS = {
   ...LINE_BRUSHES,
+  ...PRESSURE_BRUSHES,
+  ...DRY_BRUSHES,
+  ...WET_BRUSHES,
+  ...AIR_BRUSHES,
 };
 
 export const BRUSHES = Object.freeze(
-  BRUSH_META.map((meta) => Object.freeze({
-    ...meta,
-    draw: DRAWERS[meta.id] || LINE_BRUSHES.pen,
-  })),
+  BRUSH_META.map((meta) => {
+    const draw = DRAWERS[meta.id];
+    if (!draw) throw new Error(`Missing brush implementation: ${meta.id}`);
+    return Object.freeze({ ...meta, draw });
+  }),
 );
 
 export const BRUSH_MAP = Object.freeze(

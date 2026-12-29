@@ -88,7 +88,8 @@ test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and r
   assert.equal(cam.zoom, 1);
 });
 
-test('all registered brushes draw without throwing and are deterministic per seed', () => {
+test('all 22 brushes are distinct, draw without throwing, and are deterministic per seed', () => {
+  assert.equal(BRUSHES.length, 22);
   const samplePts = [
     { x: 10, y: 10, p: 0.3 },
     { x: 35, y: 22, p: 0.8 },
@@ -96,6 +97,7 @@ test('all registered brushes draw without throwing and are deterministic per see
     { x: 110, y: 40, p: 0.9 },
   ];
   const singlePt = [{ x: 25, y: 25, p: 0.6 }];
+  const signatures = new Set();
 
   for (const brush of BRUSHES) {
     const a = createStubCtx();
@@ -104,6 +106,7 @@ test('all registered brushes draw without throwing and are deterministic per see
     brush.draw(b.ctx, samplePts, { color: '#18181b', opacity: 0.85, width: 12 }, makeRng(987654));
     assert.ok(a.ops.length > 0, `brush ${brush.id} produced no draw ops`);
     assert.deepEqual(a.ops, b.ops, `brush ${brush.id} was not deterministic`);
+    signatures.add(JSON.stringify(a.ops));
 
     // Single-point tap must also succeed
     const s = createStubCtx();
@@ -115,6 +118,7 @@ test('all registered brushes draw without throwing and are deterministic per see
     drawStrokeToCtx(thin.ctx, samplePts, { color: '#18181b', opacity: 1, width: 0.8 }, brush.id, 42);
     assert.ok(thin.ops.length > 0);
   }
+  assert.equal(signatures.size, 22, 'every brush should produce a distinct drawing');
 });
 
 test('no file under public/ mentions admin or theme-color', () => {

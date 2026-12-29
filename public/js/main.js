@@ -8,6 +8,7 @@ import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
 const toolbarWrap = document.getElementById('toolbar-wrap');
+const noticesWrap = document.getElementById('notices-wrap');
 const emptyEl = document.getElementById('empty-state');
 const zoomHintEl = document.getElementById('zoom-hint');
 const galleryLink = document.getElementById('gallery-link');
@@ -15,17 +16,85 @@ const galleryLink = document.getElementById('gallery-link');
 const camera = createCamera();
 const renderer = createRenderer(stageEl, camera);
 
+const UNDO_WINDOW_MS = 10 * 60 * 1000;
 let currentCanvas = null;
 let eventStream = null;
 let localSeq = 1;
-const ownStrokeIds = [];
+const ownStrokes = []; // { id, at }
+let meState = { ink: 1_500_000, inkMax: 1_500_000, refillPerSec: 1_500_000 / 3600, at: Date.now() };
+let toastEl = null;
+let toastTimer = null;
+let isDarkTop = false;
 
 let input = null;
 const toolbar = createToolbar(toolbarWrap, {
   onToggleHand() {
     if (input) input.setHandMode(!input.handMode);
   },
+  onUndo() {
+    handleUndo();
+  },
 });
+
+function showToast(text, durationMs = 4500) {
+  if (!toastEl) {
+    toastEl = document.createElement('div');
+    toastEl.className = 'notice-pill ui-adaptive';
+    toastEl.setAttribute('role', 'status');
+    noticesWrap.appendChild(toastEl);
+  }
+  toastEl.textContent = text;
+  toastEl.classList.toggle('on-dark', isDarkTop);
+  toastEl.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if (toastEl) toastEl.classList.add('hidden');
+  }, durationMs);
+}
+
+function updateMe(me) {
+  if (!me) return;
+  meState = {
+    ink: me.ink,
+    inkMax: me.inkMax || 1_500_000,
+    refillPerSec: me.refillPerSec || (1_500_000 / 3600),
+    at: Date.now(),
+  };
+  tickInkMeter();
+}
+
+function currentInk() {
+  const elapsedSec = Math.max(0, (Date.now() - meState.at) / 1000);
+  return Math.min(meState.inkMax, meState.ink + elapsedSec * meState.refillPerSec);
+}
+
+function tickInkMeter() {
+  toolbar.setInkRatio(currentInk() / meState.inkMax);
+  pruneOwnStrokes();
+}
+
+function pruneOwnStrokes() {
+  const cutoff = Date.now() - UNDO_WINDOW_MS;
+  while (ownStrokes.length > 0 && ownStrokes[0].at < cutoff) ownStrokes.shift();
+  const canUndo = Boolean(currentCanvas && currentCanvas.state === 'open' && ownStrokes.length > 0);
+  toolbar.setUndoEnabled(canUndo);
+}
+
+function formatRefusal(res) {
+  const data = res.data || {};
+  if (res.status === 409) return 'This canvas is complete.';
+  if (data.reason === 'ink') {
+    const mins = Math.max(1, Math.ceil((data.retryAfter || 60) / 60));
+    return `Out of ink. More in ${mins} min.`;
+  }
+  if (data.reason === 'rate') return 'Slow down a moment.';
+  if (data.reason === 'day_strokes' || data.reason === 'day_bytes') {
+    return 'Daily limit reached. More tomorrow.';
+  }
+  return data.error || 'Could not save mark.';
+}
+
+setInterval(tickInkMeter, 1000);
 
 function updateZoomHint() {
   if (!currentCanvas || currentCanvas.state !== 'open') {
@@ -44,23 +113,29 @@ function updateZoomHint() {
 function updateAdaptiveContrast() {
   const { vw, vh } = renderer.size;
   const bottomLum = renderer.sampleLuminance(vw * 0.5, Math.max(0, vh - 40));
+  const topMidLum = renderer.sampleLuminance(vw * 0.5, 32);
   const topRightLum = renderer.sampleLuminance(Math.max(0, vw - 50), 30);
   const darkBottom = bottomLum < 0.45;
+  isDarkTop = topMidLum < 0.45;
   const darkTopRight = topRightLum < 0.45;
   toolbar.updateContrast(darkBottom);
   zoomHintEl.classList.toggle('on-dark', darkBottom);
+  if (toastEl) toastEl.classList.toggle('on-dark', isDarkTop);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
 }
 
 renderer.setContrastHandler(updateAdaptiveContrast);
 
 function applyCanvas(canvas) {
+  const switched = !currentCanvas || !canvas || currentCanvas.id !== canvas.id;
   currentCanvas = canvas;
+  if (switched) ownStrokes.length = 0;
   const isOpen = Boolean(canvas && canvas.state === 'open');
   emptyEl.classList.toggle('hidden', Boolean(canvas));
   toolbar.setVisible(isOpen);
   if (input) input.setReadOnly(!isOpen);
   renderer.setCanvasId(canvas ? canvas.id : null);
+  pruneOwnStrokes();
   updateZoomHint();
   updateAdaptiveContrast();
 }
@@ -72,12 +147,15 @@ async function handleStrokeComplete(payload) {
   renderer.addOptimistic(localId, { id: -localSeq, ...payload });
 
   const res = await postStroke(cid, payload);
+  if (res.data && res.data.me) updateMe(res.data.me);
   if (res.ok && res.data && res.data.stroke) {
     renderer.confirmOptimistic(localId, res.data.stroke);
-    ownStrokeIds.push(res.data.stroke.id);
-    if (ownStrokeIds.length > 100) ownStrokeIds.shift();
+    ownStrokes.push({ id: res.data.stroke.id, at: Date.now() });
+    if (ownStrokes.length > 100) ownStrokes.shift();
+    pruneOwnStrokes();
   } else {
     renderer.rejectOptimistic(localId);
+    showToast(formatRefusal(res));
     if (res.status === 409 && currentCanvas && currentCanvas.id === cid) {
       loadInitialState();
     }
@@ -86,10 +164,16 @@ async function handleStrokeComplete(payload) {
 
 async function handleUndo() {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
-  const id = ownStrokeIds.pop();
-  if (id == null) return;
-  const res = await deleteStroke(id);
-  if (res.ok) renderer.onRemove([id], null);
+  pruneOwnStrokes();
+  const entry = ownStrokes.pop();
+  pruneOwnStrokes();
+  if (!entry) return;
+  const res = await deleteStroke(entry.id);
+  if (res.ok) {
+    renderer.onRemove([entry.id], null);
+  } else if (res.data && res.data.error) {
+    showToast(res.data.error);
+  }
 }
 
 input = createInput(stageEl, camera, renderer, {
@@ -133,6 +217,7 @@ function attachEvents(canvasId) {
 async function loadInitialState() {
   const res = await fetchState();
   if (!res.ok || !res.data) return;
+  if (res.data.me) updateMe(res.data.me);
   applyCanvas(res.data.canvas);
   attachEvents(res.data.canvas ? res.data.canvas.id : null);
 }

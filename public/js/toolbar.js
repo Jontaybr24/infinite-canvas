@@ -1,10 +1,30 @@
-// Slim bottom-center toolbar (brush selector, size, color, hand tool).
+// Slim bottom-center toolbar: 22-brush picker with rendered samples, color/opacity, size, ink level, undo, hand.
 
-import { BRUSHES, getBrush } from '../shared/brushes/index.js';
+import { BRUSHES, BRUSH_FAMILIES, getBrush, makeRng } from '../shared/brushes/index.js';
+import { SWATCHES } from './palette.js';
 
 const DEFAULT_COLOR = '#18181b';
 const DEFAULT_SIZE = 6;
 const SIZE_STEPS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 36, 52, 76, 110, 160];
+
+function renderBrushSample(canvas, brush, color) {
+  const w = 136;
+  const h = 24;
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  const pts = [];
+  const n = 22;
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    const x = 10 + t * (w - 20);
+    const y = h * 0.5 + Math.sin(t * Math.PI * 2) * 5;
+    const p = 0.25 + 0.75 * Math.sin(t * Math.PI);
+    pts.push({ x, y, p });
+  }
+  brush.draw(ctx, pts, { color, opacity: 0.95, width: 5.5 }, makeRng(1337));
+}
 
 export function createToolbar(containerEl, opts) {
   const state = {
@@ -13,8 +33,9 @@ export function createToolbar(containerEl, opts) {
     size: DEFAULT_SIZE,
     opacity: 1,
   };
-
+  const recentColors = [DEFAULT_COLOR];
   let openPanel = null; // null | 'brushes' | 'color'
+  let isDarkTheme = false;
 
   const bar = document.createElement('div');
   bar.className = 'toolbar ui-adaptive';
@@ -29,7 +50,7 @@ export function createToolbar(containerEl, opts) {
   const colorBtn = document.createElement('button');
   colorBtn.type = 'button';
   colorBtn.className = 'tb-btn';
-  colorBtn.setAttribute('aria-label', 'Choose color');
+  colorBtn.setAttribute('aria-label', 'Choose color and opacity');
   const colorDot = document.createElement('span');
   colorDot.className = 'color-dot';
   colorBtn.appendChild(colorDot);
@@ -46,23 +67,59 @@ export function createToolbar(containerEl, opts) {
   sizeVal.className = 'size-val';
   sizeWrap.append(sizeInput, sizeVal);
 
+  const undoBtn = document.createElement('button');
+  undoBtn.type = 'button';
+  undoBtn.className = 'tb-btn';
+  undoBtn.textContent = 'Undo';
+  undoBtn.disabled = true;
+  undoBtn.setAttribute('aria-label', 'Undo last stroke');
+
   const handBtn = document.createElement('button');
   handBtn.type = 'button';
   handBtn.className = 'tb-btn';
   handBtn.textContent = 'Hand';
-  handBtn.setAttribute('aria-label', 'Hand tool (pan)');
+  handBtn.setAttribute('aria-label', 'Hand tool');
 
-  bar.append(brushBtn, colorBtn, sizeWrap, handBtn);
+  const inkMeter = document.createElement('div');
+  inkMeter.className = 'ink-meter';
+  inkMeter.setAttribute('role', 'meter');
+  inkMeter.setAttribute('aria-label', 'Ink level');
+  inkMeter.setAttribute('aria-valuemin', '0');
+  inkMeter.setAttribute('aria-valuemax', '100');
+  inkMeter.setAttribute('aria-valuenow', '100');
+  const inkTrack = document.createElement('div');
+  inkTrack.className = 'ink-track';
+  const inkFill = document.createElement('div');
+  inkFill.className = 'ink-fill';
+  inkTrack.appendChild(inkFill);
+  inkMeter.appendChild(inkTrack);
+
+  bar.append(brushBtn, colorBtn, sizeWrap, undoBtn, handBtn, inkMeter);
 
   const popover = document.createElement('div');
   popover.className = 'popover ui-adaptive hidden';
 
   containerEl.append(popover, bar);
 
+  function rememberColor(hex) {
+    const clean = hex.toLowerCase();
+    const idx = recentColors.indexOf(clean);
+    if (idx >= 0) recentColors.splice(idx, 1);
+    recentColors.unshift(clean);
+    if (recentColors.length > 8) recentColors.pop();
+  }
+
+  function selectColor(hex) {
+    state.color = hex.toLowerCase();
+    rememberColor(state.color);
+    syncLabels();
+  }
+
   function syncLabels() {
     const b = getBrush(state.brush);
     brushBtn.textContent = b.name;
     colorDot.style.backgroundColor = state.color;
+    colorDot.style.opacity = String(state.opacity);
     sizeInput.value = String(state.size);
     sizeVal.textContent = String(Math.round(state.size));
     brushBtn.classList.toggle('active', openPanel === 'brushes');
@@ -77,39 +134,111 @@ export function createToolbar(containerEl, opts) {
 
   function renderBrushPanel() {
     popover.textContent = '';
-    const grid = document.createElement('div');
-    grid.className = 'brush-grid';
-    const lineBrushes = BRUSHES.filter((b) => b.family === 'line');
-    for (const b of lineBrushes) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'brush-item' + (b.id === state.brush ? ' active' : '');
-      btn.textContent = b.name;
-      btn.addEventListener('click', () => {
-        state.brush = b.id;
-        closePanel();
-      });
-      grid.appendChild(btn);
+    const sampleColor = isDarkTheme ? '#f4f4f5' : '#18181b';
+    for (const fam of BRUSH_FAMILIES) {
+      const list = BRUSHES.filter((b) => b.family === fam.id);
+      const group = document.createElement('div');
+      group.className = 'family-group';
+      const title = document.createElement('p');
+      title.className = 'family-title';
+      title.textContent = fam.label;
+      const grid = document.createElement('div');
+      grid.className = 'brush-grid';
+
+      for (const b of list) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'brush-item' + (b.id === state.brush ? ' active' : '');
+        const label = document.createElement('span');
+        label.textContent = b.name;
+        const sample = document.createElement('canvas');
+        sample.className = 'brush-sample';
+        renderBrushSample(sample, b, sampleColor);
+        btn.append(label, sample);
+        btn.addEventListener('click', () => {
+          state.brush = b.id;
+          closePanel();
+        });
+        grid.appendChild(btn);
+      }
+      group.append(title, grid);
+      popover.appendChild(group);
     }
-    popover.appendChild(grid);
   }
 
   function renderColorPanel() {
     popover.textContent = '';
-    const row = document.createElement('div');
-    row.className = 'popover-row';
-    const lbl = document.createElement('span');
-    lbl.textContent = 'Color';
+    const grid = document.createElement('div');
+    grid.className = 'swatch-grid';
+    for (const hex of SWATCHES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'swatch-btn' + (hex === state.color ? ' active' : '');
+      btn.style.backgroundColor = hex;
+      btn.setAttribute('aria-label', `Color ${hex}`);
+      btn.addEventListener('click', () => {
+        selectColor(hex);
+        renderColorPanel();
+      });
+      grid.appendChild(btn);
+    }
+    popover.appendChild(grid);
+
+    const customRow = document.createElement('div');
+    customRow.className = 'popover-row';
+    const customLbl = document.createElement('span');
+    customLbl.textContent = 'Custom';
     const picker = document.createElement('input');
     picker.type = 'color';
     picker.value = state.color;
     picker.setAttribute('aria-label', 'Custom color');
-    picker.addEventListener('input', () => {
-      state.color = picker.value;
+    picker.addEventListener('input', () => selectColor(picker.value));
+    picker.addEventListener('change', () => renderColorPanel());
+    customRow.append(customLbl, picker);
+    popover.appendChild(customRow);
+
+    if (recentColors.length > 0) {
+      const recRow = document.createElement('div');
+      recRow.className = 'recent-row';
+      const recLbl = document.createElement('span');
+      recLbl.textContent = 'Recent';
+      recLbl.className = 'family-title';
+      recRow.appendChild(recLbl);
+      for (const hex of recentColors) {
+        const rb = document.createElement('button');
+        rb.type = 'button';
+        rb.className = 'recent-swatch';
+        rb.style.backgroundColor = hex;
+        rb.setAttribute('aria-label', `Recent color ${hex}`);
+        rb.addEventListener('click', () => {
+          selectColor(hex);
+          renderColorPanel();
+        });
+        recRow.appendChild(rb);
+      }
+      popover.appendChild(recRow);
+    }
+
+    const opRow = document.createElement('div');
+    opRow.className = 'popover-row';
+    const opLbl = document.createElement('span');
+    opLbl.textContent = 'Opacity';
+    const opInput = document.createElement('input');
+    opInput.type = 'range';
+    opInput.min = '5';
+    opInput.max = '100';
+    opInput.value = String(Math.round(state.opacity * 100));
+    opInput.setAttribute('aria-label', 'Opacity');
+    const opVal = document.createElement('span');
+    opVal.className = 'size-val';
+    opVal.textContent = `${Math.round(state.opacity * 100)}%`;
+    opInput.addEventListener('input', () => {
+      state.opacity = Math.max(0.05, Math.min(1, Number(opInput.value) / 100));
+      opVal.textContent = `${Math.round(state.opacity * 100)}%`;
       syncLabels();
     });
-    row.append(lbl, picker);
-    popover.appendChild(row);
+    opRow.append(opLbl, opInput, opVal);
+    popover.appendChild(opRow);
   }
 
   function togglePanel(name) {
@@ -124,14 +253,20 @@ export function createToolbar(containerEl, opts) {
     syncLabels();
   }
 
-  brushBtn.addEventListener('click', () => togglePanel('brushes'));
-  colorBtn.addEventListener('click', () => togglePanel('color'));
+  brushBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePanel('brushes'); });
+  colorBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePanel('color'); });
   sizeInput.addEventListener('input', () => {
     state.size = Number(sizeInput.value);
     syncLabels();
   });
+  undoBtn.addEventListener('click', () => {
+    if (opts.onUndo) opts.onUndo();
+  });
   handBtn.addEventListener('click', () => {
     if (opts.onToggleHand) opts.onToggleHand();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (openPanel && !containerEl.contains(e.target)) closePanel();
   });
 
   syncLabels();
@@ -139,6 +274,13 @@ export function createToolbar(containerEl, opts) {
   return {
     getState() { return { ...state }; },
     setHandActive(active) { handBtn.classList.toggle('active', Boolean(active)); },
+    setUndoEnabled(enabled) { undoBtn.disabled = !enabled; },
+    setInkRatio(ratio) {
+      const clamped = Math.max(0, Math.min(1, ratio));
+      inkFill.style.transform = `scaleX(${clamped.toFixed(3)})`;
+      inkMeter.setAttribute('aria-valuenow', String(Math.round(clamped * 100)));
+      inkMeter.title = clamped <= 0.01 ? 'Out of ink' : `Ink: ${Math.round(clamped * 100)}%`;
+    },
     toggleBrushes() { togglePanel('brushes'); },
     stepSize(dir) {
       let idx = SIZE_STEPS.findIndex((s) => s >= state.size);
@@ -152,8 +294,11 @@ export function createToolbar(containerEl, opts) {
       if (!vis) closePanel();
     },
     updateContrast(isDark) {
+      const changed = isDarkTheme !== isDark;
+      isDarkTheme = isDark;
       bar.classList.toggle('on-dark', isDark);
       popover.classList.toggle('on-dark', isDark);
+      if (changed && openPanel === 'brushes') renderBrushPanel();
     },
   };
 }
