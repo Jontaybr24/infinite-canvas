@@ -1,0 +1,117 @@
+// Gallery page: lists completed canvases newest first with live-rendered home previews.
+
+import { decodePoints, fromBase64 } from '../shared/codec.js';
+import { drawStrokeToCtx } from '../shared/brushes/index.js';
+import { fetchCanvases, fetchTile } from './net.js';
+
+const listEl = document.getElementById('gallery-list');
+const emptyEl = document.getElementById('gallery-empty');
+
+function formatDate(ts) {
+  if (!ts) return '';
+  return new Date(ts).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function formatDateRange(c) {
+  const a = formatDate(c.startedAt);
+  const b = formatDate(c.closedAt);
+  if (!b || a === b) return a;
+  return `${a} \u2013 ${b}`;
+}
+
+function formatMarks(n) {
+  const num = Number(n || 0);
+  return `${num.toLocaleString('en-US')} ${num === 1 ? 'mark' : 'marks'}`;
+}
+
+async function renderHomePreview(canvasEl, canvasId) {
+  const w = 480;
+  const h = 300;
+  canvasEl.width = w;
+  canvasEl.height = h;
+  const ctx = canvasEl.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+
+  // Fetch the 4 tiles surrounding world (0,0) at z=-1 (covers [-1024, 1024] in world space)
+  const z = -1;
+  const coords = [[-1, -1], [0, -1], [-1, 0], [0, 0]];
+  const responses = await Promise.all(
+    coords.map(([tx, ty]) => fetchTile(canvasId, z, tx, ty).catch(() => null)),
+  );
+
+  const byId = new Map();
+  for (const res of responses) {
+    if (!res || !res.ok || !res.data || !Array.isArray(res.data.strokes)) continue;
+    for (const s of res.data.strokes) {
+      if (!byId.has(s.id)) byId.set(s.id, s);
+    }
+  }
+  const strokes = Array.from(byId.values()).sort((a, b) => a.id - b.id);
+
+  // Render centered on home (0,0) at zoom 0.45 so the home viewport fits neatly
+  const zoom = 0.45;
+  const ox = -(w * 0.5) / zoom;
+  const oy = -(h * 0.5) / zoom;
+
+  for (const s of strokes) {
+    try {
+      const pts = decodePoints(fromBase64(s.pts), s.ox, s.oy, s.q);
+      const local = pts.map((p) => ({
+        x: (p.x - ox) * zoom,
+        y: (p.y - oy) * zoom,
+        p: p.p,
+      }));
+      drawStrokeToCtx(
+        ctx,
+        local,
+        { color: s.color, opacity: s.opacity, width: s.width * zoom },
+        s.brush,
+        s.seed,
+      );
+    } catch {
+      // skip bad stroke
+    }
+  }
+}
+
+async function loadGallery() {
+  const res = await fetchCanvases();
+  if (!res.ok || !res.data) return;
+  const canvases = res.data.canvases || [];
+  if (canvases.length === 0) {
+    emptyEl.classList.remove('hidden');
+    return;
+  }
+
+  for (const c of canvases) {
+    const link = document.createElement('a');
+    link.className = 'gallery-item';
+    link.href = `/gallery/${c.id}`;
+
+    const preview = document.createElement('canvas');
+    preview.className = 'gallery-preview';
+    preview.setAttribute('aria-label', `${c.title} preview`);
+
+    const meta = document.createElement('div');
+    meta.className = 'gallery-meta';
+    const title = document.createElement('p');
+    title.className = 'gallery-title';
+    title.textContent = c.title;
+    const sub = document.createElement('p');
+    sub.className = 'gallery-sub';
+    sub.textContent = `${formatDateRange(c)} \u00b7 ${formatMarks(c.strokeCount)}`;
+
+    meta.append(title, sub);
+    link.append(preview, meta);
+    listEl.appendChild(link);
+
+    renderHomePreview(preview, c.id);
+  }
+}
+
+loadGallery();

@@ -4,6 +4,7 @@ import { createCamera } from './camera.js';
 import { createRenderer } from './renderer.js';
 import { createInput } from './input.js';
 import { createToolbar } from './toolbar.js';
+import { createNotices } from './notices.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -22,9 +23,6 @@ let eventStream = null;
 let localSeq = 1;
 const ownStrokes = []; // { id, at }
 let meState = { ink: 1_500_000, inkMax: 1_500_000, refillPerSec: 1_500_000 / 3600, at: Date.now() };
-let toastEl = null;
-let toastTimer = null;
-let isDarkTop = false;
 
 let input = null;
 const toolbar = createToolbar(toolbarWrap, {
@@ -36,20 +34,16 @@ const toolbar = createToolbar(toolbarWrap, {
   },
 });
 
+const notices = createNotices(noticesWrap, {
+  onOpenNew(nextCanvas) {
+    camera.home();
+    applyCanvas(nextCanvas);
+    attachEvents(nextCanvas.id);
+  },
+});
+
 function showToast(text, durationMs = 4500) {
-  if (!toastEl) {
-    toastEl = document.createElement('div');
-    toastEl.className = 'notice-pill ui-adaptive';
-    toastEl.setAttribute('role', 'status');
-    noticesWrap.appendChild(toastEl);
-  }
-  toastEl.textContent = text;
-  toastEl.classList.toggle('on-dark', isDarkTop);
-  toastEl.classList.remove('hidden');
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    if (toastEl) toastEl.classList.add('hidden');
-  }, durationMs);
+  notices.showToast(text, durationMs);
 }
 
 function updateMe(me) {
@@ -116,11 +110,11 @@ function updateAdaptiveContrast() {
   const topMidLum = renderer.sampleLuminance(vw * 0.5, 32);
   const topRightLum = renderer.sampleLuminance(Math.max(0, vw - 50), 30);
   const darkBottom = bottomLum < 0.45;
-  isDarkTop = topMidLum < 0.45;
+  const darkTop = topMidLum < 0.45;
   const darkTopRight = topRightLum < 0.45;
   toolbar.updateContrast(darkBottom);
   zoomHintEl.classList.toggle('on-dark', darkBottom);
-  if (toastEl) toastEl.classList.toggle('on-dark', isDarkTop);
+  notices.updateContrast(darkTop);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
 }
 
@@ -135,6 +129,7 @@ function applyCanvas(canvas) {
   toolbar.setVisible(isOpen);
   if (input) input.setReadOnly(!isOpen);
   renderer.setCanvasId(canvas ? canvas.id : null);
+  notices.setCanvas(canvas);
   pruneOwnStrokes();
   updateZoomHint();
   updateAdaptiveContrast();
@@ -193,12 +188,21 @@ function attachEvents(canvasId) {
   eventStream = connectEvents(canvasId, {
     stroke(data) {
       if (data && data.stroke) renderer.onStroke(data.stroke, data.bbox);
+      if (data) notices.updateProgress(data);
     },
     remove(data) {
       if (data && Array.isArray(data.ids)) renderer.onRemove(data.ids, data.bboxes);
+      if (data) notices.updateProgress(data);
     },
     restore(data) {
       if (data && Array.isArray(data.strokes)) renderer.onRestore(data.strokes, data.bboxes);
+      if (data) notices.updateProgress(data);
+    },
+    status(data) {
+      if (data && data.canvas && currentCanvas && data.canvas.id === currentCanvas.id) {
+        currentCanvas = data.canvas;
+        notices.setCanvas(data.canvas);
+      }
     },
     closed(data) {
       if (data && data.canvas && currentCanvas && data.canvas.id === currentCanvas.id) {
@@ -206,9 +210,12 @@ function attachEvents(canvasId) {
       }
     },
     started(data) {
-      if (!currentCanvas && data && data.canvas) {
+      if (!data || !data.canvas) return;
+      if (!currentCanvas) {
         applyCanvas(data.canvas);
         attachEvents(data.canvas.id);
+      } else if (data.canvas.id !== currentCanvas.id) {
+        notices.showNewStarted(data.canvas);
       }
     },
   });

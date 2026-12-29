@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Infinite Canvas</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <canvas id="stage" class="stage" aria-label="Completed canvas"></canvas>
+  <div id="viewer-title" class="viewer-title ui-adaptive hidden"></div>
+  <nav class="top-nav" aria-label="Navigation">
+    <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
+    <a id="live-link" class="nav-link ui-adaptive" href="/">Live</a>
+  </nav>
+  <div id="empty-state" class="center-empty hidden">Canvas not found.</div>
+  <script type="module" src="/js/view.js"></script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createCamera, WORLD_MAX, ZOOM_MIN, ZOOM_MAX } from '../public/js/camera.js';
 import { BRUSHES, drawStrokeToCtx, makeRng } from '../public/shared/brushes/index.js';
+import { fillTier, timeTier, formatCountdown } from '../public/js/notices.js';
 
 function createStubCtx() {
   const ops = [];
@@ -119,6 +120,24 @@ test('all 22 brushes are distinct, draw without throwing, and are deterministic 
     assert.ok(thin.ops.length > 0);
   }
   assert.equal(signatures.size, 22, 'every brush should produce a distinct drawing');
+});
+
+test('notice urgency tiers and countdown formatting', () => {
+  assert.equal(fillTier(0.89), 0);
+  assert.equal(fillTier(0.90), 1);
+  assert.equal(fillTier(0.96), 1);
+  assert.equal(fillTier(0.97), 2);
+
+  assert.equal(timeTier(25 * 3600_000), 0);
+  assert.equal(timeTier(24 * 3600_000), 1);
+  assert.equal(timeTier(60 * 60_000), 2);
+  assert.equal(timeTier(10 * 60_000), 3);
+  assert.equal(timeTier(60_000), 4);
+
+  assert.equal(formatCountdown(3 * 3600_000 + 10 * 60_000), '3 h 10 min');
+  assert.equal(formatCountdown(2 * 3600_000), '2 h');
+  assert.equal(formatCountdown(4 * 60_000), '4 min');
+  assert.equal(formatCountdown(25_000), '25 s');
 });
 
 test('no file under public/ mentions admin or theme-color', () => {
