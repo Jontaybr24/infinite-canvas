@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createCamera, WORLD_MAX, ZOOM_MIN, ZOOM_MAX } from '../public/js/camera.js';
+import { BRUSHES, drawStrokeToCtx, makeRng } from '../public/shared/brushes/index.js';
+
+function createStubCtx() {
+  const ops = [];
+  const state = {
+    globalAlpha: 1,
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    shadowBlur: 0,
+    shadowColor: 'transparent',
+  };
+  const handler = {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      return (...args) => {
+        ops.push([prop, ...args.map((a) => (typeof a === 'number' ? Math.round(a * 1000) / 1000 : a))]);
+      };
+    },
+    set(target, prop, val) {
+      target[prop] = val;
+      ops.push(['set', prop, typeof val === 'number' ? Math.round(val * 1000) / 1000 : val]);
+      return true;
+    },
+  };
+  return { ctx: new Proxy(state, handler), ops };
+}
+
+function walkFiles(dir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walkFiles(full));
+    else out.push(full);
+  }
+  return out;
+}
+
+test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and reports draw hints', () => {
+  const cam = createCamera();
+  assert.equal(cam.x, 0);
+  assert.equal(cam.y, 0);
+  assert.equal(cam.zoom, 1);
+  assert.equal(cam.canDraw(), true);
+  assert.equal(cam.zoomDrawHint(), null);
+
+  const vw = 1000;
+  const vh = 800;
+  const before = cam.screenToWorld(250, 600, vw, vh);
+  cam.zoomAtScreen(2, 250, 600, vw, vh);
+  const after = cam.screenToWorld(250, 600, vw, vh);
+  assert.ok(Math.abs(before.x - after.x) < 1e-6);
+  assert.ok(Math.abs(before.y - after.y) < 1e-6);
+
+  // Round-trip screen -> world -> screen
+  const scr = cam.worldToScreen(after.x, after.y, vw, vh);
+  assert.ok(Math.abs(scr.x - 250) < 1e-6);
+  assert.ok(Math.abs(scr.y - 600) < 1e-6);
+
+  // Zoom out past draw limit
+  cam.zoomAtScreen(0.01, vw / 2, vh / 2, vw, vh);
+  assert.equal(cam.canDraw(), false);
+  assert.equal(cam.zoomDrawHint(), 'Zoom in to draw');
+
+  // Zoom in past draw limit
+  cam.home();
+  cam.zoomAtScreen(500, vw / 2, vh / 2, vw, vh);
+  assert.equal(cam.canDraw(), false);
+  assert.equal(cam.zoomDrawHint(), 'Zoom out to draw');
+
+  // Extreme clamps
+  cam.zoomAtScreen(1e9, 0, 0, vw, vh);
+  assert.equal(cam.zoom, ZOOM_MAX);
+  cam.zoomAtScreen(1e-9, 0, 0, vw, vh);
+  assert.equal(cam.zoom, ZOOM_MIN);
+  cam.panByScreen(-1e15, 0);
+  assert.equal(cam.x, WORLD_MAX);
+  cam.home();
+  assert.equal(cam.x, 0);
+  assert.equal(cam.y, 0);
+  assert.equal(cam.zoom, 1);
+});
+
+test('all registered brushes draw without throwing and are deterministic per seed', () => {
+  const samplePts = [
+    { x: 10, y: 10, p: 0.3 },
+    { x: 35, y: 22, p: 0.8 },
+    { x: 70, y: 18, p: 0.5 },
+    { x: 110, y: 40, p: 0.9 },
+  ];
+  const singlePt = [{ x: 25, y: 25, p: 0.6 }];
+
+  for (const brush of BRUSHES) {
+    const a = createStubCtx();
+    const b = createStubCtx();
+    brush.draw(a.ctx, samplePts, { color: '#18181b', opacity: 0.85, width: 12 }, makeRng(987654));
+    brush.draw(b.ctx, samplePts, { color: '#18181b', opacity: 0.85, width: 12 }, makeRng(987654));
+    assert.ok(a.ops.length > 0, `brush ${brush.id} produced no draw ops`);
+    assert.deepEqual(a.ops, b.ops, `brush ${brush.id} was not deterministic`);
+
+    // Single-point tap must also succeed
+    const s = createStubCtx();
+    brush.draw(s.ctx, singlePt, { color: '#18181b', opacity: 1, width: 8 }, makeRng(42));
+    assert.ok(s.ops.length > 0, `brush ${brush.id} single point produced no ops`);
+
+    // Thin screen width (< 1.5 px) fallback path
+    const thin = createStubCtx();
+    drawStrokeToCtx(thin.ctx, samplePts, { color: '#18181b', opacity: 1, width: 0.8 }, brush.id, 42);
+    assert.ok(thin.ops.length > 0);
+  }
+});
+
+test('no file under public/ mentions admin or theme-color', () => {
+  const files = walkFiles(path.resolve('public'));
+  assert.ok(files.length > 0);
+  for (const f of files) {
+    const text = fs.readFileSync(f, 'utf8');
+    assert.equal(/\badmin\b|\/admin/i.test(text), false, `Found "admin" in ${f}`);
+    assert.equal(/theme-color/i.test(text), false, `Found theme-color in ${f}`);
+  }
+});

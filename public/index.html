@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Infinite Canvas</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <canvas id="stage" class="stage" aria-label="Drawing surface"></canvas>
+  <nav class="top-nav" aria-label="Navigation">
+    <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
+  </nav>
+  <div id="notices-wrap" class="notices-wrap" aria-live="polite"></div>
+  <div id="empty-state" class="center-empty hidden">No canvas yet.</div>
+  <div id="toolbar-wrap" class="toolbar-wrap hidden">
+    <div id="zoom-hint" class="zoom-hint ui-adaptive hidden" role="status"></div>
+  </div>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
