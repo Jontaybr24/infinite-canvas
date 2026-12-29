@@ -34,7 +34,7 @@ export function getBrush(id) {
   return BRUSH_MAP[id] || BRUSH_MAP.pen;
 }
 
-export function drawStrokeToCtx(ctx, pts, style, brushId, seed) {
+export function drawStrokeToCtx(ctx, pts, style, brushId, seed, clip = null) {
   if (!pts || pts.length === 0) return;
   if (style.width < 1.5) {
     ctx.save();
@@ -49,5 +49,5 @@ export function drawStrokeToCtx(ctx, pts, style, brushId, seed) {
     return;
   }
   const brush = getBrush(brushId);
-  brush.draw(ctx, pts, style, makeRng(seed >>> 0));
+  brush.draw(ctx, pts, style, makeRng(seed >>> 0), clip);
 }

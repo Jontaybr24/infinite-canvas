@@ -5,6 +5,7 @@ import { drawExcavationMask, partitionExcavation } from './depth-echoes.js';
 import { drawStrokeIntoRect, toWorldScratch } from './stroke-store.js';
 
 export const TILE_PX = 512;
+export const TILE_CLIP = Object.freeze({ minx: 0, maxx: TILE_PX, miny: 0, maxy: TILE_PX });
 
 export function boxesOverlap(a, b) {
   return a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
@@ -51,13 +52,13 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   const part = partitionExcavation(strokes, tile.z);
   if (!part.hasBuried) {
     for (let i = 0; i < strokes.length; i++) {
-      drawStrokeIntoRect(tctx, strokes[i], ox, oy, scale);
+      drawStrokeIntoRect(tctx, strokes[i], ox, oy, scale, TILE_CLIP);
     }
     return;
   }
 
   for (let i = 0; i < part.beforeMacro.length; i++) {
-    drawStrokeIntoRect(tctx, part.beforeMacro[i], ox, oy, scale);
+    drawStrokeIntoRect(tctx, part.beforeMacro[i], ox, oy, scale, TILE_CLIP);
   }
 
   const macro = getMacroCanvas(res);
@@ -66,7 +67,7 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   mctx.clearRect(0, 0, res, res);
   mctx.setTransform(resScale, 0, 0, resScale, 0, 0);
   for (let i = 0; i < part.macroLayer.length; i++) {
-    drawStrokeIntoRect(mctx, part.macroLayer[i], ox, oy, scale);
+    drawStrokeIntoRect(mctx, part.macroLayer[i], ox, oy, scale, TILE_CLIP);
   }
   drawExcavationMask(mctx, part.fineEmerged, toWorldScratch, ox, oy, scale, part.carveStrength);
   tctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -74,10 +75,10 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
 
   for (let i = 0; i < part.fineEmerged.length; i++) {
-    drawStrokeIntoRect(tctx, part.fineEmerged[i], ox, oy, scale);
+    drawStrokeIntoRect(tctx, part.fineEmerged[i], ox, oy, scale, TILE_CLIP);
   }
   for (let i = 0; i < part.afterMacro.length; i++) {
-    drawStrokeIntoRect(tctx, part.afterMacro[i], ox, oy, scale);
+    drawStrokeIntoRect(tctx, part.afterMacro[i], ox, oy, scale, TILE_CLIP);
   }
 }
 
@@ -161,12 +162,12 @@ export function planPrefetchTargets(camera, z, x0, x1, y0, y1, vw, vh, lastCam, 
   }
 
   const frac = camera.z - z;
-  // Zoom-in lead: prefetch center viewport at z+1 before switching
-  if (z < Z_MAX && (frac > 0.1 || vz > 0.12)) {
+  // Zoom-in lead: prefetch center viewport at z+1 early before switching
+  if (z < Z_MAX && (frac > 0.05 || vz > 0.08)) {
     const nz = z + 1;
     const tw = TILE_PX / (2 ** nz);
-    const tl = camera.screenToWorld(vw * 0.2, vh * 0.2, vw, vh);
-    const br = camera.screenToWorld(vw * 0.8, vh * 0.8, vw, vh);
+    const tl = camera.screenToWorld(vw * 0.15, vh * 0.15, vw, vh);
+    const br = camera.screenToWorld(vw * 0.85, vh * 0.85, vw, vh);
     const cx = camera.x / tw;
     const cy = camera.y / tw;
     const nx0 = Math.floor(tl.x / tw);
@@ -174,8 +175,8 @@ export function planPrefetchTargets(camera, z, x0, x1, y0, y1, vw, vh, lastCam, 
     const ny0 = Math.floor(tl.y / tw);
     const ny1 = Math.floor(br.y / tw);
     let count = 0;
-    for (let ty = ny0; ty <= ny1 && count < 9; ty++) {
-      for (let tx = nx0; tx <= nx1 && count < 9; tx++) {
+    for (let ty = ny0; ty <= ny1 && count < 12; ty++) {
+      for (let tx = nx0; tx <= nx1 && count < 12; tx++) {
         targets.push({ z: nz, x: tx, y: ty, priority: 1, distSq: (tx + 0.5 - cx) ** 2 + (ty + 0.5 - cy) ** 2 });
         count++;
       }

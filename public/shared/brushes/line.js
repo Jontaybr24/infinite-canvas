@@ -2,7 +2,7 @@
 
 import { forEachSmoothQuad, resamplePath, traceSmoothPath } from './rng.js';
 
-function drawPen(ctx, pts, style) {
+function drawPen(ctx, pts, style, _rng, clip) {
   ctx.save();
   ctx.globalAlpha = style.opacity;
   ctx.fillStyle = style.color;
@@ -30,7 +30,19 @@ function drawPen(ctx, pts, style) {
     return;
   }
 
+  const pad = style.width * 1.2 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+
   forEachSmoothQuad(pts, (ax, ay, ap, cx, cy, cp, bx, by, bp) => {
+    if (clip) {
+      if ((ax < cMinX && cx < cMinX && bx < cMinX) || (ax > cMaxX && cx > cMaxX && bx > cMaxX)
+        || (ay < cMinY && cy < cMinY && by < cMinY) || (ay > cMaxY && cy > cMaxY && by > cMaxY)) {
+        return;
+      }
+    }
     const p = (ap + 2 * cp + bp) * 0.25;
     ctx.lineWidth = Math.max(0.5, style.width * (0.65 + 0.55 * p));
     ctx.beginPath();
@@ -92,18 +104,28 @@ function drawDashed(ctx, pts, style) {
   ctx.restore();
 }
 
-function drawDotted(ctx, pts, style) {
+function drawDotted(ctx, pts, style, _rng, clip) {
   ctx.save();
   ctx.globalAlpha = style.opacity;
   ctx.fillStyle = style.color;
   const r = Math.max(0.6, style.width * 0.5);
-  const samples = resamplePath(pts, Math.max(1.5, style.width * 1.85));
+  const pad = r * 1.2 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const samples = resamplePath(pts, Math.max(1.5, style.width * 1.85), false);
+  ctx.beginPath();
+  let any = false;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, r * (0.8 + 0.35 * s.p), 0, Math.PI * 2);
-    ctx.fill();
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) continue;
+    const rad = r * (0.8 + 0.35 * s.p);
+    ctx.moveTo(s.x + rad, s.y);
+    ctx.arc(s.x, s.y, rad, 0, Math.PI * 2);
+    any = true;
   }
+  if (any) ctx.fill();
   ctx.restore();
 }
 

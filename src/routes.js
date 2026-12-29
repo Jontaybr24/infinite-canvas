@@ -1,6 +1,7 @@
 // Public HTTP routing, static page serving, and dispatch to /admin routes.
 
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { getBudgetSnapshot } from './budget.js';
 import {
   checkScheduledClose,
@@ -16,6 +17,7 @@ import {
 } from './strokes.js';
 import { createAdminHandler } from './admin-routes.js';
 import {
+  acceptsGzip,
   parseIntParam,
   readJsonBody,
   resolveSafeFile,
@@ -104,32 +106,58 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
         const z = parseIntParam(m[2]);
         const x = parseIntParam(m[3]);
         const y = parseIntParam(m[4]);
-        const tile = queryTile(dbCtx, cid, z, x, y, limits);
-        if (tile.state === 'closed') {
-          const etag = `W/"c${cid}-r${tile.rev}-z${z}-${x}-${y}"`;
-          if (req.headers['if-none-match'] === etag) {
-            res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' });
-            res.end();
-            return;
+        if (!Number.isInteger(z) || z < limits.ZOOM_MIN_EXP || z > limits.ZOOM_MAX_EXP
+          || !Number.isInteger(x) || !Number.isInteger(y)) {
+          sendJson(req, res, 400, { error: 'Invalid tile coordinates' });
+          return;
+        }
+        const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
+        if (!canvasRow) {
+          sendJson(req, res, 404, { error: 'Canvas not found' });
+          return;
+        }
+        const isClosed = canvasRow.state === 'closed';
+        const etag = isClosed ? `W/"c${cid}-r${canvasRow.rev}-z${z}-${x}-${y}"` : null;
+        if (isClosed && req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' });
+          res.end();
+          return;
+        }
+
+        const wantGz = acceptsGzip(req);
+        let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, canvasRow.rev, z, x, y) : null;
+        if (!cached) {
+          const tile = queryTile(dbCtx, cid, z, x, y, limits);
+          const jsonBuf = Buffer.from(JSON.stringify({
+            rev: tile.rev,
+            strokes: tile.strokes,
+            echoes: tile.echoes,
+            complete: tile.complete,
+          }), 'utf8');
+          const gzBuf = jsonBuf.length >= 512 ? zlib.gzipSync(jsonBuf, { level: 1 }) : null;
+          if (dbCtx.spatial) {
+            const tileWorld = limits.TILE_PX / (2 ** z);
+            dbCtx.spatial.putCachedResponse(cid, tile.rev, z, x, y, {
+              minx: x * tileWorld,
+              maxx: (x + 1) * tileWorld,
+              miny: y * tileWorld,
+              maxy: (y + 1) * tileWorld,
+            }, jsonBuf, gzBuf);
           }
-          sendJson(req, res, 200, {
-            rev: tile.rev,
-            strokes: tile.strokes,
-            echoes: tile.echoes,
-            complete: tile.complete,
-          }, {
-            ETag: etag,
-            'Cache-Control': 'public, max-age=0, must-revalidate',
-          });
+          cached = { jsonBuf, gzBuf };
+        }
+
+        const hdrs = isClosed
+          ? { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' }
+          : { 'Cache-Control': 'no-store' };
+        if (wantGz && cached.gzBuf) {
+          sendBody(req, res, 200, 'application/json; charset=utf-8', cached.gzBuf, {
+            ...hdrs,
+            'Content-Encoding': 'gzip',
+            Vary: 'Accept-Encoding',
+          }, false);
         } else {
-          sendJson(req, res, 200, {
-            rev: tile.rev,
-            strokes: tile.strokes,
-            echoes: tile.echoes,
-            complete: tile.complete,
-          }, {
-            'Cache-Control': 'no-store',
-          });
+          sendBody(req, res, 200, 'application/json; charset=utf-8', cached.jsonBuf, hdrs, false);
         }
         return;
       }

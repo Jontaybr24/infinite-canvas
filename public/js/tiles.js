@@ -6,6 +6,7 @@ import { fetchTile } from './net.js';
 import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
 import {
+  TILE_CLIP,
   TILE_PX,
   boxesOverlap,
   drawFallbackTile,
@@ -22,7 +23,7 @@ export { decodeStrokePoints, drawStrokeIntoRect, tilePixelRect };
 const MAX_DATA_TILES = 240;
 const MAX_CONCURRENT_FETCHES = 6;
 const VISIBLE_FETCH_SLOTS = 4;
-const FADE_IN_MS = 120;
+const FADE_IN_MS = 180;
 const EMPTY_I32 = new Int32Array(0);
 
 function isReducedMotion() {
@@ -421,7 +422,10 @@ export function createTileStore(onTileReady, opts = {}) {
           raster.fadeStart = 0;
         }
         ctx.drawImage(raster.canvas, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
-      } else if (drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool)) {
+      } else {
+        // Record ANY unloaded visible tile slot (with or without a parent bitmap) so newly
+        // revealed finer drawings smoothly fade in rather than popping in abruptly.
+        drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
         fallbackSeen.add(key);
       }
     }
@@ -482,7 +486,7 @@ export function createTileStore(onTileReady, opts = {}) {
           const tctx = raster.canvas.getContext('2d');
           const resScale = raster.res / TILE_PX;
           tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-          drawStrokeIntoRect(tctx, rec, tile.x * worldSize, tile.y * worldSize, scale);
+          drawStrokeIntoRect(tctx, rec, tile.x * worldSize, tile.y * worldSize, scale, TILE_CLIP);
         } else {
           renderTileToCanvas(raster.canvas, raster.res, tile, strokes, getMacroCanvas);
         }

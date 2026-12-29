@@ -2,23 +2,34 @@
 
 import { resamplePath, traceSmoothPath } from './rng.js';
 
-function drawSpray(ctx, pts, style, rng) {
+function drawSpray(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1.5, style.width * 0.35);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
   const radius = style.width * 1.45;
   const particles = Math.max(12, Math.min(48, Math.round(style.width * 1.4)));
+  const pad = radius * 1.2 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const skipN = particles * 4;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(skipN);
+      continue;
+    }
     const rEff = radius * (0.75 + 0.4 * s.p);
+    const invR = 1 / (rEff + 0.01);
     for (let k = 0; k < particles; k++) {
       // Gaussian-like falloff using sum of two uniforms
       const u = (rng() + rng()) * 0.5;
       const dist = Math.abs(u * 2 - 1) * rEff;
       const ang = rng() * Math.PI * 2;
       const dotR = Math.max(0.45, style.width * (0.03 + 0.045 * rng()));
-      ctx.globalAlpha = style.opacity * (0.14 + 0.42 * (1 - dist / (rEff + 0.01)));
+      ctx.globalAlpha = style.opacity * (0.14 + 0.42 * (1 - dist * invR));
       ctx.beginPath();
       ctx.arc(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, dotR, 0, Math.PI * 2);
       ctx.fill();
@@ -55,15 +66,24 @@ function drawNeon(ctx, pts, style) {
   ctx.restore();
 }
 
-function drawStipple(ctx, pts, style, rng) {
+function drawStipple(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1.5, style.width * 0.45);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
   const spread = style.width * 1.1;
+  const pad = spread + style.width * 0.2 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
     const dots = 4 + Math.floor(s.p * 8);
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(dots * 4);
+      continue;
+    }
     for (let k = 0; k < dots; k++) {
       const ang = rng() * Math.PI * 2;
       const dist = Math.sqrt(rng()) * spread;
@@ -91,14 +111,23 @@ function traceStar(ctx, cx, cy, outerR, innerR, rot) {
   ctx.closePath();
 }
 
-function drawStars(ctx, pts, style, rng) {
+function drawStars(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(3, style.width * 1.35);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
+  const pad = style.width * 2.1 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
     const count = 1 + (rng() < 0.55 ? 1 : 0);
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(count * 5);
+      continue;
+    }
     for (let k = 0; k < count; k++) {
       const ang = rng() * Math.PI * 2;
       const dist = rng() * style.width * 1.15;

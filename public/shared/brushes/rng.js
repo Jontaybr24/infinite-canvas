@@ -2,12 +2,16 @@
 
 export function makeRng(seed) {
   let a = seed >>> 0;
-  return function next() {
+  function next() {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  next.skip = (count) => {
+    if (count > 0) a = (a + Math.imul(count, 0x6d2b79f5)) >>> 0;
   };
+  return next;
 }
 
 export function traceSmoothPath(ctx, pts) {
@@ -58,8 +62,10 @@ function walkSmoothSegments(pts, onSeg) {
     return;
   }
   forEachSmoothQuad(pts, (ax, ay, ap, cx, cy, cp, bx, by, bp) => {
-    const dev = Math.hypot(cx - (ax + bx) * 0.5, cy - (ay + by) * 0.5);
-    const sub = dev < 0.25 ? 1 : Math.min(48, Math.ceil(Math.sqrt(dev * 2)));
+    const ddx = cx - (ax + bx) * 0.5;
+    const ddy = cy - (ay + by) * 0.5;
+    const devSq = ddx * ddx + ddy * ddy;
+    const sub = devSq < 0.0625 ? 1 : Math.min(32, Math.ceil(Math.sqrt(Math.sqrt(devSq) * 2)));
     let px = ax;
     let py = ay;
     let pp = ap;
@@ -91,11 +97,11 @@ export function flattenSmoothPath(pts) {
 }
 
 // Walks along the smoothed curve emitting evenly spaced samples { x, y, p, angle }.
-export function resamplePath(pts, step) {
+export function resamplePath(pts, step, needAngle = true) {
   const s = Math.max(0.25, step);
   const out = [];
   if (pts.length === 0) return out;
-  const firstAngle = pts.length > 1
+  const firstAngle = needAngle && pts.length > 1
     ? Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x)
     : 0;
   out.push({ x: pts[0].x, y: pts[0].y, p: pts[0].p, angle: firstAngle });
@@ -105,12 +111,14 @@ export function resamplePath(pts, step) {
   walkSmoothSegments(pts, (x0, y0, p0, x1, y1, p1) => {
     const dx = x1 - x0;
     const dy = y1 - y0;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 1e-6) return;
-    const angle = Math.atan2(dy, dx);
+    const distSq = dx * dx + dy * dy;
+    if (distSq < 1e-12) return;
+    const dist = Math.sqrt(distSq);
+    const invDist = 1 / dist;
+    const angle = needAngle ? Math.atan2(dy, dx) : 0;
     let d = s - carry;
     while (d <= dist) {
-      const t = d / dist;
+      const t = d * invDist;
       out.push({
         x: x0 + dx * t,
         y: y0 + dy * t,

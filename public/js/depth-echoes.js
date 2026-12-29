@@ -9,58 +9,105 @@ function boxesOverlap(a, b) {
 
 export function partitionExcavation(strokes, tileZ) {
   if (!strokes || strokes.length < 2) return { hasBuried: false };
+  const n = strokes.length;
   const scale = 2 ** tileZ;
-  const drawZs = new Float64Array(strokes.length);
+  const drawZs = new Float64Array(n);
   const macroCandidates = [];
+  let maxDrawZ = -Infinity;
+  let minMacroDz = Infinity;
 
-  for (let i = 0; i < strokes.length; i++) {
+  for (let i = 0; i < n; i++) {
     const s = strokes[i];
     const dz = Math.log2(drawZoomFromQ(s.q));
     drawZs[i] = dz;
+    if (dz > maxDrawZ) maxDrawZ = dz;
     if (tileZ - dz >= 2 && s.width * scale >= 32) {
       macroCandidates.push(i);
+      if (dz < minMacroDz) minMacroDz = dz;
     }
   }
-  if (macroCandidates.length === 0) return { hasBuried: false };
+  if (macroCandidates.length === 0 || maxDrawZ < minMacroDz + 2) return { hasBuried: false };
+
+  // Build 8x8 spatial grid over macro candidates for O(N) overlap tests
+  const tileWorld = 512 / scale;
+  const cellSize = Math.max(1e-6, tileWorld / 8);
+  let gx0 = Infinity;
+  let gy0 = Infinity;
+  for (let mi = 0; mi < macroCandidates.length; mi++) {
+    const b = strokes[macroCandidates[mi]]._bbox;
+    if (!b) continue;
+    if (b.minx < gx0) gx0 = b.minx;
+    if (b.miny < gy0) gy0 = b.miny;
+  }
+  const baseX = Number.isFinite(gx0) ? gx0 : 0;
+  const baseY = Number.isFinite(gy0) ? gy0 : 0;
+  const grid = new Array(64);
+  for (let mi = 0; mi < macroCandidates.length; mi++) {
+    const mIdx = macroCandidates[mi];
+    const b = strokes[mIdx]._bbox;
+    if (!b) continue;
+    const cx0 = Math.max(0, Math.min(7, Math.floor((b.minx - baseX) / cellSize)));
+    const cx1 = Math.max(0, Math.min(7, Math.floor((b.maxx - baseX) / cellSize)));
+    const cy0 = Math.max(0, Math.min(7, Math.floor((b.miny - baseY) / cellSize)));
+    const cy1 = Math.max(0, Math.min(7, Math.floor((b.maxy - baseY) / cellSize)));
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const rowOff = cy * 8;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const ci = rowOff + cx;
+        let list = grid[ci];
+        if (!list) { list = []; grid[ci] = list; }
+        list.push(mIdx);
+      }
+    }
+  }
 
   const macroSet = new Set();
   const fineSet = new Set();
   let maxDepthDelta = 0;
   let minMacroDrawZ = Infinity;
 
-  for (let mi = 0; mi < macroCandidates.length; mi++) {
-    const mIdx = macroCandidates[mi];
-    const m = strokes[mIdx];
-    const mDz = drawZs[mIdx];
-    let coveredAny = false;
-    for (let i = 0; i < mIdx; i++) {
-      const f = strokes[i];
-      if (drawZs[i] >= mDz + 2 && boxesOverlap(f._bbox, m._bbox)) {
+  for (let i = 0; i < n; i++) {
+    const dz = drawZs[i];
+    if (dz < minMacroDz + 2) continue;
+    const b = strokes[i]._bbox;
+    if (!b) continue;
+    const cx = Math.max(0, Math.min(7, Math.floor(((b.minx + b.maxx) * 0.5 - baseX) / cellSize)));
+    const cy = Math.max(0, Math.min(7, Math.floor(((b.miny + b.maxy) * 0.5 - baseY) / cellSize)));
+    const list = grid[cy * 8 + cx];
+    if (!list) continue;
+    for (let j = list.length - 1; j >= 0; j--) {
+      const mIdx = list[j];
+      if (mIdx <= i) break;
+      const mDz = drawZs[mIdx];
+      if (dz >= mDz + 2 && boxesOverlap(b, strokes[mIdx]._bbox)) {
         fineSet.add(i);
-        coveredAny = true;
+        macroSet.add(mIdx);
+        if (tileZ - mDz > maxDepthDelta) maxDepthDelta = tileZ - mDz;
+        if (mDz < minMacroDrawZ) minMacroDrawZ = mDz;
       }
-    }
-    if (coveredAny) {
-      macroSet.add(mIdx);
-      if (tileZ - mDz > maxDepthDelta) maxDepthDelta = tileZ - mDz;
-      if (mDz < minMacroDrawZ) minMacroDrawZ = mDz;
     }
   }
   if (fineSet.size === 0) return { hasBuried: false };
 
   // Keep finer strokes painted inside the same micro-drawing layered cleanly together
-  for (let i = 0; i < strokes.length; i++) {
-    if (fineSet.has(i) || macroSet.has(i)) continue;
-    if (drawZs[i] < minMacroDrawZ + 2) continue;
-    for (const mIdx of macroSet) {
-      if (boxesOverlap(strokes[i]._bbox, strokes[mIdx]._bbox)) {
+  for (let i = 0; i < n; i++) {
+    if (fineSet.has(i) || macroSet.has(i) || drawZs[i] < minMacroDrawZ + 2) continue;
+    const b = strokes[i]._bbox;
+    if (!b) continue;
+    const cx = Math.max(0, Math.min(7, Math.floor(((b.minx + b.maxx) * 0.5 - baseX) / cellSize)));
+    const cy = Math.max(0, Math.min(7, Math.floor(((b.miny + b.maxy) * 0.5 - baseY) / cellSize)));
+    const list = grid[cy * 8 + cx];
+    if (!list) continue;
+    for (let j = 0; j < list.length; j++) {
+      const mIdx = list[j];
+      if (macroSet.has(mIdx) && boxesOverlap(b, strokes[mIdx]._bbox)) {
         fineSet.add(i);
         break;
       }
     }
   }
 
-  let firstMacroIdx = strokes.length;
+  let firstMacroIdx = n;
   for (const mIdx of macroSet) {
     if (mIdx < firstMacroIdx) firstMacroIdx = mIdx;
   }
@@ -70,7 +117,7 @@ export function partitionExcavation(strokes, tileZ) {
   const fineEmerged = [];
   const afterMacro = [];
 
-  for (let i = 0; i < strokes.length; i++) {
+  for (let i = 0; i < n; i++) {
     const s = strokes[i];
     if (macroSet.has(i)) macroLayer.push(s);
     else if (fineSet.has(i)) fineEmerged.push(s);
@@ -122,45 +169,96 @@ export function drawExcavationMask(mctx, fineStrokes, decodeFn, ox, oy, scale, c
 
 export function computeLocalBuriedEchoes(strokes, tileZ, tileWorld) {
   if (!strokes || strokes.length < 2) return [];
-  const buckets = new Map();
-  const cellSize = Math.max(1e-6, tileWorld / 8);
-
-  for (let i = 0; i < strokes.length; i++) {
+  const n = strokes.length;
+  let minQ = Infinity;
+  let maxQ = 0;
+  let gx0 = Infinity;
+  let gy0 = Infinity;
+  for (let i = 0; i < n; i++) {
     const s = strokes[i];
-    if (!s._bbox) continue;
+    if (s.q < minQ) minQ = s.q;
+    if (s.q > maxQ) maxQ = s.q;
+    if (s._bbox) {
+      if (s._bbox.minx < gx0) gx0 = s._bbox.minx;
+      if (s._bbox.miny < gy0) gy0 = s._bbox.miny;
+    }
+  }
+  if (maxQ < minQ * 4) return [];
+
+  const cellSize = Math.max(1e-6, tileWorld / 8);
+  const baseX = Number.isFinite(gx0) ? gx0 : 0;
+  const baseY = Number.isFinite(gy0) ? gy0 : 0;
+  const macroThreshold = minQ * 4;
+  const grid = new Array(64);
+
+  for (let i = 0; i < n; i++) {
+    const m = strokes[i];
+    if (m.q < macroThreshold || !m._bbox) continue;
+    const b = m._bbox;
+    const cx0 = Math.max(0, Math.min(7, Math.floor((b.minx - baseX) / cellSize)));
+    const cx1 = Math.max(0, Math.min(7, Math.floor((b.maxx - baseX) / cellSize)));
+    const cy0 = Math.max(0, Math.min(7, Math.floor((b.miny - baseY) / cellSize)));
+    const cy1 = Math.max(0, Math.min(7, Math.floor((b.maxy - baseY) / cellSize)));
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const rowOff = cy * 8;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const ci = rowOff + cx;
+        let list = grid[ci];
+        if (!list) { list = []; grid[ci] = list; }
+        list.push(i);
+      }
+    }
+  }
+
+  const buckets = new Map();
+  const fineCeiling = maxQ * 0.25;
+
+  for (let i = 0; i < n; i++) {
+    const s = strokes[i];
+    if (s.q > fineCeiling || !s._bbox) continue;
+    const b = s._bbox;
+    const cx = (b.minx + b.maxx) * 0.5;
+    const cy = (b.miny + b.maxy) * 0.5;
+    const gcx = Math.max(0, Math.min(7, Math.floor((cx - baseX) / cellSize)));
+    const gcy = Math.max(0, Math.min(7, Math.floor((cy - baseY) / cellSize)));
+    const list = grid[gcy * 8 + gcx];
+    if (!list) continue;
+
+    const needQ = s.q * 4;
     let coverMacroZ = null;
-    for (let j = i + 1; j < strokes.length; j++) {
-      const m = strokes[j];
-      if (m.q >= s.q * 4 && boxesOverlap(s._bbox, m._bbox)) {
+    for (let j = list.length - 1; j >= 0; j--) {
+      const mIdx = list[j];
+      if (mIdx <= i) break;
+      const m = strokes[mIdx];
+      if (m.q >= needQ && boxesOverlap(b, m._bbox)) {
         const mz = Math.log2(drawZoomFromQ(m.q));
         if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
       }
     }
     if (coverMacroZ === null) continue;
-    const cx = (s._bbox.minx + s._bbox.maxx) * 0.5;
-    const cy = (s._bbox.miny + s._bbox.maxy) * 0.5;
+
     const key = `${Math.floor(cx / cellSize)}:${Math.floor(cy / cellSize)}`;
     const drawZ = Math.log2(drawZoomFromQ(s.q));
     const targetZ = Math.max(tileZ + 2, Math.min(10, Math.round(drawZ)));
-    let b = buckets.get(key);
-    if (!b) {
-      b = { sx: 0, sy: 0, count: 0, targetZ, buried: true, macroDrawZ: coverMacroZ };
-      buckets.set(key, b);
+    let bk = buckets.get(key);
+    if (!bk) {
+      bk = { sx: 0, sy: 0, count: 0, targetZ, buried: true, macroDrawZ: coverMacroZ };
+      buckets.set(key, bk);
     }
-    b.sx += cx;
-    b.sy += cy;
-    b.count += 1;
-    if (targetZ > b.targetZ) b.targetZ = targetZ;
-    if (coverMacroZ < b.macroDrawZ) b.macroDrawZ = coverMacroZ;
+    bk.sx += cx;
+    bk.sy += cy;
+    bk.count += 1;
+    if (targetZ > bk.targetZ) bk.targetZ = targetZ;
+    if (coverMacroZ < bk.macroDrawZ) bk.macroDrawZ = coverMacroZ;
   }
 
-  return Array.from(buckets.values()).slice(0, 8).map((b) => ({
-    x: b.sx / b.count,
-    y: b.sy / b.count,
-    targetZ: b.targetZ,
-    count: b.count,
+  return Array.from(buckets.values()).slice(0, 8).map((bk) => ({
+    x: bk.sx / bk.count,
+    y: bk.sy / bk.count,
+    targetZ: bk.targetZ,
+    count: bk.count,
     buried: true,
-    macroDrawZ: b.macroDrawZ,
+    macroDrawZ: bk.macroDrawZ,
   }));
 }
 

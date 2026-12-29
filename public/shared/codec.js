@@ -52,21 +52,43 @@ export function fromBase64(str) {
   if (str[len - 2] === '=') pad++;
   const outLen = (len / 4) * 3 - pad;
   const out = new Uint8Array(outLen);
+  decodeBase64Into(str, out, len, pad);
+  return out;
+}
+
+function decodeBase64Into(str, out, len, pad) {
   let oi = 0;
-  for (let i = 0; i < len; i += 4) {
+  const mainEnd = pad > 0 ? len - 4 : len;
+  for (let i = 0; i < mainEnd; i += 4) {
     const c0 = str.charCodeAt(i);
     const c1 = str.charCodeAt(i + 1);
     const c2 = str.charCodeAt(i + 2);
     const c3 = str.charCodeAt(i + 3);
-    if (c0 >= 128 || c1 >= 128 || c2 >= 128 || c3 >= 128) throw new Error('Invalid base64 char');
+    if ((c0 | c1 | c2 | c3) >= 128) throw new Error('Invalid base64 char');
     const v0 = B64_LUT[c0];
     const v1 = B64_LUT[c1];
-    const isLast = i + 4 === len;
-    const p2 = isLast && pad >= 2 && c2 === 61;
-    const p3 = isLast && pad >= 1 && c3 === 61;
+    const v2 = B64_LUT[c2];
+    const v3 = B64_LUT[c3];
+    if ((v0 | v1 | v2 | v3) < 0) throw new Error('Invalid base64 char');
+    const trip = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    out[oi++] = (trip >>> 16) & 255;
+    out[oi++] = (trip >>> 8) & 255;
+    out[oi++] = trip & 255;
+  }
+  if (pad > 0) {
+    const i = mainEnd;
+    const c0 = str.charCodeAt(i);
+    const c1 = str.charCodeAt(i + 1);
+    const c2 = str.charCodeAt(i + 2);
+    const c3 = str.charCodeAt(i + 3);
+    if ((c0 | c1 | c2 | c3) >= 128) throw new Error('Invalid base64 char');
+    const v0 = B64_LUT[c0];
+    const v1 = B64_LUT[c1];
+    const p2 = pad >= 2 && c2 === 61;
+    const p3 = pad >= 1 && c3 === 61;
     const v2 = p2 ? 0 : B64_LUT[c2];
     const v3 = p3 ? 0 : B64_LUT[c3];
-    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) throw new Error('Invalid base64 char');
+    if ((v0 | v1 | v2 | v3) < 0) throw new Error('Invalid base64 char');
     if (p2 && (v1 & 15) !== 0) throw new Error('Non-zero base64 padding');
     if (!p2 && p3 && (v2 & 3) !== 0) throw new Error('Non-zero base64 padding');
     const trip = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
@@ -74,7 +96,7 @@ export function fromBase64(str) {
     if (!p2) out[oi++] = (trip >>> 8) & 255;
     if (!p3) out[oi++] = trip & 255;
   }
-  return out;
+  return oi;
 }
 
 function pushVarint(arr, signedInt) {
@@ -88,19 +110,53 @@ function pushVarint(arr, signedInt) {
 }
 
 function readVarint(u8, state) {
-  let result = 0n;
-  let shift = 0n;
-  let count = 0;
+  let off = state.offset;
+  if (off >= u8.length) throw new Error('Truncated varint');
+  const b0 = u8[off++];
+  if (b0 < 0x80) {
+    state.offset = off;
+    return (b0 >>> 1) ^ -(b0 & 1);
+  }
+  if (off >= u8.length) throw new Error('Truncated varint');
+  const b1 = u8[off++];
+  if (b1 < 0x80) {
+    if (b1 === 0) throw new Error('Non-canonical varint');
+    state.offset = off;
+    const u = (b0 & 0x7f) | (b1 << 7);
+    return (u >>> 1) ^ -(u & 1);
+  }
+  if (off >= u8.length) throw new Error('Truncated varint');
+  const b2 = u8[off++];
+  if (b2 < 0x80) {
+    if (b2 === 0) throw new Error('Non-canonical varint');
+    state.offset = off;
+    const u = (b0 & 0x7f) | ((b1 & 0x7f) << 7) | (b2 << 14);
+    return (u >>> 1) ^ -(u & 1);
+  }
+  if (off >= u8.length) throw new Error('Truncated varint');
+  const b3 = u8[off++];
+  if (b3 < 0x80) {
+    if (b3 === 0) throw new Error('Non-canonical varint');
+    state.offset = off;
+    const u = (b0 & 0x7f) | ((b1 & 0x7f) << 7) | ((b2 & 0x7f) << 14) | (b3 << 21);
+    return (u >>> 1) ^ -(u & 1);
+  }
+
+  // Fallback to BigInt for 5..8 byte varints (>28 bits)
+  let result = BigInt((b0 & 0x7f) | ((b1 & 0x7f) << 7) | ((b2 & 0x7f) << 14) | ((b3 & 0x7f) << 21));
+  let shift = 28n;
+  let count = 4;
   while (true) {
-    if (state.offset >= u8.length) throw new Error('Truncated varint');
+    if (off >= u8.length) throw new Error('Truncated varint');
     if (count >= 8) throw new Error('Varint too long');
-    const b = u8[state.offset++];
-    if (count > 0 && b === 0) throw new Error('Non-canonical varint');
+    const b = u8[off++];
+    if (b === 0) throw new Error('Non-canonical varint');
     result |= BigInt(b & 0x7f) << shift;
     if ((b & 0x80) === 0) break;
     shift += 7n;
     count++;
   }
+  state.offset = off;
   const signed = (result & 1n) === 0n ? (result >> 1n) : -((result + 1n) >> 1n);
   const num = Number(signed);
   if (!Number.isSafeInteger(num)) throw new Error('Varint overflow');
@@ -164,6 +220,91 @@ export function decodePoints(bytes, ox, oy, q, limits = CODEC_LIMITS) {
   }
   if (pts.length === 0) throw new Error('Empty points');
   return pts;
+}
+
+const COMPACT_SCRATCH = new Float64Array(CODEC_LIMITS.STROKE_MAX_POINTS * 3);
+const B64_SCRATCH = new Uint8Array(CODEC_LIMITS.STROKE_MAX_BYTES);
+
+// Zero-object-allocation direct decode to relative typed array + padded bbox.
+export function decodeRelativeCompact(bytesOrB64, ox, oy, q, width, reach, limits = CODEC_LIMITS) {
+  let u8;
+  let byteLen;
+  if (typeof bytesOrB64 === 'string') {
+    const len = bytesOrB64.length;
+    if (len === 0) throw new Error('Empty points');
+    if (len % 4 !== 0) throw new Error('Invalid base64 length');
+    let pad = 0;
+    if (bytesOrB64[len - 1] === '=') pad++;
+    if (bytesOrB64[len - 2] === '=') pad++;
+    byteLen = (len / 4) * 3 - pad;
+    if (byteLen > limits.STROKE_MAX_BYTES) throw new Error('Stroke payload too large');
+    u8 = byteLen <= B64_SCRATCH.length ? B64_SCRATCH : new Uint8Array(byteLen);
+    decodeBase64Into(bytesOrB64, u8, len, pad);
+  } else {
+    u8 = bytesOrB64 instanceof Uint8Array ? bytesOrB64 : new Uint8Array(bytesOrB64);
+    byteLen = u8.length;
+  }
+  if (byteLen === 0) throw new Error('Empty points');
+  if (byteLen > limits.STROKE_MAX_BYTES) throw new Error('Stroke payload too large');
+  if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(q) || q <= 0) {
+    throw new Error('Invalid origin or scale');
+  }
+  const state = { offset: 0 };
+  let ix = 0;
+  let iy = 0;
+  let ip = 0;
+  let n = 0;
+  let minDx = Infinity;
+  let maxDx = -Infinity;
+  let minDy = Infinity;
+  let maxDy = -Infinity;
+  let maxAbs = 0;
+
+  while (state.offset < byteLen) {
+    if (n >= limits.STROKE_MAX_POINTS) throw new Error('Too many points');
+    ix += readVarint(u8, state);
+    iy += readVarint(u8, state);
+    ip += readVarint(u8, state);
+    if (!Number.isSafeInteger(ix) || !Number.isSafeInteger(iy)) throw new Error('Coord overflow');
+    if (ip < 0 || ip > 255) throw new Error('Pressure out of range');
+    const dx = ix * q;
+    const dy = iy * q;
+    const x = ox + dx;
+    const y = oy + dy;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Non-finite coordinate');
+    if (x < limits.WORLD_MIN || x > limits.WORLD_MAX || y < limits.WORLD_MIN || y > limits.WORLD_MAX) {
+      throw new Error('Coordinate out of bounds');
+    }
+    const j = n * 3;
+    COMPACT_SCRATCH[j] = dx;
+    COMPACT_SCRATCH[j + 1] = dy;
+    COMPACT_SCRATCH[j + 2] = ip / 255;
+    if (dx < minDx) minDx = dx;
+    if (dx > maxDx) maxDx = dx;
+    if (dy < minDy) minDy = dy;
+    if (dy > maxDy) maxDy = dy;
+    const adx = dx < 0 ? -dx : dx;
+    const ady = dy < 0 ? -dy : dy;
+    if (adx > maxAbs) maxAbs = adx;
+    if (ady > maxAbs) maxAbs = ady;
+    n++;
+  }
+  if (n === 0) throw new Error('Empty points');
+
+  const len = n * 3;
+  const relPts = maxAbs > 1e5 * q ? new Float64Array(len) : new Float32Array(len);
+  for (let i = 0; i < len; i++) relPts[i] = COMPACT_SCRATCH[i];
+
+  const pad = width * reach;
+  const minx = ox + minDx - pad;
+  const maxx = ox + maxDx + pad;
+  const miny = oy + minDy - pad;
+  const maxy = oy + maxDy + pad;
+  return {
+    relPts,
+    count: n,
+    bbox: { minx, maxx, miny, maxy, extent: Math.max(maxx - minx, maxy - miny) },
+  };
 }
 
 export function drawZoomFromQ(q) {

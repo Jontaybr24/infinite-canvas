@@ -27,7 +27,7 @@ export function setBaseHeaders(res, isAdminRoute) {
   }
 }
 
-function acceptsGzip(req) {
+export function acceptsGzip(req) {
   const ae = req.headers['accept-encoding'];
   return typeof ae === 'string' && /\bgzip\b/i.test(ae);
 }
@@ -36,7 +36,7 @@ export function sendBody(req, res, status, contentType, bodyBuf, extraHeaders = 
   const headers = { 'Content-Type': contentType, ...extraHeaders };
   let out = bodyBuf;
   if (compress && out.length >= 512 && acceptsGzip(req)) {
-    out = zlib.gzipSync(out);
+    out = zlib.gzipSync(out, { level: 1 });
     headers['Content-Encoding'] = 'gzip';
     headers.Vary = 'Accept-Encoding';
   }

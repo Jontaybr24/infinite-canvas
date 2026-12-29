@@ -173,8 +173,28 @@ test('all 22 brushes are distinct, draw without throwing, and are deterministic 
     const thin = createStubCtx();
     drawStrokeToCtx(thin.ctx, samplePts, { color: '#18181b', opacity: 1, width: 0.8 }, brush.id, 42);
     assert.ok(thin.ops.length > 0);
+
+    // Off-tile clip skip preserves exact RNG sequence across tile boundaries
+    const rngFull = makeRng(777);
+    const rngClipped = makeRng(777);
+    brush.draw(createStubCtx().ctx, samplePts, { color: '#18181b', opacity: 0.85, width: 12 }, rngFull, null);
+    brush.draw(
+      createStubCtx().ctx,
+      samplePts,
+      { color: '#18181b', opacity: 0.85, width: 12 },
+      rngClipped,
+      { minx: 500, maxx: 1000, miny: 500, maxy: 1000 },
+    );
+    assert.equal(rngFull(), rngClipped(), `brush ${brush.id} off-tile clip drifted RNG state`);
   }
   assert.equal(signatures.size, 22, 'every brush should produce a distinct drawing');
+
+  // Verify O(1) rng.skip(k) matches k sequential calls exactly
+  const rSeq = makeRng(123456);
+  const rSkip = makeRng(123456);
+  for (let i = 0; i < 37; i++) rSeq();
+  rSkip.skip(37);
+  assert.equal(rSeq(), rSkip());
 });
 
 test('fast sparse strokes curve smoothly instead of sharp angular corners', () => {

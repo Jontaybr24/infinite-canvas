@@ -5,6 +5,14 @@ import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from
 import { checkScheduledClose, formatCanvas } from './canvases.js';
 
 export function formatPublicStroke(row) {
+  let ptsB64;
+  if (typeof row.pts === 'string') {
+    ptsB64 = row.pts;
+  } else if (row.pts instanceof Uint8Array) {
+    ptsB64 = Buffer.from(row.pts.buffer, row.pts.byteOffset, row.pts.byteLength).toString('base64');
+  } else {
+    ptsB64 = toBase64(row.pts);
+  }
   return {
     id: row.id,
     seq: row.id,
@@ -16,7 +24,7 @@ export function formatPublicStroke(row) {
     ox: row.ox,
     oy: row.oy,
     q: row.q,
-    pts: typeof row.pts === 'string' ? row.pts : toBase64(row.pts),
+    pts: ptsB64,
   };
 }
 
@@ -176,6 +184,9 @@ export function addStroke(dbCtx, opts) {
     };
   });
 
+  if (txResult.ok && dbCtx.spatial) {
+    dbCtx.spatial.onAddStroke(canvasId, txResult.stroke, txResult.bbox, txResult.canvas);
+  }
   return txResult;
 }
 
@@ -183,43 +194,72 @@ function rowsOverlap(a, b) {
   return a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
 }
 
-export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld) {
-  const candidates = [];
+// Spatial-grid O(N) buried-drawing detector (8x8 tile grid matching output clustering).
+export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, tileOriginX = null, tileOriginY = null) {
+  const vn = visibleRows.length;
+  const hn = hiddenRows.length;
+  if (vn === 0 && hn === 0) return [];
 
-  for (let i = 0; i < visibleRows.length; i++) {
-    const s = visibleRows[i];
-    let coverMacroZ = null;
-    for (let j = i + 1; j < visibleRows.length; j++) {
-      const m = visibleRows[j];
-      if (m.q >= s.q * 4 && rowsOverlap(s, m)) {
-        const mz = Math.log2(drawZoomFromQ(m.q));
-        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
-      }
-    }
-    if (coverMacroZ !== null) {
-      candidates.push({ row: s, buried: true, macroDrawZ: coverMacroZ });
-    }
+  let minQ = Infinity;
+  let maxQ = 0;
+  let baseX = tileOriginX;
+  let baseY = tileOriginY;
+  for (let i = 0; i < vn; i++) {
+    const q = visibleRows[i].q;
+    if (q < minQ) minQ = q;
+    if (q > maxQ) maxQ = q;
+  }
+  for (let i = 0; i < hn; i++) {
+    const q = hiddenRows[i].q;
+    if (q < minQ) minQ = q;
+    if (q > maxQ) maxQ = q;
   }
 
-  for (let i = 0; i < hiddenRows.length; i++) {
-    const s = hiddenRows[i];
-    let coverMacroZ = null;
-    for (let j = 0; j < visibleRows.length; j++) {
-      const m = visibleRows[j];
-      if (m.id > s.id && m.q >= s.q * 4 && rowsOverlap(s, m)) {
-        const mz = Math.log2(drawZoomFromQ(m.q));
-        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
-      }
-    }
-    candidates.push({ row: s, buried: coverMacroZ !== null, macroDrawZ: coverMacroZ });
-  }
-
-  if (candidates.length === 0) return [];
+  const canHaveBuried = vn > 0 && maxQ >= minQ * 4;
+  if (!canHaveBuried && hn === 0) return [];
 
   const cellSize = Math.max(1e-6, tileWorld / 8);
   const buckets = new Map();
-  for (const c of candidates) {
-    const r = c.row;
+  let grid = null;
+
+  if (canHaveBuried) {
+    if (baseX === null || baseY === null) {
+      let gx0 = Infinity;
+      let gy0 = Infinity;
+      for (let i = 0; i < vn; i++) {
+        if (visibleRows[i].minx < gx0) gx0 = visibleRows[i].minx;
+        if (visibleRows[i].miny < gy0) gy0 = visibleRows[i].miny;
+      }
+      baseX = Number.isFinite(gx0) ? gx0 : 0;
+      baseY = Number.isFinite(gy0) ? gy0 : 0;
+    }
+
+    // Collect potential covering macro strokes (q >= minQ * 4) into an 8x8 spatial grid
+    const macroThreshold = minQ * 4;
+    grid = new Array(64);
+    for (let i = 0; i < vn; i++) {
+      const m = visibleRows[i];
+      if (m.q < macroThreshold) continue;
+      const cx0 = Math.max(0, Math.min(7, Math.floor((m.minx - baseX) / cellSize)));
+      const cx1 = Math.max(0, Math.min(7, Math.floor((m.maxx - baseX) / cellSize)));
+      const cy0 = Math.max(0, Math.min(7, Math.floor((m.miny - baseY) / cellSize)));
+      const cy1 = Math.max(0, Math.min(7, Math.floor((m.maxy - baseY) / cellSize)));
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const rowOff = cy * 8;
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const ci = rowOff + cx;
+          let list = grid[ci];
+          if (!list) {
+            list = [];
+            grid[ci] = list;
+          }
+          list.push(m);
+        }
+      }
+    }
+  }
+
+  function addCandidate(r, buried, macroDrawZ) {
     const cx = (r.minx + r.maxx) * 0.5;
     const cy = (r.miny + r.maxy) * 0.5;
     const key = `${Math.floor(cx / cellSize)}:${Math.floor(cy / cellSize)}`;
@@ -227,21 +267,56 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld) {
     const desiredZ = Math.max(tileZ + 2, Math.min(10, Math.round(drawZ)));
     let b = buckets.get(key);
     if (!b) {
-      b = {
-        sx: 0, sy: 0, count: 0, targetZ: desiredZ, buried: c.buried, macroDrawZ: c.macroDrawZ,
-      };
+      b = { sx: 0, sy: 0, count: 0, targetZ: desiredZ, buried, macroDrawZ };
       buckets.set(key, b);
     }
     b.sx += cx;
     b.sy += cy;
     b.count += 1;
     if (desiredZ > b.targetZ) b.targetZ = desiredZ;
-    if (c.buried) b.buried = true;
-    if (c.macroDrawZ !== null && (b.macroDrawZ === null || c.macroDrawZ < b.macroDrawZ)) {
-      b.macroDrawZ = c.macroDrawZ;
+    if (buried) b.buried = true;
+    if (macroDrawZ !== null && (b.macroDrawZ === null || macroDrawZ < b.macroDrawZ)) {
+      b.macroDrawZ = macroDrawZ;
     }
   }
 
+  function findCoveringMacroZ(s) {
+    if (!grid) return null;
+    const cx = Math.max(0, Math.min(7, Math.floor(((s.minx + s.maxx) * 0.5 - baseX) / cellSize)));
+    const cy = Math.max(0, Math.min(7, Math.floor(((s.miny + s.maxy) * 0.5 - baseY) / cellSize)));
+    const list = grid[cy * 8 + cx];
+    if (!list) return null;
+    const needQ = s.q * 4;
+    let coverMacroZ = null;
+    // list is in ascending id order; walk from newest macro downward
+    for (let j = list.length - 1; j >= 0; j--) {
+      const m = list[j];
+      if (m.id <= s.id) break;
+      if (m.q >= needQ && rowsOverlap(s, m)) {
+        const mz = Math.log2(drawZoomFromQ(m.q));
+        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
+      }
+    }
+    return coverMacroZ;
+  }
+
+  if (canHaveBuried) {
+    const fineCeiling = maxQ * 0.25;
+    for (let i = 0; i < vn; i++) {
+      const s = visibleRows[i];
+      if (s.q > fineCeiling) continue;
+      const mz = findCoveringMacroZ(s);
+      if (mz !== null) addCandidate(s, true, mz);
+    }
+  }
+
+  for (let i = 0; i < hn; i++) {
+    const s = hiddenRows[i];
+    const mz = canHaveBuried ? findCoveringMacroZ(s) : null;
+    addCandidate(s, mz !== null, mz);
+  }
+
+  if (buckets.size === 0) return [];
   return Array.from(buckets.values())
     .sort((a, b) => (Number(b.buried) - Number(a.buried)) || (b.count - a.count))
     .slice(0, 8)
@@ -276,38 +351,37 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
   const maxy = (y + 1) * tileWorld;
   const minExtent = limits.TILE_MIN_EXTENT_PX / scale;
 
-  const rows = dbCtx.stmts.queryTile.all(
-    canvasId,
-    minx,
-    maxx,
-    miny,
-    maxy,
-    minExtent,
-    limits.TILE_MAX_STROKES,
-  );
-  rows.sort((a, b) => a.id - b.id);
+  let metaRows;
+  let payloadRows;
+  let hiddenRows;
+  if (dbCtx.spatial) {
+    const res = dbCtx.spatial.query(canvas, minx, maxx, miny, maxy, minExtent, limits.TILE_MAX_STROKES, 64);
+    metaRows = res.visibleMeta;
+    payloadRows = res.payloads;
+    hiddenRows = res.hiddenRows;
+  } else {
+    const rows = dbCtx.stmts.queryTile.all(
+      canvasId, minx, maxx, miny, maxy, minExtent, limits.TILE_MAX_STROKES,
+    );
+    rows.sort((a, b) => a.id - b.id);
+    metaRows = rows;
+    payloadRows = rows;
+    hiddenRows = dbCtx.stmts.queryTileHidden.all(canvasId, minx, maxx, miny, maxy, minExtent);
+  }
 
-  const hiddenRows = dbCtx.stmts.queryTileHidden.all(
-    canvasId,
-    minx,
-    maxx,
-    miny,
-    maxy,
-    minExtent,
-  );
-  const echoes = extractTileEchoes(rows, hiddenRows, z, tileWorld);
-  const complete = rows.length < limits.TILE_MAX_STROKES && hiddenRows.length === 0;
+  const echoes = extractTileEchoes(metaRows, hiddenRows, z, tileWorld, minx, miny);
+  const complete = payloadRows.length < limits.TILE_MAX_STROKES && hiddenRows.length === 0;
 
   return {
     rev: canvas.rev,
     state: canvas.state,
-    strokes: rows.map(formatPublicStroke),
+    strokes: payloadRows.map(formatPublicStroke),
     echoes,
     complete,
   };
 }
 
-export function undoStroke(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, limits }) {
+function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, limits }) {
   const scheduledClosed = checkScheduledClose(dbCtx, nowMs, limits);
   return dbCtx.tx(() => {
     const row = dbCtx.stmts.getStrokeWithBbox.get(strokeId);
@@ -344,7 +418,15 @@ export function undoStroke(dbCtx, { strokeId, sessionId, isMaster = false, nowMs
   });
 }
 
-export function removeStrokes(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
+export function undoStroke(dbCtx, opts) {
+  const res = undoStrokeTx(dbCtx, opts);
+  if (res.ok && dbCtx.spatial) {
+    dbCtx.spatial.onRemoveStrokes(res.canvasId, [res.id], [res.bbox], res.canvas);
+  }
+  return res;
+}
+
+function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
   return dbCtx.tx(() => {
     let targets = [];
     if (bySessionOf != null) {
@@ -394,7 +476,25 @@ export function removeStrokes(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits
   });
 }
 
-export function restoreStrokes(dbCtx, { ids, nowMs, limits }) {
+export function removeStrokes(dbCtx, opts) {
+  const res = removeStrokesTx(dbCtx, opts);
+  if (res.ok && res.removed.length > 0 && dbCtx.spatial) {
+    const byCanvas = new Map();
+    for (const r of res.removed) {
+      let g = byCanvas.get(r.canvasId);
+      if (!g) { g = { ids: [], bboxes: [] }; byCanvas.set(r.canvasId, g); }
+      g.ids.push(r.id);
+      g.bboxes.push(r.bbox);
+    }
+    const cMap = new Map(res.canvases.map((c) => [c.id, c]));
+    for (const [cid, g] of byCanvas) {
+      dbCtx.spatial.onRemoveStrokes(cid, g.ids, g.bboxes, cMap.get(cid));
+    }
+  }
+  return res;
+}
+
+function restoreStrokesTx(dbCtx, { ids, nowMs, limits }) {
   if (!Array.isArray(ids)) {
     const err = new Error('Expected ids array');
     err.status = 400;
@@ -432,6 +532,23 @@ export function restoreStrokes(dbCtx, { ids, nowMs, limits }) {
 
     return { ok: true, restored, canvases };
   });
+}
+
+export function restoreStrokes(dbCtx, opts) {
+  const res = restoreStrokesTx(dbCtx, opts);
+  if (res.ok && res.restored.length > 0 && dbCtx.spatial) {
+    const byCanvas = new Map();
+    for (const r of res.restored) {
+      let list = byCanvas.get(r.canvasId);
+      if (!list) { list = []; byCanvas.set(r.canvasId, list); }
+      list.push(r);
+    }
+    const cMap = new Map(res.canvases.map((c) => [c.id, c]));
+    for (const [cid, list] of byCanvas) {
+      dbCtx.spatial.onRestoreStrokes(cid, list, cMap.get(cid));
+    }
+  }
+  return res;
 }
 
 export function countBySessionOf(dbCtx, canvasId, strokeId) {

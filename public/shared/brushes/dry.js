@@ -2,14 +2,24 @@
 
 import { flattenSmoothPath, resamplePath } from './rng.js';
 
-function drawPencil(ctx, pts, style, rng) {
+function drawPencil(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(0.7, style.width * 0.25);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
   const grains = Math.max(4, Math.min(18, Math.round(style.width * 1.4)));
+  const pad = style.width * 0.9 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const skipN = grains * 4;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(skipN);
+      continue;
+    }
     const spread = style.width * (0.32 + 0.22 * s.p);
     for (let g = 0; g < grains; g++) {
       const ang = rng() * Math.PI * 2;
@@ -22,14 +32,24 @@ function drawPencil(ctx, pts, style, rng) {
   ctx.restore();
 }
 
-function drawCrayon(ctx, pts, style, rng) {
+function drawCrayon(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1, style.width * 0.24);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
   const blobs = Math.max(6, Math.min(24, Math.round(style.width * 1.1)));
+  const pad = style.width * 1.0 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const skipN = blobs * 5;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(skipN);
+      continue;
+    }
     const rMax = style.width * (0.42 + 0.2 * s.p);
     for (let b = 0; b < blobs; b++) {
       const ang = rng() * Math.PI * 2;
@@ -43,23 +63,34 @@ function drawCrayon(ctx, pts, style, rng) {
   ctx.restore();
 }
 
-function drawChalk(ctx, pts, style, rng) {
+function drawChalk(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1, style.width * 0.22);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, true);
   const specks = Math.max(8, Math.min(28, Math.round(style.width * 1.2)));
+  const pad = style.width * 1.0 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const skipN = specks * 4;
+  const half = style.width * 0.55;
+  const invHalf = 1 / (half + 0.01);
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(skipN);
+      continue;
+    }
     const nx = -Math.sin(s.angle);
     const ny = Math.cos(s.angle);
     const tx = Math.cos(s.angle);
     const ty = Math.sin(s.angle);
-    const half = style.width * 0.55;
     for (let k = 0; k < specks; k++) {
       const across = (rng() - 0.5) * 2 * half;
       const along = (rng() - 0.5) * style.width * 0.45;
-      const edgeFade = 1 - Math.abs(across) / (half + 0.01);
+      const edgeFade = 1 - Math.abs(across) * invHalf;
       const r = Math.max(0.5, style.width * (0.06 + 0.1 * rng()));
       ctx.globalAlpha = style.opacity * (0.12 + 0.45 * edgeFade * rng());
       ctx.beginPath();
@@ -70,14 +101,24 @@ function drawChalk(ctx, pts, style, rng) {
   ctx.restore();
 }
 
-function drawCharcoal(ctx, pts, style, rng) {
+function drawCharcoal(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1, style.width * 0.2);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
   const dust = Math.max(8, Math.min(26, Math.round(style.width * 1.15)));
+  const pad = style.width * 1.2 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const skipN = dust * 4;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(skipN);
+      continue;
+    }
     // Dense smoky core
     ctx.globalAlpha = style.opacity * (0.2 + 0.22 * s.p);
     ctx.beginPath();
@@ -85,18 +126,20 @@ function drawCharcoal(ctx, pts, style, rng) {
     ctx.fill();
     // Rough powdery edges
     const reach = style.width * (0.55 + 0.3 * s.p);
+    const invReach = 1 / reach;
     for (let k = 0; k < dust; k++) {
       const ang = rng() * Math.PI * 2;
-      const dist = Math.pow(rng(), 0.7) * reach;
+      const u = rng();
+      const dist = Math.sqrt(u * Math.sqrt(u)) * reach;
       const sz = Math.max(0.6, style.width * (0.07 + 0.15 * rng()));
-      ctx.globalAlpha = style.opacity * (0.1 + 0.38 * (1 - dist / reach) * rng());
+      ctx.globalAlpha = style.opacity * (0.1 + 0.38 * (1 - dist * invReach) * rng());
       ctx.fillRect(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, sz, sz * 0.8);
     }
   }
   ctx.restore();
 }
 
-function drawDryBristle(ctx, pts, style, rng) {
+function drawDryBristle(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.strokeStyle = style.color;
   ctx.fillStyle = style.color;
@@ -125,10 +168,21 @@ function drawDryBristle(ctx, pts, style, rng) {
     return;
   }
 
+  const pad = style.width + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+
   const smooth = flattenSmoothPath(pts);
   for (let i = 1; i < smooth.length; i++) {
     const a = smooth[i - 1];
     const b = smooth[i];
+    if (clip && ((a.x < cMinX && b.x < cMinX) || (a.x > cMaxX && b.x > cMaxX)
+      || (a.y < cMinY && b.y < cMinY) || (a.y > cMaxY && b.y > cMaxY))) {
+      rng.skip(offsets.length);
+      continue;
+    }
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
     const nx = -Math.sin(ang);
     const ny = Math.cos(ang);

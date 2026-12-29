@@ -1,10 +1,27 @@
 // Deduplicated, ref-counted compact stroke store with zero-alloc render scratch buffers.
 
-import { decodePoints, fromBase64, measurePoints } from '../shared/codec.js';
+import {
+  decodePoints,
+  decodeRelativeCompact,
+  drawZoomFromQ,
+  fromBase64,
+  measurePoints,
+} from '../shared/codec.js';
 import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
+import { traceSmoothPath } from '../shared/brushes/rng.js';
 
 const RECORD_OVERHEAD_BYTES = 160;
+const TINY_BRUSH_ALPHA = Object.freeze({
+  highlighter: 0.34,
+  watercolor: 0.48,
+  marker: 0.82,
+  charcoal: 0.72,
+  chalk: 0.65,
+  pencil: 0.72,
+  spray: 0.58,
+  stipple: 0.68,
+});
 const localPool = [];
 const localView = [];
 const worldPool = [];
@@ -84,7 +101,7 @@ export function toWorldScratch(stroke) {
   return decodeStrokePoints(stroke);
 }
 
-export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale) {
+export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBounds = null) {
   let n;
   if (stroke._relPts) {
     const rel = stroke._relPts;
@@ -114,21 +131,63 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale) {
       localView[i] = pt;
     }
   }
+
+  let opacity = stroke.opacity;
+  const extent = stroke._bbox ? stroke._bbox.extent : null;
+  const screenExtent = extent != null ? extent * scale : Infinity;
+
+  // Smooth LOD scale-in feathering: prevents tiny deeper-zoom drawings from popping in at 0.5 px
+  if (clipBounds && screenExtent < 3.5 && stroke.q > 0 && drawZoomFromQ(stroke.q) > scale * 1.4) {
+    const t = Math.max(0, Math.min(1, (screenExtent - 0.5) / 3.0));
+    opacity *= Math.max(0.06, t * t * (3 - 2 * t));
+  }
+
+  const screenWidth = stroke.width * scale;
+
+  // Tiny zoomed-out strokes (< 8 px total extent on tile): clean curved fast path (zero sub-pixel speckle)
+  if (clipBounds && screenExtent < 8) {
+    ctx.save();
+    ctx.globalAlpha = opacity * (TINY_BRUSH_ALPHA[stroke.brush] ?? 1);
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = Math.max(0.6, screenWidth);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    traceSmoothPath(ctx, localView);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
   drawStrokeToCtx(
     ctx,
     localView,
-    { color: stroke.color, opacity: stroke.opacity, width: stroke.width * scale },
+    { color: stroke.color, opacity, width: screenWidth },
     stroke.brush,
     stroke.seed,
+    clipBounds,
   );
 }
 
 function makeRecord(raw) {
-  const bytes = typeof raw.pts === 'string' ? fromBase64(raw.pts) : raw.pts;
-  const pts = raw._pts || decodePoints(bytes, raw.ox, raw.oy, raw.q);
   const reach = BRUSH_META_MAP[raw.brush]?.reach ?? 0.8;
-  const bbox = raw._bbox || measurePoints(pts, raw.width, reach);
-  const relPts = raw._relPts || packRelativePoints(pts, raw.ox, raw.oy, raw.q);
+  let relPts;
+  let ptCount;
+  let bbox;
+  if (raw._relPts && raw._bbox) {
+    relPts = raw._relPts;
+    ptCount = raw._ptCount ?? (relPts.length / 3);
+    bbox = raw._bbox;
+  } else if (raw._pts) {
+    const pts = raw._pts;
+    ptCount = pts.length;
+    bbox = raw._bbox || measurePoints(pts, raw.width, reach);
+    relPts = packRelativePoints(pts, raw.ox, raw.oy, raw.q);
+  } else {
+    const dec = decodeRelativeCompact(raw.pts, raw.ox, raw.oy, raw.q, raw.width, reach);
+    relPts = dec.relPts;
+    ptCount = dec.count;
+    bbox = raw._bbox || dec.bbox;
+  }
   return {
     id: raw.id,
     seq: raw.seq ?? raw.id,
@@ -141,7 +200,7 @@ function makeRecord(raw) {
     oy: raw.oy,
     q: raw.q,
     _relPts: relPts,
-    _ptCount: pts.length,
+    _ptCount: ptCount,
     _bbox: {
       minx: bbox.minx,
       maxx: bbox.maxx,

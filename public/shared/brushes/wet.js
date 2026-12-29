@@ -2,11 +2,17 @@
 
 import { resamplePath } from './rng.js';
 
-function drawWatercolor(ctx, pts, style, rng) {
+function drawWatercolor(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1.2, style.width * 0.28);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
+  const pad = style.width * 1.45 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const jitter = style.width * 0.18;
 
   // Soft translucent wash layers
   for (let layer = 0; layer < 3; layer++) {
@@ -14,34 +20,41 @@ function drawWatercolor(ctx, pts, style, rng) {
     const layerAlpha = style.opacity * (0.14 - layer * 0.03);
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i];
-      const jitter = style.width * 0.18;
+      if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+        rng.skip(6);
+        continue;
+      }
       const rx = style.width * (0.42 + 0.28 * s.p) * layerScale * (0.85 + 0.3 * rng());
       const ry = rx * (0.75 + 0.4 * rng());
       ctx.globalAlpha = Math.max(0.02, layerAlpha * (0.7 + 0.6 * rng()));
-      ctx.save();
-      ctx.translate(s.x + (rng() - 0.5) * jitter, s.y + (rng() - 0.5) * jitter);
-      ctx.rotate(rng() * Math.PI);
+      const ex = s.x + (rng() - 0.5) * jitter;
+      const ey = s.y + (rng() - 0.5) * jitter;
+      const rot = rng() * Math.PI;
       ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.ellipse(ex, ey, rx, ry, rot, 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     }
   }
 
   // Subtle wet edge pooling ring on sparse samples
   ctx.strokeStyle = style.color;
   ctx.lineWidth = Math.max(0.6, style.width * 0.07);
+  ctx.globalAlpha = style.opacity * 0.16;
+  ctx.beginPath();
+  let anyRing = false;
   for (let i = 0; i < samples.length; i += 3) {
     const s = samples[i];
-    ctx.globalAlpha = style.opacity * 0.16;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, style.width * (0.58 + 0.2 * s.p), 0, Math.PI * 2);
-    ctx.stroke();
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) continue;
+    const r = style.width * (0.58 + 0.2 * s.p);
+    ctx.moveTo(s.x + r, s.y);
+    ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+    anyRing = true;
   }
+  if (anyRing) ctx.stroke();
   ctx.restore();
 }
 
-function drawWetInk(ctx, pts, style, rng) {
+function drawWetInk(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   ctx.strokeStyle = style.color;
@@ -49,19 +62,28 @@ function drawWetInk(ctx, pts, style, rng) {
   ctx.lineJoin = 'round';
 
   const step = Math.max(0.8, style.width * 0.18);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
+  const pad = style.width * 1.55 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
 
   // Solid wet core
   ctx.globalAlpha = style.opacity;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    const bleedProb = i === 0 || i === samples.length - 1 ? 0.9 : 0.14 + 0.22 * s.p;
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      if (rng() < bleedProb) rng.skip(4);
+      continue;
+    }
     const r = Math.max(0.5, style.width * (0.35 + 0.38 * s.p));
     ctx.beginPath();
     ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
     ctx.fill();
 
     // Bleeding blotches where ink pools (slow / high pressure or ends)
-    const bleedProb = i === 0 || i === samples.length - 1 ? 0.9 : 0.14 + 0.22 * s.p;
     if (rng() < bleedProb) {
       const ang = rng() * Math.PI * 2;
       const dist = r * (0.4 + 0.85 * rng());
@@ -76,13 +98,24 @@ function drawWetInk(ctx, pts, style, rng) {
   ctx.restore();
 }
 
-function drawSplatter(ctx, pts, style, rng) {
+function drawSplatter(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1.5, style.width * 0.45);
-  const samples = resamplePath(pts, step);
+  const samples = resamplePath(pts, step, false);
+  const pad = style.width * 2.9 + 2;
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
+      rng.skip(2);
+      const drops = 5 + Math.floor(rng() * 8);
+      rng.skip(drops * 4);
+      continue;
+    }
     // Core irregular drop
     const coreR = Math.max(0.6, style.width * (0.2 + 0.3 * s.p) * (0.6 + 0.7 * rng()));
     ctx.globalAlpha = style.opacity * (0.7 + 0.3 * rng());
@@ -94,8 +127,10 @@ function drawSplatter(ctx, pts, style, rng) {
     const drops = 5 + Math.floor(rng() * 8);
     for (let d = 0; d < drops; d++) {
       const ang = rng() * Math.PI * 2;
-      const dist = (0.3 + Math.pow(rng(), 1.35) * 2.3) * style.width;
-      const dr = Math.max(0.4, style.width * (0.04 + 0.22 * Math.pow(rng(), 2)));
+      const u1 = rng();
+      const dist = (0.3 + u1 * Math.sqrt(u1) * 2.3) * style.width;
+      const u2 = rng();
+      const dr = Math.max(0.4, style.width * (0.04 + 0.22 * u2 * u2));
       ctx.globalAlpha = style.opacity * (0.45 + 0.55 * rng());
       ctx.beginPath();
       ctx.arc(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, dr, 0, Math.PI * 2);

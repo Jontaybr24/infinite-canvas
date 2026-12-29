@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createSpatialManager } from './spatial-index.js';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS canvases (
@@ -184,6 +185,13 @@ export function openDb(dataDir) {
       ORDER BY s.extent DESC
       LIMIT 64
     `),
+    loadCanvasSpatial: db.prepare(`
+      SELECT s.id, s.q, s.extent, rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ? AND s.removed_at IS NULL
+      ORDER BY s.extent DESC
+    `),
 
     // Budgets
     getBudget: db.prepare(`SELECT * FROM budgets WHERE key = ?`),
@@ -211,11 +219,15 @@ export function openDb(dataDir) {
     }
   }
 
+  const spatial = createSpatialManager(db, stmts);
+
   return {
     db,
     stmts,
+    spatial,
     tx,
     close() {
+      spatial.clear();
       db.close();
     },
   };
