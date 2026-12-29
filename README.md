@@ -1,0 +1,101 @@
+# Infinite Canvas
+
+A shared, endless drawing surface built with zero npm dependencies: Node 22 (`http`, `node:sqlite`, `node:crypto`), plain ES modules, HTML5 Canvas 2D, and Server-Sent Events.
+
+Anyone can leave a mark on the active canvas. When it fills up, reaches its scheduled closing time, or is closed by the master, it becomes complete (view-only) and moves into the Gallery (`/gallery`). The master starts the next canvas.
+
+## Requirements
+
+- Node.js `>= 22.13` (uses built-in `node:sqlite` and `--env-file-if-exists`)
+
+## Run locally
+
+```bash
+cp .env.example .env
+# Edit .env and set MASTER_PASSWORD to enable /admin
+npm start
+```
+
+For development with auto-reload:
+
+```bash
+npm run dev
+```
+
+Run the test suite:
+
+```bash
+npm test
+```
+
+Open `http://localhost:3000/` for the live canvas, `/gallery` for completed canvases, and `/admin/login` to start or manage canvases.
+
+## Environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `MASTER_PASSWORD` | *(empty)* | Password for `/admin`. While empty, every `/admin` route returns `404`. Refuses `devpass` when `NODE_ENV=production`. |
+| `PORT` | `3000` | HTTP listen port (`8080` in Docker). |
+| `DATA_DIR` | `./data` | Directory for `canvas.db` and the signing key `secret.key`. |
+| `CANVAS_MAX_MB` | `50` | Maximum live stroke data per canvas in MB before it closes automatically. |
+| `TRUST_PROXY` | `0` | Set to `1` only behind your own reverse proxy so the last `X-Forwarded-For` entry and `X-Forwarded-Proto` are trusted. |
+| `NODE_ENV` | `development` | Set to `production` in production deployments. |
+
+## Run with Docker
+
+```bash
+docker build -t infinite-canvas .
+docker run -d \
+  --name infinite-canvas \
+  -p 8080:8080 \
+  -e MASTER_PASSWORD="change-me-to-a-strong-password" \
+  -e TRUST_PROXY=0 \
+  -v infinite-canvas-data:/data \
+  infinite-canvas
+```
+
+## Reverse proxy
+
+When running behind Nginx, Caddy, or another reverse proxy:
+
+1. Set `TRUST_PROXY=1` and make sure the proxy appends the real client IP to `X-Forwarded-For` and forwards `X-Forwarded-Proto` and `Host`.
+2. Disable response buffering for `/api/events` so Server-Sent Events stream immediately (the server sends `X-Accel-Buffering: no` and a 25 s heartbeat).
+
+Example Nginx location block:
+
+```nginx
+location / {
+  proxy_pass http://127.0.0.1:8080;
+  proxy_http_version 1.1;
+  proxy_set_header Host $http_host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_buffering off;
+  proxy_read_timeout 3600s;
+}
+```
+
+## Backup of `data/`
+
+The SQLite database runs in WAL mode (`data/canvas.db`, `canvas.db-wal`, `canvas.db-shm`). Do not copy `canvas.db` with plain `cp` while the server is running.
+
+Use the included WAL-safe backup script (runs `VACUUM INTO` into `data/backups/` by default):
+
+```bash
+node scripts/backup.js ./data ./backups
+```
+
+Or in Docker:
+
+```bash
+docker exec infinite-canvas node -e "import('node:sqlite').then(({DatabaseSync})=>{const d=new DatabaseSync('/data/canvas.db');d.prepare('VACUUM INTO ?').run('/data/backup.db');d.close();})"
+```
+
+Keep `data/secret.key` alongside backups if you want existing visitor sessions and IP rate-limit hashes to stay consistent across restores.
+
+## Controls
+
+- **Mouse**: drag to draw, wheel to zoom at cursor, Space / middle / right drag to pan
+- **Touch**: one finger draws, two fingers pan and pinch-zoom
+- **Trackpad**: scroll pans, pinch (`Ctrl` + wheel) zooms
+- **Shortcuts**: `B` brushes, `[` `]` size, `Ctrl+Z` undo, `H` hand tool, `0` home view, `+` / `-` zoom

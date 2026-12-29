@@ -200,6 +200,40 @@ test('ink tank depletion, linear refill, session/IP daily limits, cookie clearin
     assert.equal(blockedByIp.ok, false);
     assert.equal(blockedByIp.status, 429);
     assert.equal(blockedByIp.reason, 'ink');
+
+    // Session daily stroke limit (600) enforced, and resets next UTC day
+    const dayTime = ipTime + 24 * 60 * 60 * 1000;
+    const dayStr = new Date(dayTime).toISOString().slice(0, 10);
+    dbCtx.stmts.upsertBudget.run('s:sess-day', LIMITS.INK_MAX_SESSION, dayTime, dayStr, 600, 1000);
+    const overDayStrokes = addStroke(dbCtx, {
+      canvasId: canvas.id,
+      sessionId: 'sess-day',
+      ipKey: 'ip-day',
+      isMaster: false,
+      payload: makeStrokePayload({ x0: 0, x1: 10 }),
+      nowMs: dayTime,
+      config,
+      rateLimiter,
+    });
+    assert.equal(overDayStrokes.ok, false);
+    assert.equal(overDayStrokes.status, 429);
+    assert.equal(overDayStrokes.reason, 'day_strokes');
+
+    // Session daily byte limit (300 KB) enforced
+    dbCtx.stmts.upsertBudget.run('s:sess-bytes', LIMITS.INK_MAX_SESSION, dayTime, dayStr, 10, LIMITS.SESSION_DAY_BYTES);
+    const overDayBytes = addStroke(dbCtx, {
+      canvasId: canvas.id,
+      sessionId: 'sess-bytes',
+      ipKey: 'ip-bytes',
+      isMaster: false,
+      payload: makeStrokePayload({ x0: 0, x1: 10 }),
+      nowMs: dayTime,
+      config,
+      rateLimiter,
+    });
+    assert.equal(overDayBytes.ok, false);
+    assert.equal(overDayBytes.status, 429);
+    assert.equal(overDayBytes.reason, 'day_bytes');
   } finally {
     cleanup();
   }

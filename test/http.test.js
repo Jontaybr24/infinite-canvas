@@ -464,6 +464,22 @@ test('admin pages, JS gating, form login/logout, session-count, and public pages
     assert.equal(sc.status, 200);
     assert.equal(sc.json.count, 2);
 
+    // Close canvas -> visitor cannot draw or undo after close
+    await reqJson(port, 'POST', `/admin/api/canvases/${cid}/close`, {
+      body: {},
+      cookie,
+      headers: { Origin: origin },
+    });
+    const postClosed = await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, {
+      body: makeStroke({ x0: 40, x1: 50 }),
+      cookie: sidCookie,
+    });
+    assert.equal(postClosed.status, 409);
+    const undoClosed = await reqJson(port, 'DELETE', `/api/strokes/${s1.json.stroke.id}`, {
+      cookie: sidCookie,
+    });
+    assert.equal(undoClosed.status, 409);
+
     // Logout invalidates master cookie
     const lo = await reqJson(port, 'POST', '/admin/logout', {
       body: {},

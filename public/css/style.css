@@ -464,15 +464,34 @@ body.gallery-page {
     gap: 2px;
   }
   .tb-btn {
-    padding: 0 8px;
+    padding: 0 7px;
     font-size: 12px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .size-wrap {
+    padding: 0 4px;
+    gap: 4px;
   }
   .size-wrap input[type="range"] {
-    width: 52px;
+    width: 46px;
+  }
+  .ink-meter {
+    padding: 0 6px;
+  }
+  .ink-track {
+    width: 24px;
+  }
+  .popover {
+    width: calc(100vw - 16px);
+    padding: 10px;
   }
   .notices-wrap {
-    max-width: calc(100vw - 24px);
+    max-width: calc(100vw - 20px);
     top: 62px;
+  }
+  .viewer-title {
+    max-width: calc(100vw - 170px);
   }
 }
 

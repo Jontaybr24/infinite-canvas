@@ -8,9 +8,15 @@
 - v0.5.0 (Milestone 4): All 22 brushes (`pressure.js`, `dry.js`, `wet.js`, `air.js`), grouped brush picker with rendered samples, 24 swatches + custom + recent colors, opacity, live ink level meter, undo, and refusal messages (`public/js/palette.js`, `toolbar.js`, `main.js`).
 - v0.6.0 (Milestone 5): Closing-soon / complete / new-canvas notices with dismiss & threshold re-show (`public/js/notices.js`), Gallery list with live-rendered home previews (`public/gallery.html`, `public/js/gallery.js`), and read-only past canvas viewer (`public/view.html`, `public/js/view.js`).
 - v0.7.0 (Milestone 6): Master login (`admin/login.html`), dashboard (`admin/index.html`, `admin/admin.js`, `admin/admin.css`), and live moderation overlay for open & closed canvases (`admin/canvas.html`, `admin/moderate.js`) with click/box selection, remove, remove-all-by-visitor with count confirmation, and undo restore.
+- v0.8.0 (Milestone 7): `README.md` (local run, Docker, env vars, reverse proxy, WAL-safe backup, controls), 360 px mobile layout polish (`public/css/style.css`, `admin/admin.css`), expanded daily-limit & post-close tests, full test pass.
 
 ## Remaining
-- Milestone 7 (v0.8.0): README, phone-width polish, full test pass
+- All blueprint milestones (1–7) are complete.
+
+## Blueprint Notes
+- `admin/login.html` submits via standard HTML form POST (`application/x-www-form-urlencoded`, plus `POST /admin/login` also accepts `application/json`) with same-origin check so zero admin JS is ever served to logged-out visitors and CSP stays `default-src 'self'` with no inline scripts.
+- `admin/canvas.html` loads the public viewer modules (`/js/view.js`) plus `/admin/moderate.js` so `public/view.html` remains completely free of any `/admin` reference.
+- `src/routes.js` (584 lines) and `public/js/renderer.js` (477 lines) are slightly above the ~300-line guideline; both are single-responsibility modules and can be split further if extended.
 
 ## Known Problems
 - None.
