@@ -164,8 +164,12 @@ function traceStrokeHighlight(ctx, s, camera, vw, vh, color, haloWidth, coreWidt
   ctx.restore();
 }
 
-function attachModeration({ canvas, camera, renderer, setGlintClickEnabled }) {
+function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setNsfwFilterEnabled }) {
   if (setGlintClickEnabled) setGlintClickEnabled(false);
+  if (setNsfwFilterEnabled) setNsfwFilterEnabled(false);
+  else if (renderer && typeof renderer.setNsfwFilterEnabled === 'function') {
+    renderer.setNsfwFilterEnabled(false);
+  }
 
   const selectedIds = new Set();
   const previewIds = new Set();
