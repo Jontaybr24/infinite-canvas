@@ -1,0 +1,99 @@
+// Server start-up, graceful shutdown, and createApp() factory for tests.
+
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseConfig } from './src/config.js';
+import { openDb } from './src/db.js';
+import { createRateLimiter } from './src/budget.js';
+import { checkScheduledClose } from './src/canvases.js';
+import { createAuth } from './src/auth.js';
+import { createEventHub } from './src/events.js';
+import { createRouter } from './src/routes.js';
+
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+export function createApp({ env = process.env, dataDir, now, overrides = {} } = {}) {
+  const nowFn = typeof now === 'function' ? now : () => Date.now();
+  const config = parseConfig(env, {
+    ...overrides,
+    ...(dataDir !== undefined ? { dataDir } : {}),
+  });
+
+  const dbCtx = openDb(config.dataDir);
+  const auth = createAuth(config, nowFn);
+  const events = createEventHub(config.limits);
+  const rateLimiter = createRateLimiter(config.limits);
+
+  // Close any canvas whose scheduled time passed while the server was down.
+  checkScheduledClose(dbCtx, nowFn(), config.limits);
+
+  const handler = createRouter({
+    dbCtx,
+    config,
+    auth,
+    events,
+    rateLimiter,
+    nowFn,
+    rootDir: ROOT_DIR,
+  });
+
+  const server = http.createServer((req, res) => {
+    handler(req, res);
+  });
+
+  const scheduler = setInterval(() => {
+    const closed = checkScheduledClose(dbCtx, nowFn(), config.limits);
+    if (closed) events.emit(closed.id, 'closed', { canvas: closed });
+  }, 1000);
+  if (typeof scheduler.unref === 'function') scheduler.unref();
+
+  let closed = false;
+  function close() {
+    if (closed) return Promise.resolve();
+    closed = true;
+    clearInterval(scheduler);
+    events.closeAll();
+    return new Promise((resolve) => {
+      if (!server.listening) {
+        dbCtx.close();
+        resolve();
+        return;
+      }
+      server.close(() => {
+        dbCtx.close();
+        resolve();
+      });
+    });
+  }
+
+  function listen(port = config.port, host = '0.0.0.0') {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.off('error', reject);
+        resolve(server.address());
+      });
+    });
+  }
+
+  return { server, dbCtx, config, events, listen, close };
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  const app = createApp();
+  app.listen().then((addr) => {
+    console.log(`Infinite Canvas listening on http://localhost:${addr.port}`);
+  }).catch((err) => {
+    console.error(err.message);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    app.close().then(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

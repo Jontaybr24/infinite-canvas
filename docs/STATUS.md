@@ -3,9 +3,9 @@
 ## Completed
 - v0.1.0: Blueprint and color field (`public/shared/background.js`).
 - v0.2.0 (Milestone 1): `src/config.js`, `src/db.js`, `public/shared/brushes/meta.js`, `public/shared/codec.js`, `src/canvases.js`, `src/strokes.js`, `src/budget.js`, plus unit tests (`test/codec.test.js`, `test/core.test.js`).
+- v0.3.0 (Milestone 2): `src/auth.js`, `src/events.js`, `src/routes.js`, `server.js`, plus HTTP/SSE integration tests (`test/http.test.js`).
 
 ## Remaining
-- Milestone 2 (v0.3.0): auth, routes, SSE, server + HTTP tests
 - Milestone 3 (v0.4.0): camera, renderer, input, net, line brushes
 - Milestone 4 (v0.5.0): all 22 brushes, picker, ink level, undo
 - Milestone 5 (v0.6.0): notices, complete state, gallery
