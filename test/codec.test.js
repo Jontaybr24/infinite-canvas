@@ -113,11 +113,11 @@ test('validateAndDecodeStroke validates fields and computes ink and bbox', () =>
   assert.throws(() => validateAndDecodeStroke({ ...base, seed: -1 }));
   assert.throws(() => validateAndDecodeStroke({ ...base, seed: 1.5 }));
   assert.throws(() => validateAndDecodeStroke({ ...base, ox: 2 ** 31 }));
-  assert.throws(() => validateAndDecodeStroke({ ...base, q: 10 }));
+  assert.throws(() => validateAndDecodeStroke({ ...base, q: 1000 }));
   assert.throws(() => validateAndDecodeStroke({ ...base, q: 0 }));
 
-  // Scale-invariant ink: same 100px x 10px screen drawing costs identical ink at z=-6, z=0, z=+8
-  for (const zoom of [2 ** -6, 1, 2 ** 8]) {
+  // Scale-invariant ink: same 100px x 10px screen drawing costs identical ink from z=-11 to z=+10
+  for (const zoom of [2 ** -11, 1, 2 ** 10]) {
     const q = 1 / (8 * zoom);
     const lenWorld = 100 / zoom;
     const widthWorld = 10 / zoom;

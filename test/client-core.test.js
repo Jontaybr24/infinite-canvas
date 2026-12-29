@@ -79,22 +79,19 @@ test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and r
   assert.ok(Math.abs(scr.x - 250) < 1e-6);
   assert.ok(Math.abs(scr.y - 600) < 1e-6);
 
-  // Zoom out within widened draw range (2^-6) is allowed; past it is blocked
-  cam.setView(0, 0, -6);
+  // Zoom out within widened draw range (2^-11) is allowed; final ~10% zoom-out is pan-only
+  cam.setView(0, 0, -11);
   assert.equal(cam.canDraw(), true);
   assert.equal(cam.zoomDrawHint(), null);
 
-  // Zoom out past draw limit
-  cam.home();
-  cam.zoomAtScreen(0.01, vw / 2, vh / 2, vw, vh);
+  cam.setView(0, 0, -11.5);
   assert.equal(cam.canDraw(), false);
   assert.equal(cam.zoomDrawHint(), 'Zoom in to draw');
 
-  // Zoom in past draw limit
-  cam.home();
-  cam.zoomAtScreen(500, vw / 2, vh / 2, vw, vh);
-  assert.equal(cam.canDraw(), false);
-  assert.equal(cam.zoomDrawHint(), 'Zoom out to draw');
+  // Zooming all the way in (2^10) has no drawing restriction
+  cam.setView(0, 0, Z_MAX);
+  assert.equal(cam.canDraw(), true);
+  assert.equal(cam.zoomDrawHint(), null);
 
   // Extreme clamps
   cam.zoomAtScreen(1e9, 0, 0, vw, vh);

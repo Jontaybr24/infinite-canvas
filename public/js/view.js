@@ -23,9 +23,10 @@ if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoord
 const renderer = createRenderer(stageEl, camera);
 
 const coordsHud = coordsWrap ? createCoordsHud(coordsWrap, camera, renderer) : null;
+let glintClickEnabled = true;
 const depthHud = coordsWrap
   ? createDepthHud(coordsWrap, stageEl, camera, renderer, {
-    canClickGlint: () => true,
+    canClickGlint: () => glintClickEnabled,
     onCameraChange() {
       if (coordsHud) coordsHud.sync();
     },
@@ -86,7 +87,12 @@ async function init() {
   });
 
   // Expose viewer handles for optional companion overlays on private routes
-  window.__canvasViewer = { canvas: c, camera, renderer };
+  window.__canvasViewer = {
+    canvas: c,
+    camera,
+    renderer,
+    setGlintClickEnabled(v) { glintClickEnabled = Boolean(v); },
+  };
   window.dispatchEvent(new CustomEvent('canvasviewer:ready', { detail: window.__canvasViewer }));
 }
 

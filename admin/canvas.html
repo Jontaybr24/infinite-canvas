@@ -21,12 +21,18 @@
   </nav>
   <div id="empty-state" class="center-empty hidden">Canvas not found.</div>
   <div id="mod-bar" class="mod-bar ui-adaptive" role="toolbar" aria-label="Moderation tools">
-    <button id="mod-box-btn" type="button" class="tb-btn">Box select</button>
-    <span id="mod-count" class="mod-count">Click a mark</span>
-    <button id="mod-remove-btn" type="button" class="tb-btn" disabled>Remove</button>
-    <button id="mod-session-btn" type="button" class="tb-btn" disabled>Remove all by visitor</button>
-    <button id="mod-undo-btn" type="button" class="tb-btn" disabled>Undo</button>
-    <button id="mod-clear-btn" type="button" class="tb-btn" disabled>Clear</button>
+    <div class="mod-row">
+      <button id="mod-box-btn" type="button" class="tb-btn" aria-pressed="false">Box</button>
+      <button id="mod-multi-btn" type="button" class="tb-btn" aria-pressed="false">Multi</button>
+      <button id="mod-next-btn" type="button" class="tb-btn hidden" aria-label="Cycle overlapping mark">Next</button>
+      <span id="mod-count" class="mod-count">Tap a mark</span>
+      <button id="mod-clear-btn" type="button" class="tb-btn" disabled>Clear</button>
+    </div>
+    <div class="mod-row mod-actions-row">
+      <button id="mod-remove-btn" type="button" class="tb-btn mod-danger" disabled>Remove</button>
+      <button id="mod-session-btn" type="button" class="tb-btn" disabled>All by visitor</button>
+      <button id="mod-undo-btn" type="button" class="tb-btn" disabled>Undo</button>
+    </div>
   </div>
   <script type="module" src="/js/view.js"></script>
   <script type="module" src="/admin/moderate.js"></script>
