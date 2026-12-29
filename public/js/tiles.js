@@ -2,7 +2,7 @@
 
 import { Z_MIN } from './camera.js';
 import { computeLocalBuriedEchoes, partitionExcavation } from './depth-echoes.js';
-import { releaseMacroGradientSurface } from './macro-shift.js';
+import { hexLightness, releaseMacroGradientSurface } from './macro-shift.js';
 import { fetchTile } from './net.js';
 import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
@@ -482,13 +482,43 @@ export function createTileStore(onTileReady, opts = {}) {
     const extent = Math.max(box.maxx - box.minx, box.maxy - box.miny);
     let changed = false;
 
+    // Pre-scan all overlapping tiles to compute unified cover metadata for a live macro stroke
+    // so every tile it touches shifts identically with zero tile-boundary seams.
+    let liveCover = stroke.cover || null;
+    if (!liveCover && stroke.q > 0) {
+      const maxFineQ = stroke.q * 0.5;
+      let minFineQ = Infinity;
+      let lSum = 0;
+      let lCnt = 0;
+      const seenFine = new Set();
+      for (const tile of dataTiles.values()) {
+        if (tile.canvasId !== canvasId || !boxesOverlap(box, tileBoxCoords(tile.z, tile.x, tile.y))) continue;
+        for (let i = 0; i < tile.strokeIds.length; i++) {
+          const fid = tile.strokeIds[i];
+          if (fid >= stroke.id || seenFine.has(fid)) continue;
+          const fs = strokeStore.get(fid);
+          if (!fs || fs.q > maxFineQ || !boxesOverlap(fs._bbox, box)) continue;
+          seenFine.add(fid);
+          if (fs.q < minFineQ) minFineQ = fs.q;
+          lSum += hexLightness(fs.color);
+          lCnt++;
+        }
+      }
+      if (lCnt > 0) {
+        liveCover = {
+          fineZ: Number(Math.log2(1 / (8 * minFineQ)).toFixed(2)),
+          fineL: Number((lSum / lCnt).toFixed(3)),
+        };
+      }
+    }
+
     for (const tile of dataTiles.values()) {
       if (tile.canvasId !== canvasId || !boxesOverlap(box, tileBoxCoords(tile.z, tile.x, tile.y))) continue;
       const scale = 2 ** tile.z;
       if (extent * scale < 0.5) { tile.complete = false; continue; }
       if (tile.strokeIds.includes(stroke.id)) continue;
 
-      const rec = strokeStore.retain(stroke);
+      const rec = strokeStore.retain(liveCover ? { ...stroke, cover: liveCover } : stroke);
       const inOrder = rec.id > tile.maxId;
       appendStrokeId(tile, rec.id, !inOrder);
       if (inOrder) tile.maxId = rec.id;
@@ -501,7 +531,7 @@ export function createTileStore(onTileReady, opts = {}) {
       if (raster) {
         if (!isTileVisible(tile)) {
           rasterPool.remove(tile.key);
-        } else if (inOrder && !partitionExcavation(strokes, tile.z).hasBuried) {
+        } else if (inOrder && !partitionExcavation(strokes, tile.z, tile.x * worldSize, tile.y * worldSize).hasBuried) {
           const tctx = raster.canvas.getContext('2d');
           const resScale = raster.res / TILE_PX;
           tctx.setTransform(resScale, 0, 0, resScale, 0, 0);

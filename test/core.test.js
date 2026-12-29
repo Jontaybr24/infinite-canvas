@@ -399,6 +399,11 @@ test('undo returns canvas bytes and refunds ink; master remove/restore works on 
     // At z=0, both micro and macro are visible with zero hidden strokes -> tile IS complete
     const tComplete = queryTile(dbCtx, canvas.id, 0, 0, 0, config.limits);
     assert.equal(tComplete.complete, true);
+    // At z=1, tile (1, 0, 0) contains macro AND micro, while neighboring tile (1, 0, 0)'s neighbor
+    // containing macro (without micro) STILL gets identical global `cover` metadata on macro!
+    const tMacroWithMicro = queryTile(dbCtx, canvas.id, 1, 0, 0, config.limits);
+    const mHere = tMacroWithMicro.strokes.find((s) => s.id === macro.stroke.id);
+    assert.ok(mHere && mHere.cover && mHere.cover.fineZ >= 2, 'covering macro should carry global cover metadata');
     // Remove macro + micro so moderation counts below stay exact
     removeStrokes(dbCtx, { ids: [micro.stroke.id, macro.stroke.id], nowMs: now + 800, limits: config.limits });
 

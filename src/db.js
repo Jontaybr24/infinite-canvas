@@ -186,7 +186,7 @@ export function openDb(dataDir) {
       LIMIT 64
     `),
     loadCanvasSpatial: db.prepare(`
-      SELECT s.id, s.q, s.extent, rt.minx, rt.maxx, rt.miny, rt.maxy
+      SELECT s.id, s.q, s.extent, s.width, s.color, rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
       WHERE s.canvas_id = ? AND s.removed_at IS NULL

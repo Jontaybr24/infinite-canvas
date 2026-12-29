@@ -361,6 +361,35 @@ test('partitionExcavation reveals buried finer strokes on zoom-in without affect
   const [br2, bg2, bb2] = shiftedMacroRgb(blue, 0.2, 120, -45, 2, smallGap);
   assert.ok(Math.hypot(br2 - 59, bg2 - 130, bb2 - 246) < 40, 'small scale gap should keep macro near original color');
 
+  // A macro stroke with global `cover` metadata shifts identically even in a tile where the buried
+  // drawing is in a neighboring tile (prevents square tile-boundary grid seams!)
+  const macroWithCover = {
+    id: 20,
+    q: 1 / (8 * 0.125),
+    width: 120,
+    color: '#18181b',
+    cover: { fineZ: 3, fineL: 0.15 },
+    _bbox: { minx: -2000, maxx: 2000, miny: -2000, maxy: 2000 },
+  };
+  const soloNeighborTile = partitionExcavation([macroWithCover], 1, 512, 0);
+  assert.equal(soloNeighborTile.hasBuried, true);
+  assert.equal(soloNeighborTile.macroGroups.length, 1);
+  assert.ok(Math.abs(soloNeighborTile.macroGroups[0].strength - part.macroGroups[0].strength) < 1e-6);
+
+  // Even when macro.minx is far outside the tile (-2000), a finer stroke inside the tile still
+  // emerges cleanly in front of macro (never pushed behind by spatial-grid clamping!)
+  const fineInTile = {
+    id: 11,
+    q: 1 / (8 * 8),
+    width: 0.75,
+    color: '#18181b',
+    _bbox: { minx: 600, maxx: 620, miny: 50, maxy: 70 },
+  };
+  const farOriginPart = partitionExcavation([fineInTile, macroWithCover], 1, 512, 0);
+  assert.equal(farOriginPart.hasBuried, true);
+  assert.deepEqual(farOriginPart.fineEmerged, [fineInTile]);
+  assert.deepEqual(farOriginPart.beforeMacro, []);
+
   // collectVisibleEchoes shows glint while buried zoomed out, hides once zoomed in
   const cam = createCamera();
   cam.setView(15, 15, -3);

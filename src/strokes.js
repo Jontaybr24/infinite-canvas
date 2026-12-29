@@ -13,7 +13,7 @@ export function formatPublicStroke(row) {
   } else {
     ptsB64 = toBase64(row.pts);
   }
-  return {
+  const out = {
     id: row.id,
     seq: row.id,
     brush: row.brush,
@@ -26,6 +26,8 @@ export function formatPublicStroke(row) {
     q: row.q,
     pts: ptsB64,
   };
+  if (row.cover) out.cover = row.cover;
+  return out;
 }
 
 export function addStroke(dbCtx, opts) {
@@ -355,7 +357,7 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
   let payloadRows;
   let hiddenRows;
   if (dbCtx.spatial) {
-    const res = dbCtx.spatial.query(canvas, minx, maxx, miny, maxy, minExtent, limits.TILE_MAX_STROKES, 64);
+    const res = dbCtx.spatial.query(canvas, minx, maxx, miny, maxy, minExtent, limits.TILE_MAX_STROKES, 64, z);
     metaRows = res.visibleMeta;
     payloadRows = res.payloads;
     hiddenRows = res.hiddenRows;

@@ -5,6 +5,21 @@ const PENDING_MERGE_THRESHOLD = 256;
 const MAX_RESP_CACHE_BYTES = 12 * 1024 * 1024;
 const PK_CHUNK_SIZE = 500;
 
+function colorLightnessByte(hex) {
+  if (typeof hex !== 'string' || hex.length !== 7 || hex[0] !== '#') return 35;
+  const n = Number.parseInt(hex.slice(1), 16);
+  if (!Number.isFinite(n)) return 35;
+  const r = ((n >>> 16) & 255) / 255;
+  const g = ((n >>> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  // Fast perceptual lightness approximation (matches OKLCH L within ~0.04)
+  const rl = r <= 0.04045 ? r / 12.92 : ((r + 0.055) / 1.055) ** 2.4;
+  const gl = g <= 0.04045 ? g / 12.92 : ((g + 0.055) / 1.055) ** 2.4;
+  const bl = b <= 0.04045 ? b / 12.92 : ((b + 0.055) / 1.055) ** 2.4;
+  const y = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
+  return Math.max(0, Math.min(255, Math.round(Math.cbrt(Math.max(0, y)) * 255)));
+}
+
 function findFirstBelowExtent(extents, minExtent) {
   let lo = 0;
   let hi = extents.length;
@@ -46,7 +61,9 @@ export function createSpatialManager(db, stmts) {
     const miny = new Float64Array(n);
     const maxy = new Float64Array(n);
     const extent = new Float32Array(n);
+    const width = new Float32Array(n);
     const q = new Float32Array(n);
+    const luma = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       const r = rows[i];
       ids[i] = r.id;
@@ -55,7 +72,9 @@ export function createSpatialManager(db, stmts) {
       miny[i] = r.miny;
       maxy[i] = r.maxy;
       extent[i] = r.extent;
+      width[i] = r.width;
       q[i] = r.q;
+      luma[i] = colorLightnessByte(r.color);
     }
     const idx = {
       canvasId: canvas.id,
@@ -67,9 +86,12 @@ export function createSpatialManager(db, stmts) {
       miny,
       maxy,
       extent,
+      width,
       q,
+      luma,
       pending: [],
       removedIds: new Set(),
+      coverCache: new Map(), // macroStrokeId -> { fineZ, fineL } | null
     };
     indices.delete(canvas.id);
     indices.set(canvas.id, idx);
@@ -109,6 +131,7 @@ export function createSpatialManager(db, stmts) {
     idx.strokeCount = updatedCanvas.strokeCount;
     idx.rev = updatedCanvas.rev ?? idx.rev;
     idx.removedIds.delete(stroke.id);
+    idx.coverCache.clear();
     idx.pending.push({
       id: stroke.id,
       minx: bbox.minx,
@@ -116,7 +139,9 @@ export function createSpatialManager(db, stmts) {
       miny: bbox.miny,
       maxy: bbox.maxy,
       extent: Math.max(bbox.maxx - bbox.minx, bbox.maxy - bbox.miny),
+      width: stroke.width,
       q: stroke.q,
+      luma: colorLightnessByte(stroke.color),
     });
     if (idx.pending.length >= PENDING_MERGE_THRESHOLD) {
       indices.delete(canvasId);
@@ -131,6 +156,7 @@ export function createSpatialManager(db, stmts) {
     }
     const idx = indices.get(canvasId);
     if (!idx) return;
+    idx.coverCache.clear();
     for (const id of ids) idx.removedIds.add(id);
     if (idx.pending.length > 0) {
       const idSet = new Set(ids);
@@ -149,12 +175,60 @@ export function createSpatialManager(db, stmts) {
     if (updatedCanvas) invalidateRespForBox(canvasId, null);
   }
 
-  function query(canvas, qMinx, qMaxx, qMiny, qMaxy, minExtent, maxStrokes, hiddenLimit = 64) {
+  function getMacroCoverMeta(idx, m) {
+    if (idx.coverCache.has(m.id)) return idx.coverCache.get(m.id);
+    const { ids, minx, maxx, miny, maxy, q, luma, removedIds, pending } = idx;
+    const n = ids.length;
+    const hasRemoved = removedIds.size > 0;
+    const maxFineQ = m.q * 0.5; // fineDrawZ >= macroDrawZ + 1.0
+    const mId = m.id;
+    const bx0 = m.minx;
+    const bx1 = m.maxx;
+    const by0 = m.miny;
+    const by1 = m.maxy;
+    let minFineQ = Infinity;
+    let lumaSum = 0;
+    let count = 0;
+
+    for (let i = 0; i < n; i++) {
+      if (ids[i] >= mId) continue;
+      const fq = q[i];
+      if (fq > maxFineQ) continue;
+      if (maxx[i] < bx0 || minx[i] > bx1 || maxy[i] < by0 || miny[i] > by1) continue;
+      if (hasRemoved && removedIds.has(ids[i])) continue;
+      if (fq < minFineQ) minFineQ = fq;
+      lumaSum += luma[i];
+      count++;
+    }
+    for (let i = 0; i < pending.length; i++) {
+      const p = pending[i];
+      if (p.id >= mId || p.q > maxFineQ) continue;
+      if (hasRemoved && removedIds.has(p.id)) continue;
+      if (p.maxx < bx0 || p.minx > bx1 || p.maxy < by0 || p.miny > by1) continue;
+      if (p.q < minFineQ) minFineQ = p.q;
+      lumaSum += p.luma;
+      count++;
+    }
+
+    const result = count > 0
+      ? {
+        fineZ: Number(Math.log2(1 / (8 * minFineQ)).toFixed(2)),
+        fineL: Number(((lumaSum / count) / 255).toFixed(3)),
+      }
+      : null;
+    if (idx.coverCache.size > 4096) idx.coverCache.clear();
+    idx.coverCache.set(m.id, result);
+    return result;
+  }
+
+  function query(canvas, qMinx, qMaxx, qMiny, qMaxy, minExtent, maxStrokes, hiddenLimit = 64, tileZ = 0) {
     const idx = getIndex(canvas);
-    const { ids, minx, maxx, miny, maxy, extent, q, removedIds, pending } = idx;
+    const { ids, minx, maxx, miny, maxy, extent, width, q, removedIds, pending } = idx;
     const n = ids.length;
     const split = findFirstBelowExtent(extent, minExtent);
     const hasRemoved = removedIds.size > 0;
+    const scale = 2 ** tileZ;
+    const macroQMin = 1 / (8 * (2 ** (tileZ - 1.0)));
 
     const visibleMeta = [];
     for (let i = 0; i < split; i++) {
@@ -168,6 +242,7 @@ export function createSpatialManager(db, stmts) {
         miny: miny[i],
         maxy: maxy[i],
         extent: extent[i],
+        width: width[i],
         q: q[i],
       });
       if (visibleMeta.length >= maxStrokes) break;
@@ -211,6 +286,19 @@ export function createSpatialManager(db, stmts) {
 
     visibleMeta.sort((a, b) => a.id - b.id);
 
+    // Attach globally consistent cover metadata to any covering macro stroke in this tile
+    const coverById = new Map();
+    let macroChecked = 0;
+    for (let i = 0; i < visibleMeta.length; i++) {
+      const m = visibleMeta[i];
+      if (m.q > macroQMin && m.width * scale >= 16) {
+        if (macroChecked >= 24 && !idx.coverCache.has(m.id)) continue;
+        macroChecked++;
+        const cov = getMacroCoverMeta(idx, m);
+        if (cov) coverById.set(m.id, cov);
+      }
+    }
+
     // Fetch stroke payloads in chunked PK queries (ascending ID order)
     const payloads = [];
     for (let off = 0; off < visibleMeta.length; off += PK_CHUNK_SIZE) {
@@ -219,7 +307,12 @@ export function createSpatialManager(db, stmts) {
       const params = new Array(len);
       for (let j = 0; j < len; j++) params[j] = visibleMeta[off + j].id;
       const rows = getChunkStmt(len).all(...params);
-      for (let j = 0; j < rows.length; j++) payloads.push(rows[j]);
+      for (let j = 0; j < rows.length; j++) {
+        const r = rows[j];
+        const cov = coverById.get(r.id);
+        if (cov) r.cover = cov;
+        payloads.push(r);
+      }
     }
     payloads.sort((a, b) => a.id - b.id);
 

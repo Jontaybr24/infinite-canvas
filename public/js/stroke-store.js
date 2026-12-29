@@ -199,6 +199,7 @@ function makeRecord(raw) {
     ox: raw.ox,
     oy: raw.oy,
     q: raw.q,
+    cover: raw.cover || null,
     _relPts: relPts,
     _ptCount: ptCount,
     _bbox: {
@@ -223,6 +224,8 @@ export function createStrokeStore() {
       rec = makeRecord(rawStroke);
       map.set(rec.id, rec);
       approxBytes += rec._bytes;
+    } else if (rawStroke.cover && (!rec.cover || rawStroke.cover.fineZ > rec.cover.fineZ)) {
+      rec.cover = rawStroke.cover;
     }
     rec._refs += 1;
     return rec;

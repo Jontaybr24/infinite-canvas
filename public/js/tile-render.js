@@ -50,7 +50,7 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   const oy = tile.y * worldSize;
   tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
 
-  const part = partitionExcavation(strokes, tile.z);
+  const part = partitionExcavation(strokes, tile.z, ox, oy);
   if (!part.hasBuried) {
     for (let i = 0; i < strokes.length; i++) {
       drawStrokeIntoRect(tctx, strokes[i], ox, oy, scale, TILE_CLIP);
@@ -72,7 +72,9 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
     for (let i = 0; i < grp.strokes.length; i++) {
       drawStrokeIntoRect(mctx, grp.strokes[i], ox, oy, scale, TILE_CLIP);
     }
-    applyMacroGradientShift(mctx, res, grp.color, grp.fineL, ox, oy, worldSize, tile.z, grp.strength);
+    applyMacroGradientShift(
+      mctx, res, grp.color, grp.fineL, ox, oy, worldSize, tile.z, grp.strength, tile.x, tile.y,
+    );
     tctx.setTransform(1, 0, 0, 1, 0, 0);
     tctx.drawImage(macro, 0, 0);
   }
