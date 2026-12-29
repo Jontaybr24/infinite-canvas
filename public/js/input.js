@@ -193,7 +193,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (mode === 'draw' && e.pointerId === drawPointerId && activePoints && activeMeta) {
       const now = performance.now();
       const { vw, vh } = renderer.size;
-      const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+      const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+      const events = coalesced && coalesced.length > 0 ? coalesced : [e];
       for (const ce of events) {
         const cx = ce.clientX - rect.left;
         const cy = ce.clientY - rect.top;

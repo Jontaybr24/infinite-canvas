@@ -1,6 +1,6 @@
 // Pressure / speed brushes: ink-brush, calligraphy, quill, ribbon.
 
-import { resamplePath } from './rng.js';
+import { flattenSmoothPath, resamplePath } from './rng.js';
 
 function drawInkBrush(ctx, pts, style, rng) {
   ctx.save();
@@ -69,9 +69,10 @@ function drawQuill(ctx, pts, style, rng) {
   }
 
   // Sharp hairline-to-swell contrast based on pressure and stroke direction
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1];
-    const b = pts[i];
+  const smooth = flattenSmoothPath(pts);
+  for (let i = 1; i < smooth.length; i++) {
+    const a = smooth[i - 1];
+    const b = smooth[i];
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
     const downstroke = Math.abs(Math.sin(ang));
     const p = (a.p + b.p) * 0.5;

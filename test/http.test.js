@@ -416,6 +416,14 @@ test('admin pages, JS gating, form login/logout, session-count, and public pages
       assert.equal(/admin/i.test(r.text), false, `${p} leaked admin`);
     }
 
+    // Tab icon served on both /favicon.svg and /favicon.ico without 404
+    for (const iconPath of ['/favicon.svg', '/favicon.ico']) {
+      const icon = await reqJson(port, 'GET', iconPath);
+      assert.equal(icon.status, 200, `${iconPath} should be 200`);
+      assert.match(icon.headers['content-type'], /image\/svg\+xml/);
+      assert.equal(/admin/i.test(icon.text), false);
+    }
+
     // Login page served without inline scripts
     const loginPage = await reqJson(port, 'GET', '/admin/login');
     assert.equal(loginPage.status, 200);

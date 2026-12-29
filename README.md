@@ -88,7 +88,7 @@ node scripts/backup.js ./data ./backups
 Or in Docker:
 
 ```bash
-docker exec infinite-canvas node -e "import('node:sqlite').then(({DatabaseSync})=>{const d=new DatabaseSync('/data/canvas.db');d.prepare('VACUUM INTO ?').run('/data/backup.db');d.close();})"
+docker exec infinite-canvas node scripts/backup.js
 ```
 
 Keep `data/secret.key` alongside backups if you want existing visitor sessions and IP rate-limit hashes to stay consistent across restores.

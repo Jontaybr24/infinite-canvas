@@ -6,7 +6,7 @@ import { PRESSURE_BRUSHES } from './pressure.js';
 import { DRY_BRUSHES } from './dry.js';
 import { WET_BRUSHES } from './wet.js';
 import { AIR_BRUSHES } from './air.js';
-import { makeRng } from './rng.js';
+import { makeRng, traceSmoothPath } from './rng.js';
 
 const DRAWERS = {
   ...LINE_BRUSHES,
@@ -43,13 +43,7 @@ export function drawStrokeToCtx(ctx, pts, style, brushId, seed) {
     ctx.lineWidth = Math.max(0.6, style.width);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    if (pts.length === 1) {
-      ctx.lineTo(pts[0].x + 0.5, pts[0].y + 0.5);
-    } else {
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    }
+    traceSmoothPath(ctx, pts);
     ctx.stroke();
     ctx.restore();
     return;

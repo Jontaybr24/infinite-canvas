@@ -1,6 +1,6 @@
 // Line family brushes: pen, fineliner, marker, highlighter, dashed, dotted.
 
-import { resamplePath, traceSmoothPath } from './rng.js';
+import { forEachSmoothQuad, resamplePath, traceSmoothPath } from './rng.js';
 
 function drawPen(ctx, pts, style) {
   ctx.save();
@@ -19,16 +19,25 @@ function drawPen(ctx, pts, style) {
     return;
   }
 
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1];
-    const b = pts[i];
-    const p = (a.p + b.p) * 0.5;
+  if (pts.length === 2) {
+    const p = (pts[0].p + pts[1].p) * 0.5;
     ctx.lineWidth = Math.max(0.5, style.width * (0.65 + 0.55 * p));
     ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
+    ctx.moveTo(pts[0].x, pts[0].y);
+    ctx.lineTo(pts[1].x, pts[1].y);
     ctx.stroke();
+    ctx.restore();
+    return;
   }
+
+  forEachSmoothQuad(pts, (ax, ay, ap, cx, cy, cp, bx, by, bp) => {
+    const p = (ap + 2 * cp + bp) * 0.25;
+    ctx.lineWidth = Math.max(0.5, style.width * (0.65 + 0.55 * p));
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.quadraticCurveTo(cx, cy, bx, by);
+    ctx.stroke();
+  });
   ctx.restore();
 }
 

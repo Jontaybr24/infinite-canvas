@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createCamera, WORLD_MAX, ZOOM_MIN, ZOOM_MAX } from '../public/js/camera.js';
 import { BRUSHES, drawStrokeToCtx, makeRng } from '../public/shared/brushes/index.js';
+import { flattenSmoothPath, resamplePath } from '../public/shared/brushes/rng.js';
 import { fillTier, timeTier, formatCountdown } from '../public/js/notices.js';
 
 function createStubCtx() {
@@ -120,6 +121,37 @@ test('all 22 brushes are distinct, draw without throwing, and are deterministic 
     assert.ok(thin.ops.length > 0);
   }
   assert.equal(signatures.size, 22, 'every brush should produce a distinct drawing');
+});
+
+test('fast sparse strokes curve smoothly instead of sharp angular corners', () => {
+  const bent = [
+    { x: 0, y: 0, p: 0.5 },
+    { x: 60, y: 0, p: 0.8 },
+    { x: 60, y: 60, p: 0.5 },
+  ];
+
+  // Default pen brush emits quadratic curves on 3+ points
+  const penStub = createStubCtx();
+  drawStrokeToCtx(penStub.ctx, bent, { color: '#18181b', opacity: 1, width: 6 }, 'pen', 1);
+  assert.ok(penStub.ops.some((op) => op[0] === 'quadraticCurveTo'), 'pen should use quadraticCurveTo');
+
+  // Thin-stroke fallback (< 1.5 px) also uses quadratic curves
+  const thinStub = createStubCtx();
+  drawStrokeToCtx(thinStub.ctx, bent, { color: '#18181b', opacity: 1, width: 0.9 }, 'pen', 1);
+  assert.ok(thinStub.ops.some((op) => op[0] === 'quadraticCurveTo'), 'thin fallback should use quadraticCurveTo');
+
+  // Resampled curve bends smoothly inside the convex hull (never hits the sharp (60, 0) corner)
+  const samples = resamplePath(bent, 4);
+  assert.ok(samples.length > 10);
+  const minDistToCorner = Math.min(...samples.map((s) => Math.hypot(s.x - 60, s.y - 0)));
+  assert.ok(minDistToCorner > 10, `expected smooth curve away from corner, got ${minDistToCorner}`);
+  assert.ok(samples.every((s) => s.x >= -1e-6 && s.x <= 60 + 1e-6 && s.y >= -1e-6 && s.y <= 60 + 1e-6));
+
+  // Flattened smooth path subdivides bent segments while preserving exact endpoints
+  const flat = flattenSmoothPath(bent);
+  assert.ok(flat.length > bent.length);
+  assert.deepEqual({ x: flat[0].x, y: flat[0].y }, { x: 0, y: 0 });
+  assert.deepEqual({ x: flat[flat.length - 1].x, y: flat[flat.length - 1].y }, { x: 60, y: 60 });
 });
 
 test('notice urgency tiers and countdown formatting', () => {

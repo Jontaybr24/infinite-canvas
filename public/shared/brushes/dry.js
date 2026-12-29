@@ -1,6 +1,6 @@
 // Dry media brushes: pencil, crayon, chalk, charcoal, dry-bristle.
 
-import { resamplePath } from './rng.js';
+import { flattenSmoothPath, resamplePath } from './rng.js';
 
 function drawPencil(ctx, pts, style, rng) {
   ctx.save();
@@ -125,9 +125,10 @@ function drawDryBristle(ctx, pts, style, rng) {
     return;
   }
 
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1];
-    const b = pts[i];
+  const smooth = flattenSmoothPath(pts);
+  for (let i = 1; i < smooth.length; i++) {
+    const a = smooth[i - 1];
+    const b = smooth[i];
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
     const nx = -Math.sin(ang);
     const ny = Math.cos(ang);

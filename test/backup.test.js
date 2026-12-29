@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -24,4 +24,9 @@ test('backs up a database that is open in WAL mode, and skips other files', () =
     assert.equal(copy.prepare('SELECT v FROM t').get().v, 42);
     copy.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Dockerfile includes the backup script directory', () => {
+  const dockerfile = readFileSync('Dockerfile', 'utf8');
+  assert.match(dockerfile, /^COPY\s+scripts\/\s+\.\/scripts\/\s*$/m);
 });
