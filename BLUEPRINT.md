@@ -54,7 +54,7 @@ Dockerfile                adapted from the Gallery project; keep its COPY lines 
 
 - World coords are float64, limited to ±2^30 units, which nobody will reach by hand. Zoom 2^-12 to 2^10.
   All drawing math is camera-relative (subtract the camera first) so large coords do not jitter.
-- Drawing is allowed at zoom 2^-2 to 2^8. Outside that, viewing only, with the note
+- Drawing is allowed at zoom 2^-5 to 2^8. Outside that, viewing only, with the note
   "Zoom in to draw" / "Zoom out to draw".
 - Stroke: `{id, seq, brush, color "#rrggbb", opacity 0.05-1, width (world units), seed uint32,
   ox, oy, q, pts}`. `q` = 1/(8*zoom) at drawing time; `pts` = zigzag-varint deltas of (x, y, pressure 0-255) in units

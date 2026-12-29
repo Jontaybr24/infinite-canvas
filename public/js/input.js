@@ -105,6 +105,9 @@ export function createInput(canvasEl, camera, renderer, opts) {
   }
 
   function onPointerDown(e) {
+    if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
+      document.activeElement.blur();
+    }
     if (e.button === 2) {
       // right-button pan
     }
@@ -303,6 +306,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
   function onKeyUp(e) {
     if (e.code === 'Space') {
+      e.preventDefault();
       spaceHeld = false;
       updateCursor();
     }

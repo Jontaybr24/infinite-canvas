@@ -7,7 +7,7 @@ export const Z_MIN = -12;
 export const Z_MAX = 10;
 export const ZOOM_MIN = 2 ** Z_MIN;
 export const ZOOM_MAX = 2 ** Z_MAX;
-export const DRAW_ZOOM_MIN = 2 ** -2;
+export const DRAW_ZOOM_MIN = 2 ** -5;
 export const DRAW_ZOOM_MAX = 2 ** 8;
 
 function clamp(v, lo, hi) {

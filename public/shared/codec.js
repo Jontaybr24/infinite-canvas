@@ -7,7 +7,7 @@ export const CODEC_LIMITS = Object.freeze({
   WORLD_MIN: -(2 ** 30),
   WORLD_MAX: 2 ** 30,
   Q_MIN: (1 / (8 * (2 ** 8))) * 0.999,
-  Q_MAX: (1 / (8 * (2 ** -2))) * 1.001,
+  Q_MAX: (1 / (8 * (2 ** -5))) * 1.001,
   STROKE_MAX_POINTS: 2000,
   STROKE_MAX_BYTES: 8 * 1024,
   STROKE_ROW_OVERHEAD_BYTES: 48,

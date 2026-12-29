@@ -17,6 +17,7 @@ import { BRUSHES, drawStrokeToCtx, makeRng } from '../public/shared/brushes/inde
 import { flattenSmoothPath, resamplePath } from '../public/shared/brushes/rng.js';
 import { fillTier, timeTier, formatCountdown } from '../public/js/notices.js';
 import { tilePixelRect } from '../public/js/tiles.js';
+import { pack16BitRgb, smoothGrid } from '../public/js/bg-smooth.js';
 
 function createStubCtx() {
   const ops = [];
@@ -77,7 +78,13 @@ test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and r
   assert.ok(Math.abs(scr.x - 250) < 1e-6);
   assert.ok(Math.abs(scr.y - 600) < 1e-6);
 
+  // Zoom out within widened draw range (2^-5) is allowed; past it is blocked
+  cam.setView(0, 0, -5);
+  assert.equal(cam.canDraw(), true);
+  assert.equal(cam.zoomDrawHint(), null);
+
   // Zoom out past draw limit
+  cam.home();
   cam.zoomAtScreen(0.01, vw / 2, vh / 2, vw, vh);
   assert.equal(cam.canDraw(), false);
   assert.equal(cam.zoomDrawHint(), 'Zoom in to draw');
@@ -239,6 +246,46 @@ test('tilePixelRect snaps adjacent tiles to exact device pixels with no gaps or 
       }
     }
   }
+});
+
+test('smoothGrid de-steps quantized color plateaus and pack16BitRgb preserves sub-integer precision', () => {
+  // Uniform white grid stays exactly 255
+  const white = new Float32Array(9 * 5).fill(255);
+  smoothGrid(white, 9, 5, 2);
+  assert.ok(white.every((v) => v === 255));
+
+  // Quantized 1-LSB step (240 -> 241) becomes a continuous monotonic sub-integer ramp
+  const w = 11;
+  const h = 5;
+  const step = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) step[y * w + x] = x < 5 ? 240 : 241;
+  }
+  smoothGrid(step, w, h, 2);
+  const midRow = 2 * w;
+  assert.ok(step[midRow + 4] > 240 && step[midRow + 4] < 241);
+  assert.ok(step[midRow + 5] > step[midRow + 4] && step[midRow + 5] < 241);
+
+  // 16-bit hi/lo RGBA packing reconstructs fractional RGB values within 1/256 LSB
+  const r = new Float32Array([0, 75.37, 254.82, 255]);
+  const g = new Float32Array([0, 128.5, 199.12, 255]);
+  const b = new Float32Array([0, 200.91, 12.25, 255]);
+  const hi = new Uint8Array(r.length * 4);
+  const lo = new Uint8Array(r.length * 4);
+  pack16BitRgb(r, g, b, hi, lo);
+  for (let i = 0; i < r.length; i++) {
+    const rr = hi[i * 4] + lo[i * 4] / 256;
+    const gg = hi[i * 4 + 1] + lo[i * 4 + 1] / 256;
+    const bb = hi[i * 4 + 2] + lo[i * 4 + 2] / 256;
+    assert.ok(Math.abs(rr - r[i]) <= 1 / 256 + 1e-6);
+    assert.ok(Math.abs(gg - g[i]) <= 1 / 256 + 1e-6);
+    assert.ok(Math.abs(bb - b[i]) <= 1 / 256 + 1e-6);
+  }
+  // Exact black and white stay spotless
+  assert.equal(hi[0], 0);
+  assert.equal(lo[0], 0);
+  assert.equal(hi[12], 255);
+  assert.equal(lo[12], 0);
 });
 
 test('no file under public/ mentions admin or theme-color', () => {

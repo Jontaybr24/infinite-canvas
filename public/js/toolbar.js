@@ -75,6 +75,7 @@ export function createToolbar(containerEl, opts) {
 
   const sizeWrap = document.createElement('label');
   sizeWrap.className = 'size-wrap';
+  sizeWrap.title = 'Brush size';
   const sizeInput = document.createElement('input');
   sizeInput.type = 'range';
   sizeInput.min = '1';
@@ -97,20 +98,27 @@ export function createToolbar(containerEl, opts) {
   handBtn.className = 'tb-btn';
   handBtn.append(makeIcon('M10 3v8M7 5v6M13 5.5V11M15.5 8.5V12a5 5 0 01-5 5H9a4.5 4.5 0 01-4.5-4.5V9'), document.createTextNode('Hand'));
   handBtn.setAttribute('aria-label', 'Hand tool');
+  handBtn.setAttribute('aria-pressed', 'false');
 
   const inkMeter = document.createElement('div');
   inkMeter.className = 'ink-meter';
   inkMeter.setAttribute('role', 'meter');
-  inkMeter.setAttribute('aria-label', 'Ink level');
+  inkMeter.setAttribute('aria-label', 'Ink remaining');
   inkMeter.setAttribute('aria-valuemin', '0');
   inkMeter.setAttribute('aria-valuemax', '100');
   inkMeter.setAttribute('aria-valuenow', '100');
+  const inkLabel = document.createElement('span');
+  inkLabel.className = 'ink-label';
+  inkLabel.textContent = 'Ink';
   const inkTrack = document.createElement('div');
   inkTrack.className = 'ink-track';
   const inkFill = document.createElement('div');
   inkFill.className = 'ink-fill';
   inkTrack.appendChild(inkFill);
-  inkMeter.appendChild(inkTrack);
+  const inkPct = document.createElement('span');
+  inkPct.className = 'ink-pct';
+  inkPct.textContent = '100%';
+  inkMeter.append(inkLabel, inkTrack, inkPct);
 
   bar.append(brushBtn, colorBtn, sizeWrap, undoBtn, handBtn, inkMeter);
 
@@ -139,7 +147,7 @@ export function createToolbar(containerEl, opts) {
     colorDot.style.backgroundColor = state.color;
     colorDot.style.opacity = String(state.opacity);
     sizeInput.value = String(state.size);
-    sizeVal.textContent = String(Math.round(state.size));
+    sizeVal.textContent = `${Math.round(state.size)}px`;
     brushBtn.classList.toggle('active', openPanel === 'brushes');
     colorBtn.classList.toggle('active', openPanel === 'color');
   }
@@ -277,10 +285,12 @@ export function createToolbar(containerEl, opts) {
     state.size = Number(sizeInput.value);
     syncLabels();
   });
-  undoBtn.addEventListener('click', () => {
+  undoBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) undoBtn.blur();
     if (opts.onUndo) opts.onUndo();
   });
-  handBtn.addEventListener('click', () => {
+  handBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) handBtn.blur();
     if (opts.onToggleHand) opts.onToggleHand();
   });
   document.addEventListener('pointerdown', (e) => {
@@ -291,13 +301,21 @@ export function createToolbar(containerEl, opts) {
 
   return {
     getState() { return { ...state }; },
-    setHandActive(active) { handBtn.classList.toggle('active', Boolean(active)); },
+    setHandActive(active) {
+      const on = Boolean(active);
+      handBtn.classList.toggle('active', on);
+      handBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    },
     setUndoEnabled(enabled) { undoBtn.disabled = !enabled; },
     setInkRatio(ratio) {
       const clamped = Math.max(0, Math.min(1, ratio));
+      const pct = Math.round(clamped * 100);
       inkFill.style.transform = `scaleX(${clamped.toFixed(3)})`;
-      inkMeter.setAttribute('aria-valuenow', String(Math.round(clamped * 100)));
-      inkMeter.title = clamped <= 0.01 ? 'Out of ink' : `Ink: ${Math.round(clamped * 100)}%`;
+      inkPct.textContent = `${pct}%`;
+      inkMeter.classList.toggle('low', clamped < 0.25 && clamped >= 0.1);
+      inkMeter.classList.toggle('empty', clamped < 0.1);
+      inkMeter.setAttribute('aria-valuenow', String(pct));
+      inkMeter.title = pct <= 0 ? 'Out of ink — refilling' : `Ink remaining: ${pct}%`;
     },
     toggleBrushes() { togglePanel('brushes'); },
     stepSize(dir) {

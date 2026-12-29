@@ -2,14 +2,13 @@
 
 import { backgroundAt } from '../shared/background.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
+import { createSmoothBackground } from './bg-smooth.js';
 import {
   createTileStore,
   decodeStrokePoints,
   drawStrokeIntoRect,
-  makeOffscreen,
 } from './tiles.js';
 
-const BG_STEP = 48;
 const FADE_MS = 500;
 
 export function createRenderer(canvasEl, camera) {
@@ -23,9 +22,7 @@ export function createRenderer(canvasEl, camera) {
   let vh = 0;
   let dpr = 1;
 
-  // Coarse background buffer
-  let bgCanvas = makeOffscreen(2, 2);
-  let bgKey = '';
+  const smoothBg = createSmoothBackground();
 
   let rafId = 0;
   let dirty = true;
@@ -35,41 +32,9 @@ export function createRenderer(canvasEl, camera) {
   const tileStore = createTileStore(() => scheduleDraw());
 
   function updateBackground() {
-    const k = `${camera.x.toFixed(6)},${camera.y.toFixed(6)},${camera.zoom.toFixed(8)},${vw}x${vh}`;
-    if (!bgDirty && k === bgKey) return;
-    bgKey = k;
+    const changed = smoothBg.update(camera, vw, vh, dpr, bgDirty);
     bgDirty = false;
-
-    const gw = Math.max(2, Math.ceil(vw / BG_STEP) + 2);
-    const gh = Math.max(2, Math.ceil(vh / BG_STEP) + 2);
-    if (bgCanvas.width !== gw || bgCanvas.height !== gh) {
-      bgCanvas = makeOffscreen(gw, gh);
-    }
-    const bctx = bgCanvas.getContext('2d');
-    const img = bctx.createImageData(gw, gh);
-    const data = img.data;
-    const zoom = camera.zoom;
-    const halfW = vw * 0.5;
-    const halfH = vh * 0.5;
-    const cx = camera.x;
-    const cy = camera.y;
-
-    for (let gy = 0; gy < gh; gy++) {
-      const sy = (gy / (gh - 1)) * vh;
-      const wy = cy + (sy - halfH) / zoom;
-      for (let gx = 0; gx < gw; gx++) {
-        const sx = (gx / (gw - 1)) * vw;
-        const wx = cx + (sx - halfW) / zoom;
-        const [r, g, b] = backgroundAt(wx, wy, zoom);
-        const idx = (gy * gw + gx) * 4;
-        data[idx] = r;
-        data[idx + 1] = g;
-        data[idx + 2] = b;
-        data[idx + 3] = 255;
-      }
-    }
-    bctx.putImageData(img, 0, 0);
-    if (onContrast) onContrast();
+    if (changed && onContrast) onContrast();
   }
 
   function drawFrame() {
@@ -80,8 +45,8 @@ export function createRenderer(canvasEl, camera) {
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     updateBackground();
+    smoothBg.draw(ctx, vw, vh, dpr);
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(bgCanvas, 0, 0, vw, vh);
 
     tileStore.drawVisible(ctx, camera, vw, vh, dpr);
 
