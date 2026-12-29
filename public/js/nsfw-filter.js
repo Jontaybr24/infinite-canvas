@@ -1,5 +1,6 @@
-// Client-side NSFW content filter: scale-aware clustering, preference toggle, and fast Canvas 2D region blur.
+// Client-side NSFW content filter: scale-aware clustering, preference toggle, and zoom-proof gradient veil.
 
+import { backgroundAt } from '../shared/background.js';
 import { drawZoomFromQ } from '../shared/codec.js';
 import {
   detectAnatomicalPairCluster,
@@ -11,7 +12,7 @@ import { detectProfanityRegions } from './nsfw-text.js';
 
 export const NSFW_STORAGE_KEY = 'ic_nsfw_filter';
 const DETECTION_THRESHOLD = 0.72;
-const MAX_SCRATCH_DIM = 96;
+const VEIL_GRID = 10;
 
 export function loadNsfwFilterPref(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
   try {
@@ -101,49 +102,60 @@ function clusterByScaleAndSpace(items) {
     if (ra !== rb) parent[ra] = rb;
   };
 
-  // Spatial hash bucketed by integer drawZ so clustering stays O(N) across huge zoom ranges
+  // Spatial hash bucketed by integer drawZ; check zb-1, zb, zb+1 so strokes across integer zoom
+  // boundaries still cluster together when |drawZ_a - drawZ_b| <= 1.8.
   const grid = new Map();
+  const tryPair = (i, j) => {
+    const it = items[i];
+    const o = items[j];
+    if (Math.abs(it.drawZ - o.drawZ) > 1.8) return;
+    const contained = (it.minx >= o.minx && it.maxx <= o.maxx && it.miny >= o.miny && it.maxy <= o.maxy)
+      || (o.minx >= it.minx && o.maxx <= it.maxx && o.miny >= it.miny && o.maxy <= it.maxy);
+    const extRatio = Math.max(it.extent, o.extent) / Math.max(Math.min(it.extent, o.extent), 1e-6);
+    if (!contained && extRatio > 14) return;
+    const pairPad = Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4)
+      + Math.max(it.width, o.width) * 1.25;
+    if (
+      contained
+      || (
+        it.maxx + pairPad >= o.minx
+        && it.minx - pairPad <= o.maxx
+        && it.maxy + pairPad >= o.miny
+        && it.miny - pairPad <= o.maxy
+      )
+    ) {
+      union(i, j);
+    }
+  };
+
   for (let i = 0; i < n; i++) {
     const it = items[i];
     const zb = Math.round(it.drawZ);
-    const cellSize = Math.max(1e-4, 256 / (2 ** zb));
-    const pad = Math.min(it.extent * 0.5, cellSize * 0.65) + it.width;
-    const x0 = Math.floor((it.minx - pad) / cellSize);
-    const x1 = Math.floor((it.maxx + pad) / cellSize);
-    const y0 = Math.floor((it.miny - pad) / cellSize);
-    const y1 = Math.floor((it.maxy + pad) / cellSize);
+    const ownCellSize = Math.max(1e-4, 256 / (2 ** zb));
+    const pad = Math.min(it.extent * 0.5, ownCellSize * 0.65) + it.width;
 
-    // Cap giant strokes so a single huge line doesn't flood the hash table
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 64) continue;
+    for (let dz = -1; dz <= 1; dz++) {
+      const bz = zb + dz;
+      const cellSize = Math.max(1e-4, 256 / (2 ** bz));
+      const x0 = Math.floor((it.minx - pad) / cellSize);
+      const x1 = Math.floor((it.maxx + pad) / cellSize);
+      const y0 = Math.floor((it.miny - pad) / cellSize);
+      const y1 = Math.floor((it.maxy + pad) / cellSize);
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > 64) continue;
 
-    for (let cy = y0; cy <= y1; cy++) {
-      for (let cx = x0; cx <= x1; cx++) {
-        const key = `${zb}:${cx}:${cy}`;
-        let bucket = grid.get(key);
-        if (!bucket) { bucket = []; grid.set(key, bucket); }
-        for (let k = 0; k < bucket.length; k++) {
-          const j = bucket[k];
-          const o = items[j];
-          if (Math.abs(it.drawZ - o.drawZ) > 1.8) continue;
-          const contained = (it.minx >= o.minx && it.maxx <= o.maxx && it.miny >= o.miny && it.maxy <= o.maxy)
-            || (o.minx >= it.minx && o.maxx <= it.maxx && o.miny >= it.miny && o.maxy <= it.maxy);
-          const extRatio = Math.max(it.extent, o.extent) / Math.max(Math.min(it.extent, o.extent), 1e-6);
-          if (!contained && extRatio > 14) continue;
-          const pairPad = Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4)
-            + Math.max(it.width, o.width) * 1.25;
-          if (
-            contained
-            || (
-              it.maxx + pairPad >= o.minx
-              && it.minx - pairPad <= o.maxx
-              && it.maxy + pairPad >= o.miny
-              && it.miny - pairPad <= o.maxy
-            )
-          ) {
-            union(i, j);
+      for (let cy = y0; cy <= y1; cy++) {
+        for (let cx = x0; cx <= x1; cx++) {
+          const key = `${bz}:${cx}:${cy}`;
+          const bucket = grid.get(key);
+          if (bucket) {
+            for (let k = 0; k < bucket.length; k++) tryPair(i, bucket[k]);
+          }
+          if (dz === 0) {
+            let own = bucket;
+            if (!own) { own = []; grid.set(key, own); }
+            if (own.length < 48) own.push(i);
           }
         }
-        if (bucket.length < 48) bucket.push(i);
       }
     }
   }
@@ -156,6 +168,27 @@ function clusterByScaleAndSpace(items) {
     g.push(items[i]);
   }
   return Array.from(groups.values());
+}
+
+function parseHexRgb(hex) {
+  if (typeof hex !== 'string' || hex.length < 7 || hex[0] !== '#') return [100, 116, 139];
+  const v = parseInt(hex.slice(1, 7), 16);
+  if (Number.isNaN(v)) return [100, 116, 139];
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+
+function averageTintRgb(feats) {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  const n = Math.max(1, feats.length);
+  for (let i = 0; i < feats.length; i++) {
+    const rgb = parseHexRgb(feats[i].rec.color);
+    r += rgb[0];
+    g += rgb[1];
+    b += rgb[2];
+  }
+  return [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
 }
 
 export function analyzeStrokesForNsfw(records, opts = {}) {
@@ -197,16 +230,17 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
       strokeIds.push(f.id);
     }
     const drawZ = zSum / feats.length;
+    const tint = averageTintRgb(feats);
 
     if (explicitFlag) {
-      regions.push({ minx, maxx, miny, maxy, score: 1, reason: 'flagged', drawZ, strokeIds });
+      regions.push({ minx, maxx, miny, maxy, score: 1, reason: 'flagged', drawZ, strokeIds, tint });
       continue;
     }
 
     let bestScore = 0;
     let bestReason = null;
 
-    if (feats.length <= 40) {
+    if (feats.length <= 60) {
       const sPhallic = detectPhallicCluster(feats);
       if (sPhallic > bestScore) { bestScore = sPhallic; bestReason = 'shape'; }
 
@@ -218,7 +252,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     }
 
     if (bestScore >= threshold) {
-      regions.push({ minx, maxx, miny, maxy, score: bestScore, reason: bestReason, drawZ, strokeIds });
+      regions.push({ minx, maxx, miny, maxy, score: bestScore, reason: bestReason, drawZ, strokeIds, tint });
       continue;
     }
 
@@ -236,6 +270,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
             reason: th.reason,
             drawZ,
             strokeIds: th.strokeIds,
+            tint,
           });
         }
       }
@@ -298,27 +333,21 @@ export function createNsfwBlurrer(opts = {}) {
     return c;
   });
 
-  let scratchA = null;
-  let scratchB = null;
+  let veilCanvas = null;
+  let veilImg = null;
   let cachedVersion = -1;
   let cachedCanvasId = null;
   let cachedViewKey = '';
   let cachedRegions = [];
 
-  function ensureScratch(w, h) {
-    const aw = Math.max(2, Math.min(MAX_SCRATCH_DIM, w * 2));
-    const ah = Math.max(2, Math.min(MAX_SCRATCH_DIM, h * 2));
-    if (!scratchA) scratchA = makeCanvas(aw, ah);
-    if (scratchA.width !== aw || scratchA.height !== ah) {
-      scratchA.width = aw;
-      scratchA.height = ah;
+  function ensureVeilCanvas() {
+    if (!veilCanvas) veilCanvas = makeCanvas(VEIL_GRID, VEIL_GRID);
+    if (veilCanvas.width !== VEIL_GRID || veilCanvas.height !== VEIL_GRID) {
+      veilCanvas.width = VEIL_GRID;
+      veilCanvas.height = VEIL_GRID;
+      veilImg = null;
     }
-    if (!scratchB) scratchB = makeCanvas(w, h);
-    if (scratchB.width !== w || scratchB.height !== h) {
-      scratchB.width = w;
-      scratchB.height = h;
-    }
-    return { aw, ah };
+    return veilCanvas;
   }
 
   function updateRegions(canvasId, strokeVersion, getRecords, camera, vw, vh) {
@@ -356,73 +385,98 @@ export function createNsfwBlurrer(opts = {}) {
     return cachedRegions;
   }
 
-  function blurRectOnCtx(ctx, sourceCanvas, rx, ry, rw, rh, dpr, showBadge) {
-    const bx = Math.max(0, Math.floor(rx * dpr));
-    const by = Math.max(0, Math.floor(ry * dpr));
-    const bw = Math.min(sourceCanvas.width - bx, Math.ceil(rw * dpr));
-    const bh = Math.min(sourceCanvas.height - by, Math.ceil(rh * dpr));
-    if (bw < 2 || bh < 2) return;
+  // Paint a zoom-proof, gradient-matched frosted veil: samples the canvas's own backgroundAt() field
+  // across the screen rect and blends a subtle soft ink-tinted mist with zero stroke geometry leaked,
+  // so zooming in 10x or 100x never reveals the hidden drawing.
+  function paintGradientVeil(ctx, rx, ry, rw, rh, tint, sampleBgFn, showBadge) {
+    const vc = ensureVeilCanvas();
+    const vctx = vc.getContext('2d');
+    const [tr, tg, tb] = tint || [100, 116, 139];
+    let lumSum = 0;
 
-    const blurDiv = Math.max(9, Math.min(22, Math.max(rw, rh) / 14));
-    const tw = Math.max(6, Math.min(44, Math.round(rw / blurDiv)));
-    const th = Math.max(6, Math.min(44, Math.round(rh / blurDiv)));
-    const { aw, ah } = ensureScratch(tw, th);
+    if (typeof vctx.createImageData === 'function' && typeof vctx.putImageData === 'function') {
+      if (!veilImg) veilImg = vctx.createImageData(VEIL_GRID, VEIL_GRID);
+      const data = veilImg && veilImg.data;
+      if (data) {
+        let p = 0;
+        for (let gy = 0; gy < VEIL_GRID; gy++) {
+          const sy = ry + ((gy + 0.5) / VEIL_GRID) * rh;
+          for (let gx = 0; gx < VEIL_GRID; gx++) {
+            const sx = rx + ((gx + 0.5) / VEIL_GRID) * rw;
+            const [br, bg, bb] = sampleBgFn(sx, sy);
+            // Smooth gentle radial mist weight strongest in the center, melting to exact canvas bg at edges
+            const nx = (gx + 0.5) / VEIL_GRID - 0.5;
+            const ny = (gy + 0.5) / VEIL_GRID - 0.5;
+            const dist = Math.min(1, Math.hypot(nx, ny) * 1.65);
+            const mist = 0.14 * (1 - dist * dist);
+            const rr = Math.round(br * (1 - mist) + tr * mist);
+            const gg = Math.round(bg * (1 - mist) + tg * mist);
+            const bb2 = Math.round(bb * (1 - mist) + tb * mist);
+            data[p++] = rr;
+            data[p++] = gg;
+            data[p++] = bb2;
+            data[p++] = 255;
+            lumSum += (0.2126 * br + 0.7152 * bg + 0.0722 * bb) / 255;
+          }
+        }
+        vctx.putImageData(veilImg, 0, 0);
+      }
+    } else {
+      const [br, bg, bb] = sampleBgFn(rx + rw * 0.5, ry + rh * 0.5);
+      lumSum = ((0.2126 * br + 0.7152 * bg + 0.0722 * bb) / 255) * VEIL_GRID * VEIL_GRID;
+      vctx.fillStyle = `rgb(${Math.round(br * 0.9 + tr * 0.1)}, ${Math.round(bg * 0.9 + tg * 0.1)}, ${Math.round(bb * 0.9 + tb * 0.1)})`;
+      vctx.fillRect(0, 0, VEIL_GRID, VEIL_GRID);
+    }
 
-    const ctxA = scratchA.getContext('2d');
-    ctxA.imageSmoothingEnabled = true;
-    ctxA.imageSmoothingQuality = 'high';
-    ctxA.clearRect(0, 0, aw, ah);
-    ctxA.drawImage(sourceCanvas, bx, by, bw, bh, 0, 0, aw, ah);
+    const avgLum = lumSum / (VEIL_GRID * VEIL_GRID);
+    const radius = Math.min(34, rw * 0.28, rh * 0.28);
 
-    const ctxB = scratchB.getContext('2d');
-    ctxB.imageSmoothingEnabled = true;
-    ctxB.imageSmoothingQuality = 'high';
-    ctxB.clearRect(0, 0, tw, th);
-    ctxB.drawImage(scratchA, 0, 0, aw, ah, 0, 0, tw, th);
+    // Three concentric feathered passes: outer soft melt -> mid blend -> 100% opaque interior
+    const steps = rw > 28 && rh > 28
+      ? [
+        { inset: 0, alpha: 0.42 },
+        { inset: Math.min(8, rw * 0.08, rh * 0.08), alpha: 0.78 },
+        { inset: Math.min(14, rw * 0.14, rh * 0.14), alpha: 1.0 },
+      ]
+      : [{ inset: 0, alpha: 1.0 }];
 
-    const radius = Math.min(24, rw * 0.24, rh * 0.24);
-
-    // Feathered two-step clip: outer soft halo + inner opaque blur for seamless edge blending
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    traceRoundedRect(ctx, rx, ry, rw, rh, radius);
-    ctx.clip();
-    ctx.globalAlpha = 0.72;
-    ctx.drawImage(scratchB, 0, 0, tw, th, rx, ry, rw, rh);
-    ctx.restore();
-
-    if (rw > 14 && rh > 14) {
-      const inset = Math.min(6, rw * 0.12, rh * 0.12);
+    for (let i = 0; i < steps.length; i++) {
+      const st = steps[i];
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      traceRoundedRect(ctx, rx + inset, ry + inset, rw - inset * 2, rh - inset * 2, Math.max(2, radius - inset));
+      traceRoundedRect(
+        ctx,
+        rx + st.inset,
+        ry + st.inset,
+        Math.max(1, rw - st.inset * 2),
+        Math.max(1, rh - st.inset * 2),
+        Math.max(2, radius - st.inset * 0.7),
+      );
       ctx.clip();
-      ctx.globalAlpha = 1;
-      ctx.drawImage(scratchB, 0, 0, tw, th, rx, ry, rw, rh);
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.08)';
-      ctx.fillRect(rx, ry, rw, rh);
+      ctx.globalAlpha = st.alpha;
+      ctx.drawImage(vc, 0, 0, VEIL_GRID, VEIL_GRID, rx, ry, rw, rh);
       ctx.restore();
     }
 
-    if (showBadge && rw >= 112 && rh >= 48) {
+    if (showBadge && rw >= 120 && rh >= 52) {
       const cx = rx + rw * 0.5;
       const cy = ry + rh * 0.5;
-      const label = 'Blurred';
+      const label = 'Safe mode \u00b7 Hidden';
+      const darkBg = avgLum < 0.45;
       ctx.save();
       ctx.font = '600 11px ui-monospace, "SF Mono", Menlo, monospace';
       const measured = typeof ctx.measureText === 'function' ? ctx.measureText(label) : null;
-      const twText = measured && Number.isFinite(measured.width) ? measured.width : 48;
-      const pw = twText + 18;
-      const ph = 22;
-      traceRoundedRect(ctx, cx - pw * 0.5, cy - ph * 0.5, pw, ph, 11);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+      const twText = measured && Number.isFinite(measured.width) ? measured.width : 112;
+      const pw = twText + 20;
+      const ph = 24;
+      traceRoundedRect(ctx, cx - pw * 0.5, cy - ph * 0.5, pw, ph, 12);
+      ctx.fillStyle = darkBg ? 'rgba(248, 250, 252, 0.14)' : 'rgba(15, 23, 42, 0.08)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.strokeStyle = darkBg ? 'rgba(248, 250, 252, 0.24)' : 'rgba(15, 23, 42, 0.16)';
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.88)';
+      ctx.fillStyle = darkBg ? 'rgba(241, 245, 249, 0.82)' : 'rgba(15, 23, 42, 0.62)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, cx, cy + 0.5);
@@ -430,7 +484,7 @@ export function createNsfwBlurrer(opts = {}) {
     }
   }
 
-  function applyBlur(ctx, stageCanvas, regions, camera, vw, vh, dpr) {
+  function applyBlur(ctx, _stageCanvas, regions, camera, vw, vh) {
     if (!regions || regions.length === 0) return 0;
     const screenRects = [];
     for (let i = 0; i < regions.length; i++) {
@@ -440,20 +494,25 @@ export function createNsfwBlurrer(opts = {}) {
       const rawW = br.x - tl.x;
       const rawH = br.y - tl.y;
       if (rawW < 3 && rawH < 3) continue;
-      const pad = Math.max(14, Math.min(48, Math.max(rawW, rawH) * 0.16));
+      // Generous padding so the 100% opaque inner pass fully covers the flagged strokes
+      const pad = Math.max(20, Math.min(64, Math.max(rawW, rawH) * 0.18));
       const x0 = Math.max(0, tl.x - pad);
       const y0 = Math.max(0, tl.y - pad);
       const x1 = Math.min(vw, br.x + pad);
       const y1 = Math.min(vh, br.y + pad);
       if (x1 - x0 < 4 || y1 - y0 < 4) continue;
-      screenRects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+      screenRects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, tint: r.tint });
     }
     if (screenRects.length === 0) return 0;
 
     const merged = mergeScreenRects(screenRects);
+    const sampleBg = (sx, sy) => {
+      const w = camera.screenToWorld(sx, sy, vw, vh);
+      return backgroundAt(w.x, w.y, camera.zoom);
+    };
     for (let i = 0; i < merged.length; i++) {
       const m = merged[i];
-      blurRectOnCtx(ctx, stageCanvas, m.x, m.y, m.w, m.h, dpr, true);
+      paintGradientVeil(ctx, m.x, m.y, m.w, m.h, m.tint, sampleBg, true);
     }
     return merged.length;
   }
@@ -472,26 +531,27 @@ export function createNsfwBlurrer(opts = {}) {
       const rawW = x1 - x0;
       const rawH = y1 - y0;
       if (rawW < 3 && rawH < 3) continue;
-      const pad = Math.max(10, Math.min(28, Math.max(rawW, rawH) * 0.16));
+      const pad = Math.max(14, Math.min(36, Math.max(rawW, rawH) * 0.18));
       const cx0 = Math.max(0, x0 - pad);
       const cy0 = Math.max(0, y0 - pad);
       const cx1 = Math.min(w, x1 + pad);
       const cy1 = Math.min(h, y1 + pad);
       if (cx1 - cx0 < 4 || cy1 - cy0 < 4) continue;
-      rects.push({ x: cx0, y: cy0, w: cx1 - cx0, h: cy1 - cy0 });
+      rects.push({ x: cx0, y: cy0, w: cx1 - cx0, h: cy1 - cy0, tint: r.tint });
     }
     if (rects.length === 0) return 0;
     const merged = mergeScreenRects(rects);
+    const whiteBg = () => [255, 255, 255];
     for (let i = 0; i < merged.length; i++) {
       const m = merged[i];
-      blurRectOnCtx(ctx, canvasEl, m.x, m.y, m.w, m.h, 1, false);
+      paintGradientVeil(ctx, m.x, m.y, m.w, m.h, m.tint, whiteBg, false);
     }
     return merged.length;
   }
 
   function trimMemory() {
-    if (scratchA) { scratchA.width = 0; scratchA.height = 0; scratchA = null; }
-    if (scratchB) { scratchB.width = 0; scratchB.height = 0; scratchB = null; }
+    if (veilCanvas) { veilCanvas.width = 0; veilCanvas.height = 0; veilCanvas = null; }
+    veilImg = null;
   }
 
   function invalidate() {

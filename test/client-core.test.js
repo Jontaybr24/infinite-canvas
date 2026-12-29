@@ -680,6 +680,34 @@ test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across 
   assert.ok(analyzeStrokesForNsfw(buildMultiPhallic({ tx: 200, ty: -100, angle: 0.9 })).length >= 1, 'should detect rotated multi-stroke phallic');
   assert.ok(analyzeStrokesForNsfw(buildMultiPhallic({ tx: 5, ty: 5, scale: 1 / 16, angle: 2.1 })).length >= 1, 'should detect zoomed-in multi-stroke phallic');
 
+  // 1b) Open C-arc twin lobes + parallel-walled shaft embedded inside a larger multi-stroke figure
+  //     and drawn across an integer zoom boundary (z=-4.45 vs z=-4.55)
+  const arcPts = (cx, cy, r, a0, a1, steps = 12) => {
+    const out = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + ((a1 - a0) * i) / steps;
+      out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+    }
+    return out;
+  };
+  const embeddedFigure = [
+    // Two open ~200-deg curved C-lobes at z=-4.55
+    makeStroke(arcPts(-22, 10, 22, -0.2, 3.3), { scale: 24, q: 1 / (8 * (2 ** -4.55)) }),
+    makeStroke(arcPts(22, 10, 22, -0.2, 3.3), { scale: 24, q: 1 / (8 * (2 ** -4.55)) }),
+    // Parallel vertical walls at z=-4.45 (crossing the -4.5 integer zoom bucket boundary)
+    makeStroke([[-14, -5], [-14, -90]], { scale: 24, q: 1 / (8 * (2 ** -4.45)) }),
+    makeStroke([[14, -5], [14, -90]], { scale: 24, q: 1 / (8 * (2 ** -4.45)) }),
+    // Surrounding figure arms/legs
+    makeStroke([[-120, -110], [-70, 20]], { scale: 24, q: 1 / (8 * (2 ** -4.55)) }),
+    makeStroke([[120, -110], [70, 20]], { scale: 24, q: 1 / (8 * (2 ** -4.55)) }),
+    makeStroke([[-60, 40], [-75, 160]], { scale: 24, q: 1 / (8 * (2 ** -4.55)) }),
+    makeStroke([[60, 40], [75, 160]], { scale: 24, q: 1 / (8 * (2 ** -4.55)) }),
+  ];
+  assert.ok(
+    analyzeStrokesForNsfw(embeddedFigure).length >= 1,
+    'should detect open-arc twin lobes + shaft embedded in larger figure across zoom boundary',
+  );
+
   // 2) Single-stroke continuous phallic outline (with twin-lobe bottom cleft)
   const singleOutline = [
     [0, 12], [-14, 24], [-34, 22], [-42, 6], [-36, -12], [-16, -16],

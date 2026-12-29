@@ -120,6 +120,20 @@ export function extractStrokeFeatures(rec) {
   const spanMin = Math.max(Math.min(w, h), 1e-6);
   const spanMax = Math.max(w, h, 1e-6);
   const aspect = spanMax / spanMin;
+  // Midpoint sagitta ratio: distinguishes curved arcs (90-180 deg) from straight diagonals
+  let maxSagitta = 0;
+  if (pts.length >= 3 && endDist > 1e-6) {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const dist = Math.abs((pts[i].x - p0.x) * dy - (pts[i].y - p0.y) * dx) / endDist;
+      if (dist > maxSagitta) maxSagitta = dist;
+    }
+  }
+  const sagittaRatio = endDist > 1e-6 ? maxSagitta / endDist : 0;
+
   const isClosed = pathLen > 1e-6 && (endDist / pathLen <= 0.28 || endDist <= extent * 0.44);
   const isDot = pts.length <= 2 || (Math.max(w, h) <= (rec.width || 1) * 2.2 && pathLen <= (rec.width || 1) * 3.5);
   const isRoundLobe = !isDot
@@ -127,6 +141,13 @@ export function extractStrokeFeatures(rec) {
     && aspect <= 1.95
     && rCv <= 0.36
     && (isClosed || pathLen >= extent * 2.15);
+  const isCurvedLobe = isRoundLobe || (
+    !isDot
+    && pathLen >= extent * 1.35
+    && aspect <= 2.15
+    && endDist / Math.max(pathLen, 1e-6) <= 0.92
+    && sagittaRatio >= 0.14
+  );
 
   return {
     id: rec.id,
@@ -136,7 +157,7 @@ export function extractStrokeFeatures(rec) {
     minx, maxx, miny, maxy,
     w, h, extent, cx, cy,
     pathLen, endDist, meanR, rCv, aspect,
-    isClosed, isDot, isRoundLobe,
+    isClosed, isDot, isRoundLobe, isCurvedLobe,
     skinTone: isSkinTone(rec.color),
     pinkAccent: isPinkAccent(rec.color),
     width: rec.width || 1,
@@ -156,12 +177,111 @@ function colorBoost(feats) {
   return 0;
 }
 
+function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt, twinSpan) {
+  // Collect ONLY strokes that lie inside the local perpendicular shaft corridor of the twin lobes
+  // so surrounding scene/body/arm/leg strokes never break detection.
+  const proj = [];
+  const maxCorridorV = twinSpan * 0.56;
+  const maxCorridorU = avgExt * 5.2;
+
+  for (let k = 0; k < feats.length; k++) {
+    if (k === skipA || k === skipB) continue;
+    const f = feats[k];
+    if (f.isDot) continue;
+    let sUMin = Infinity;
+    let sUMax = -Infinity;
+    let sVMin = Infinity;
+    let sVMax = -Infinity;
+    let sVSum = 0;
+    const n = f.pts.length;
+    for (let i = 0; i < n; i++) {
+      const dx = f.pts[i].x - mx;
+      const dy = f.pts[i].y - my;
+      const u = dx * px + dy * py;
+      const v = dx * ax + dy * ay;
+      if (u < sUMin) sUMin = u;
+      if (u > sUMax) sUMax = u;
+      if (v < sVMin) sVMin = v;
+      if (v > sVMax) sVMax = v;
+      sVSum += v;
+    }
+    if (n === 0) continue;
+    const sMeanV = sVSum / n;
+    const sUSpan = sUMax - sUMin;
+    const sVSpan = sVMax - sVMin;
+    // Must extend meaningfully along +u from near the lobes, be elongated along u, and stay in corridor
+    if (sUMax < avgExt * 0.95 || sUMin > avgExt * 1.05 || sUMin < -avgExt * 0.85) continue;
+    if (sUMax > maxCorridorU) continue;
+    if (sUSpan < sVSpan * 1.15) continue;
+    if (Math.abs(sMeanV) > avgExt * 0.6) continue;
+    if (sVSpan > twinSpan * 0.76) continue;
+    if (sVMin < -maxCorridorV * 1.25 || sVMax > maxCorridorV * 1.25) continue;
+
+    for (let i = 0; i < n; i++) {
+      const dx = f.pts[i].x - mx;
+      const dy = f.pts[i].y - my;
+      proj.push({ u: dx * px + dy * py, v: dx * ax + dy * ay });
+    }
+  }
+  if (proj.length < 8) return 0;
+
+  let uMin = Infinity;
+  let uMax = -Infinity;
+  for (let i = 0; i < proj.length; i++) {
+    if (proj[i].u < uMin) uMin = proj[i].u;
+    if (proj[i].u > uMax) uMax = proj[i].u;
+  }
+  if (uMax < avgExt * 1.15 || uMin > avgExt * 0.75 || uMin < -avgExt * 0.82) return 0;
+
+  // Evaluate 4 slices along the shaft body [0.28..0.88] * uMax to confirm an elongated 2D cylinder
+  let vMinBody = Infinity;
+  let vMaxBody = -Infinity;
+  let vSumBody = 0;
+  let bodyCount = 0;
+  const sliceMin = [Infinity, Infinity, Infinity, Infinity];
+  const sliceMax = [-Infinity, -Infinity, -Infinity, -Infinity];
+  const uBodyLo = uMax * 0.28;
+  const uBodyHi = uMax * 0.88;
+  const uBodySpan = Math.max(1e-6, uBodyHi - uBodyLo);
+
+  for (let i = 0; i < proj.length; i++) {
+    const { u, v } = proj[i];
+    if (u >= uBodyLo && u <= uBodyHi) {
+      if (v < vMinBody) vMinBody = v;
+      if (v > vMaxBody) vMaxBody = v;
+      vSumBody += v;
+      bodyCount++;
+      const si = Math.min(3, Math.max(0, Math.floor(((u - uBodyLo) / uBodySpan) * 4)));
+      if (v < sliceMin[si]) sliceMin[si] = v;
+      if (v > sliceMax[si]) sliceMax[si] = v;
+    }
+  }
+  if (bodyCount < 4) return 0;
+  const shaftW = vMaxBody - vMinBody;
+  const meanV = vSumBody / bodyCount;
+
+  if (shaftW < avgExt * 0.24) return 0;
+  if (shaftW > twinSpan * 0.74) return 0;
+  if (shaftW > uMax * 0.72) return 0;
+  if ((uMax - Math.max(0, uMin)) / Math.max(shaftW, 1e-6) < 1.45) return 0;
+  if (Math.abs(meanV) > avgExt * 0.5) return 0;
+  if (!(vMinBody < meanV - avgExt * 0.08 && vMaxBody > meanV + avgExt * 0.08)) return 0;
+
+  let filledSlices = 0;
+  for (let si = 0; si < 4; si++) {
+    if (sliceMax[si] - sliceMin[si] >= avgExt * 0.16) filledSlices++;
+  }
+  if (filledSlices < 3) return 0;
+
+  return 0.84;
+}
+
 function detectMultiStrokePhallic(feats, boost) {
   const lobes = [];
   for (let i = 0; i < feats.length; i++) {
-    if (feats[i].isRoundLobe) lobes.push(i);
+    if (feats[i].isCurvedLobe) lobes.push(i);
   }
-  if (lobes.length < 2 || lobes.length > 6) return 0;
+  if (lobes.length < 2 || lobes.length > 14) return 0;
 
   let best = 0;
   for (let ai = 0; ai < lobes.length; ai++) {
@@ -176,75 +296,19 @@ function detectMultiStrokePhallic(feats, boost) {
 
       const ax = (b.cx - a.cx) / dist;
       const ay = (b.cy - a.cy) / dist;
-      let px = -ay;
-      let py = ax;
+      const px = -ay;
+      const py = ax;
       const mx = (a.cx + b.cx) * 0.5;
       const my = (a.cy + b.cy) * 0.5;
-
-      // Gather non-lobe points projected onto (u along perp shaft axis, v along twin axis)
-      const proj = [];
-      let sumU = 0;
-      for (let k = 0; k < feats.length; k++) {
-        if (k === lobes[ai] || k === lobes[bi]) continue;
-        const f = feats[k];
-        if (f.isDot) continue;
-        for (let i = 0; i < f.pts.length; i++) {
-          const dx = f.pts[i].x - mx;
-          const dy = f.pts[i].y - my;
-          const u = dx * px + dy * py;
-          const v = dx * ax + dy * ay;
-          proj.push({ u, v });
-          sumU += u;
-        }
-      }
-      if (proj.length < 8) continue;
-      if (sumU < 0) {
-        px = -px; py = -py;
-        for (let i = 0; i < proj.length; i++) proj[i].u = -proj[i].u;
-      }
-
-      let uMin = Infinity;
-      let uMax = -Infinity;
-      for (let i = 0; i < proj.length; i++) {
-        if (proj[i].u < uMin) uMin = proj[i].u;
-        if (proj[i].u > uMax) uMax = proj[i].u;
-      }
-      // Shaft must extend substantially from near the lobes along perpendicular bisector
-      if (uMax < avgExt * 1.15 || uMin > avgExt * 0.72 || uMin < -avgExt * 0.78) continue;
-
-      let vMinBody = Infinity;
-      let vMaxBody = -Infinity;
-      let vSumBody = 0;
-      let bodyCount = 0;
-      let midMaxAbsV = 0;
-      const uBodyLo = uMax * 0.32;
-      const uBodyHi = uMax * 0.88;
-      for (let i = 0; i < proj.length; i++) {
-        const { u, v } = proj[i];
-        if (u >= uBodyLo && u <= uBodyHi) {
-          if (v < vMinBody) vMinBody = v;
-          if (v > vMaxBody) vMaxBody = v;
-          vSumBody += v;
-          bodyCount++;
-          const av = Math.abs(v);
-          if (av > midMaxAbsV) midMaxAbsV = av;
-        }
-      }
-      if (bodyCount < 4) continue;
-      const shaftW = vMaxBody - vMinBody;
-      const meanV = vSumBody / bodyCount;
       const twinSpan = dist + avgExt;
 
-      // Must be a genuine 2D cylindrical shaft (not a thin single stick line, not wider than twin base)
-      if (shaftW < avgExt * 0.24) continue;
-      if (shaftW > twinSpan * 0.72) continue;
-      if (shaftW > uMax * 0.74) continue;
-      if (Math.abs(meanV) > avgExt * 0.5) continue;
-      if (midMaxAbsV > twinSpan * 0.52) continue;
-      if (!(vMinBody < meanV - avgExt * 0.08 && vMaxBody > meanV + avgExt * 0.08)) continue;
-
-      const score = Math.min(0.98, 0.84 + boost);
-      if (score > best) best = score;
+      const sPos = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, px, py, avgExt, twinSpan);
+      const sNeg = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, -px, -py, avgExt, twinSpan);
+      const raw = Math.max(sPos, sNeg);
+      if (raw > 0) {
+        const score = Math.min(0.98, raw + boost);
+        if (score > best) best = score;
+      }
     }
   }
   return best;
@@ -394,7 +458,7 @@ export function detectAnatomicalPairCluster(feats) {
   for (let i = 0; i < feats.length; i++) {
     if (feats[i].isRoundLobe) lobes.push(i);
   }
-  if (lobes.length < 2 || lobes.length > 5) return 0;
+  if (lobes.length < 2 || lobes.length > 8) return 0;
 
   const boost = colorBoost(feats);
   let best = 0;
