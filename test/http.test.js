@@ -424,9 +424,11 @@ test('admin pages, JS gating, form login/logout, session-count, and public pages
       assert.equal(/admin/i.test(icon.text), false);
     }
 
-    // Login page served without inline scripts
+    // Login page served without inline scripts and with same-origin Referrer-Policy
+    // (no-referrer causes browsers to send Origin: null on HTML form POSTs)
     const loginPage = await reqJson(port, 'GET', '/admin/login');
     assert.equal(loginPage.status, 200);
+    assert.equal(loginPage.headers['referrer-policy'], 'same-origin');
     assert.equal(/<script/i.test(loginPage.text), false);
 
     // Form login sets master cookie and redirects 303 -> /admin

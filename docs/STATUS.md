@@ -10,6 +10,7 @@
 - v0.7.0 (Milestone 6): Master login (`admin/login.html`), dashboard (`admin/index.html`, `admin/admin.js`, `admin/admin.css`), and live moderation overlay for open & closed canvases (`admin/canvas.html`, `admin/moderate.js`) with click/box selection, remove, remove-all-by-visitor with count confirmation, and undo restore.
 - v0.8.0 (Milestone 7): `README.md` (local run, Docker, env vars, reverse proxy, WAL-safe backup, controls), 360 px mobile layout polish (`public/css/style.css`, `admin/admin.css`), expanded daily-limit & post-close tests, full test pass.
 - v0.8.1 (Polish): Smoothed fast strokes with midpoint quadratic curves across all 22 brushes (`public/shared/brushes/rng.js`, `line.js`, `pressure.js`, `dry.js`, `index.js`) and guarded empty coalesced pointer events (`public/js/input.js`); added neutral SVG tab icon (`public/favicon.svg`) linked on all pages and served at `/favicon.ico`; split `src/routes.js` (`src/http-utils.js`, `src/admin-routes.js`, `src/routes.js`) and `public/js/renderer.js` (`public/js/tiles.js`, `public/js/renderer.js`) under 300 lines each; copied `scripts/` into `Dockerfile` and updated `README.md`.
+- v0.8.2 (Fix): Changed `Referrer-Policy` from `no-referrer` to `same-origin` in `src/http-utils.js` so browsers send the real `Origin` header (instead of `Origin: null`) when submitting the `/admin/login` HTML form.
 
 ## Remaining
 - All blueprint milestones (1–7) are complete.
