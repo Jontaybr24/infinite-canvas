@@ -6,7 +6,7 @@ const FIELD_CELL = 2400; // screen px per noise cell
 const COARSE_INTERIOR = 8;
 const COARSE_PAD = 2; // 2-cell pad guarantees exact 4-tap cubic B-spline continuity across tile edges
 const COARSE_W = COARSE_INTERIOR + COARSE_PAD * 2; // 12
-const SURF_SIZE = 128; // reusable 64 KB smooth dithered tile gradient surface
+const SURF_SIZE = 96; // reusable 36 KB smooth dithered tile gradient surface
 
 // Non-axis-aligned domain rotation (~36 deg) eliminates square value-noise lattice artifacts
 const ROT_C = 0.8090169943749475;
@@ -287,7 +287,7 @@ export function applyMacroGradientShift(
     const gy = gyOff + py;
     for (let px = 0; px < SURF_SIZE; px++) {
       const gx = gxOff + px;
-      const d = (ign(gx, gy) + ign(gx + 17, gy + 31) - 1.0) * 0.9;
+      const d = (ign(gx, gy) + ign(gx + 17, gy + 31) - 1.0) * 0.55;
       const r = rowR[j0 + px] * w0 + rowR[j1 + px] * w1 + rowR[j2 + px] * w2 + rowR[j3 + px] * w3 + d;
       const g = rowG[j0 + px] * w0 + rowG[j1 + px] * w1 + rowG[j2 + px] * w2 + rowG[j3 + px] * w3 + d;
       const b = rowB[j0 + px] * w0 + rowB[j1 + px] * w1 + rowB[j2 + px] * w2 + rowB[j3 + px] * w3 + d;

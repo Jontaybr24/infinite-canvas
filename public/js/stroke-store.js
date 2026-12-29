@@ -144,8 +144,8 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
 
   const screenWidth = stroke.width * scale;
 
-  // Tiny zoomed-out strokes (< 5 px total extent on tile): clean curved fast path (matches LOD ramp)
-  if (clipBounds && screenExtent < 5.0) {
+  // Tiny zoomed-out strokes (< 7 px total extent on tile): clean curved fast path (zero sub-pixel speckle)
+  if (clipBounds && screenExtent < 7.0) {
     ctx.save();
     ctx.globalAlpha = opacity * (TINY_BRUSH_ALPHA[stroke.brush] ?? 1);
     ctx.strokeStyle = stroke.color;

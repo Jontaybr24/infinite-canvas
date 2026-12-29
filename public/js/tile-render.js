@@ -48,18 +48,23 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   const worldSize = TILE_PX / scale;
   const ox = tile.x * worldSize;
   const oy = tile.y * worldSize;
+  const tBox = { minx: ox, maxx: ox + worldSize, miny: oy, maxy: oy + worldSize };
   tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
 
   const part = partitionExcavation(strokes, tile.z, ox, oy);
   if (!part.hasBuried) {
     for (let i = 0; i < strokes.length; i++) {
-      drawStrokeIntoRect(tctx, strokes[i], ox, oy, scale, TILE_CLIP);
+      const s = strokes[i];
+      if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
+      drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
     }
     return;
   }
 
   for (let i = 0; i < part.beforeMacro.length; i++) {
-    drawStrokeIntoRect(tctx, part.beforeMacro[i], ox, oy, scale, TILE_CLIP);
+    const s = part.beforeMacro[i];
+    if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
+    drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
   }
 
   const macro = getMacroCanvas(res);
@@ -69,9 +74,14 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
     mctx.setTransform(1, 0, 0, 1, 0, 0);
     mctx.clearRect(0, 0, res, res);
     mctx.setTransform(resScale, 0, 0, resScale, 0, 0);
+    let anyMacro = false;
     for (let i = 0; i < grp.strokes.length; i++) {
-      drawStrokeIntoRect(mctx, grp.strokes[i], ox, oy, scale, TILE_CLIP);
+      const s = grp.strokes[i];
+      if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
+      drawStrokeIntoRect(mctx, s, ox, oy, scale, TILE_CLIP);
+      anyMacro = true;
     }
+    if (!anyMacro) continue;
     applyMacroGradientShift(
       mctx, res, grp.color, grp.fineL, ox, oy, worldSize, tile.z, grp.strength, tile.x, tile.y,
     );
@@ -84,12 +94,16 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
     tctx.save();
     if (part.fineRevealAlpha < 0.995) tctx.globalAlpha = part.fineRevealAlpha;
     for (let i = 0; i < part.fineEmerged.length; i++) {
-      drawStrokeIntoRect(tctx, part.fineEmerged[i], ox, oy, scale, TILE_CLIP);
+      const s = part.fineEmerged[i];
+      if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
+      drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
     }
     tctx.restore();
   }
   for (let i = 0; i < part.afterMacro.length; i++) {
-    drawStrokeIntoRect(tctx, part.afterMacro[i], ox, oy, scale, TILE_CLIP);
+    const s = part.afterMacro[i];
+    if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
+    drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
   }
 }
 

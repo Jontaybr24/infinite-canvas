@@ -1,13 +1,13 @@
 // Dry media brushes: pencil, crayon, chalk, charcoal, dry-bristle.
 
-import { flattenSmoothPath, resamplePath } from './rng.js';
+import { COS_LUT, SIN_LUT, flattenSmoothPath, resamplePathScratch } from './rng.js';
 
 function drawPencil(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(0.7, style.width * 0.25);
-  const samples = resamplePath(pts, step, false);
-  const grains = Math.max(4, Math.min(18, Math.round(style.width * 1.4)));
+  const step = Math.max(1.2, style.width * 0.32);
+  const samples = resamplePathScratch(pts, step, false);
+  const grains = Math.max(3, Math.min(14, Math.round(style.width * 1.0)));
   const pad = style.width * 0.9 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -22,11 +22,11 @@ function drawPencil(ctx, pts, style, rng, clip) {
     }
     const spread = style.width * (0.32 + 0.22 * s.p);
     for (let g = 0; g < grains; g++) {
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const dist = Math.sqrt(rng()) * spread;
       const sz = Math.max(0.45, style.width * (0.08 + 0.14 * rng()));
       ctx.globalAlpha = style.opacity * (0.18 + 0.45 * s.p * rng());
-      ctx.fillRect(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, sz, sz);
+      ctx.fillRect(s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, sz, sz);
     }
   }
   ctx.restore();
@@ -35,9 +35,9 @@ function drawPencil(ctx, pts, style, rng, clip) {
 function drawCrayon(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(1, style.width * 0.24);
-  const samples = resamplePath(pts, step, false);
-  const blobs = Math.max(6, Math.min(24, Math.round(style.width * 1.1)));
+  const step = Math.max(1.5, style.width * 0.30);
+  const samples = resamplePathScratch(pts, step, false);
+  const blobs = Math.max(4, Math.min(18, Math.round(style.width * 0.85)));
   const pad = style.width * 1.0 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -52,12 +52,12 @@ function drawCrayon(ctx, pts, style, rng, clip) {
     }
     const rMax = style.width * (0.42 + 0.2 * s.p);
     for (let b = 0; b < blobs; b++) {
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const dist = rng() * rMax;
       const w = Math.max(0.8, style.width * (0.14 + 0.16 * rng()));
       const h = Math.max(0.8, style.width * (0.1 + 0.14 * rng()));
       ctx.globalAlpha = style.opacity * (0.28 + 0.52 * rng());
-      ctx.fillRect(s.x + Math.cos(ang) * dist - w * 0.5, s.y + Math.sin(ang) * dist - h * 0.5, w, h);
+      ctx.fillRect(s.x + COS_LUT[ai] * dist - w * 0.5, s.y + SIN_LUT[ai] * dist - h * 0.5, w, h);
     }
   }
   ctx.restore();
@@ -66,9 +66,9 @@ function drawCrayon(ctx, pts, style, rng, clip) {
 function drawChalk(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(1, style.width * 0.22);
-  const samples = resamplePath(pts, step, true);
-  const specks = Math.max(8, Math.min(28, Math.round(style.width * 1.2)));
+  const step = Math.max(1.5, style.width * 0.28);
+  const samples = resamplePathScratch(pts, step, true);
+  const specks = Math.max(4, Math.min(20, Math.round(style.width * 0.9)));
   const pad = style.width * 1.0 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -93,9 +93,15 @@ function drawChalk(ctx, pts, style, rng, clip) {
       const edgeFade = 1 - Math.abs(across) * invHalf;
       const r = Math.max(0.5, style.width * (0.06 + 0.1 * rng()));
       ctx.globalAlpha = style.opacity * (0.12 + 0.45 * edgeFade * rng());
-      ctx.beginPath();
-      ctx.arc(s.x + nx * across + tx * along, s.y + ny * across + ty * along, r, 0, Math.PI * 2);
-      ctx.fill();
+      const px = s.x + nx * across + tx * along;
+      const py = s.y + ny * across + ty * along;
+      if (r <= 1.2) {
+        ctx.fillRect(px - r, py - r, r * 2, r * 2);
+      } else {
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.restore();
@@ -104,9 +110,9 @@ function drawChalk(ctx, pts, style, rng, clip) {
 function drawCharcoal(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(1, style.width * 0.2);
-  const samples = resamplePath(pts, step, false);
-  const dust = Math.max(8, Math.min(26, Math.round(style.width * 1.15)));
+  const step = Math.max(1.5, style.width * 0.28);
+  const samples = resamplePathScratch(pts, step, false);
+  const dust = Math.max(4, Math.min(20, Math.round(style.width * 0.9)));
   const pad = style.width * 1.2 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -128,12 +134,12 @@ function drawCharcoal(ctx, pts, style, rng, clip) {
     const reach = style.width * (0.55 + 0.3 * s.p);
     const invReach = 1 / reach;
     for (let k = 0; k < dust; k++) {
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const u = rng();
       const dist = Math.sqrt(u * Math.sqrt(u)) * reach;
       const sz = Math.max(0.6, style.width * (0.07 + 0.15 * rng()));
       ctx.globalAlpha = style.opacity * (0.1 + 0.38 * (1 - dist * invReach) * rng());
-      ctx.fillRect(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, sz, sz * 0.8);
+      ctx.fillRect(s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, sz, sz * 0.8);
     }
   }
   ctx.restore();

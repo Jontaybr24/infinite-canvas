@@ -1,6 +1,6 @@
 // Line family brushes: pen, fineliner, marker, highlighter, dashed, dotted.
 
-import { forEachSmoothQuad, resamplePath, traceSmoothPath } from './rng.js';
+import { forEachSmoothQuad, resamplePathScratch, traceSmoothPath } from './rng.js';
 
 function drawPen(ctx, pts, style, _rng, clip) {
   ctx.save();
@@ -114,7 +114,7 @@ function drawDotted(ctx, pts, style, _rng, clip) {
   const cMaxX = clip ? clip.maxx + pad : Infinity;
   const cMinY = clip ? clip.miny - pad : -Infinity;
   const cMaxY = clip ? clip.maxy + pad : Infinity;
-  const samples = resamplePath(pts, Math.max(1.5, style.width * 1.85), false);
+  const samples = resamplePathScratch(pts, Math.max(1.5, style.width * 1.85), false);
   ctx.beginPath();
   let any = false;
   for (let i = 0; i < samples.length; i++) {

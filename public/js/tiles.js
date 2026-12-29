@@ -24,8 +24,15 @@ export { decodeStrokePoints, drawStrokeIntoRect, tilePixelRect };
 const MAX_DATA_TILES = 240;
 const MAX_CONCURRENT_FETCHES = 6;
 const VISIBLE_FETCH_SLOTS = 4;
-const FADE_IN_MS = 180;
+const FADE_IN_MS = 160;
+const TRANSITION_MS = 200;
+const HOLD_MAX_MS = 140;
 const EMPTY_I32 = new Int32Array(0);
+
+function smoothstep(t) {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
 
 function isReducedMotion() {
   return typeof window !== 'undefined'
@@ -51,7 +58,7 @@ export function createTileStore(onTileReady, opts = {}) {
   let macroCanvas = null;
   let lastViewZ = 0;
   let prevRenderedZ = null;
-  let prevVisibleKeys = new Set();
+  let transition = null; // { fromZ, toZ, waitStart, startTime, ready }
   let lastViewBounds = null;
   let lastProtectedKeys = new Set();
   let lastCam = null;
@@ -342,9 +349,50 @@ export function createTileStore(onTileReady, opts = {}) {
     rasterPool.clear();
     releaseMacroCanvas();
     lastProtectedKeys.clear();
-    prevVisibleKeys.clear();
     prevRenderedZ = null;
+    transition = null;
     lastCam = null;
+  }
+
+  function protectLayerBounds(layerZ, camera, vw, vh, protectedKeys) {
+    const tw = TILE_PX / (2 ** layerZ);
+    const tl = camera.screenToWorld(0, 0, vw, vh);
+    const br = camera.screenToWorld(vw, vh, vw, vh);
+    const lx0 = Math.floor(tl.x / tw);
+    const lx1 = Math.floor(br.x / tw);
+    const ly0 = Math.floor(tl.y / tw);
+    const ly1 = Math.floor(br.y / tw);
+    for (let ty = ly0; ty <= ly1; ty++) {
+      for (let tx = lx0; tx <= lx1; tx++) {
+        protectedKeys.add(tileKey(canvasId, layerZ, tx, ty));
+      }
+    }
+  }
+
+  function drawLayerAtZ(ctx, layerZ, camera, vw, vh, dpr, fallbackIfMissing) {
+    const tw = TILE_PX / (2 ** layerZ);
+    const tl = camera.screenToWorld(0, 0, vw, vh);
+    const br = camera.screenToWorld(vw, vh, vw, vh);
+    const lx0 = Math.floor(tl.x / tw);
+    const lx1 = Math.floor(br.x / tw);
+    const ly0 = Math.floor(tl.y / tw);
+    const ly1 = Math.floor(br.y / tw);
+    for (let ty = ly0; ty <= ly1; ty++) {
+      for (let tx = lx0; tx <= lx1; tx++) {
+        const rect = tilePixelRect(tx, ty, tw, camera, vw, vh, dpr);
+        if (rect.w <= 0 || rect.h <= 0) continue;
+        const key = tileKey(canvasId, layerZ, tx, ty);
+        const d = dataTiles.get(key);
+        if (d && d.empty) continue;
+        const r = rasterPool.get(key);
+        if (r) {
+          rasterPool.touch(key);
+          ctx.drawImage(r.canvas, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
+        } else if (fallbackIfMissing) {
+          drawFallbackTile(ctx, canvasId, layerZ, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
+        }
+      }
+    }
   }
 
   function drawVisible(ctx, camera, vw, vh, dpr = 1, now = 0, isMoving = false) {
@@ -362,6 +410,18 @@ export function createTileStore(onTileReady, opts = {}) {
     const y1 = Math.floor(br.y / tileWorld);
     const cxTile = camera.x / tileWorld;
     const cyTile = camera.y / tileWorld;
+
+    if (zoomChanged && !noFade && now > 0) {
+      // Keep the last fully-rendered layer as fromZ if user zoomed through multiple levels quickly
+      const fromZ = (transition && !transition.ready) ? transition.fromZ : prevRenderedZ;
+      if (fromZ !== z) {
+        transition = { fromZ, toZ: z, waitStart: now, startTime: 0, ready: false };
+      } else {
+        transition = null;
+      }
+    } else if (noFade) {
+      transition = null;
+    }
 
     lastViewZ = z;
     lastViewBounds = { z, x0, x1, y0, y1 };
@@ -387,7 +447,7 @@ export function createTileStore(onTileReady, opts = {}) {
             nonEmptyVisible++;
             const raster = rasterPool.get(key);
             if (!raster || raster.res !== res) {
-              enqueueRaster(key, 0, distSq, res, !raster && fallbackSeen.has(key));
+              enqueueRaster(key, 0, distSq, res, !transition && !raster && fallbackSeen.has(key));
             }
           }
         } else {
@@ -395,7 +455,7 @@ export function createTileStore(onTileReady, opts = {}) {
         }
 
         const readyRaster = rasterPool.get(key);
-        const needsFallback = zoomChanged || !dataTile || (!dataTile.empty && (!readyRaster || readyRaster.fadeStart > 0));
+        const needsFallback = Boolean(transition) || !dataTile || (!dataTile.empty && (!readyRaster || readyRaster.fadeStart > 0));
         if (needsFallback && z > Z_MIN) {
           protectedKeys.add(tileKey(canvasId, z - 1, Math.floor(tx / 2), Math.floor(ty / 2)));
         }
@@ -403,52 +463,118 @@ export function createTileStore(onTileReady, opts = {}) {
       }
     }
 
+    if (transition) {
+      protectLayerBounds(transition.fromZ, camera, vw, vh, protectedKeys);
+    }
+
     lastProtectedKeys = protectedKeys;
     const minBudgetBytes = Math.max(4, nonEmptyVisible + 4) * res * res * 4;
     let keepAnimating = drainRasterQueue(now, isMoving, minBudgetBytes);
+
+    // Check if the incoming zoom layer is ready for a synchronized whole-viewport crossfade
+    if (transition && !transition.ready) {
+      let allReady = true;
+      for (let i = 0; i < visibleItems.length; i++) {
+        const it = visibleItems[i];
+        const dt = it.dataTile || dataTiles.get(it.key);
+        if (!dt || (!dt.empty && !rasterPool.has(it.key))) {
+          allReady = false;
+          break;
+        }
+      }
+      if (allReady || (now - transition.waitStart) >= HOLD_MAX_MS) {
+        transition.ready = true;
+        transition.startTime = now;
+        for (let i = 0; i < visibleItems.length; i++) {
+          const r = rasterPool.get(visibleItems[i].key);
+          if (r) r.fadeStart = 0;
+          fallbackSeen.delete(visibleItems[i].key);
+        }
+      }
+    }
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = true;
     if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
 
-    const curVisibleKeys = new Set();
-    for (let i = 0; i < visibleItems.length; i++) {
-      const { tx, ty, key, rect, dataTile } = visibleItems[i];
-      curVisibleKeys.add(key);
-      if (dataTile && dataTile.empty) { fallbackSeen.delete(key); continue; }
-      const raster = rasterPool.get(key);
-      if (raster) {
-        rasterPool.touch(key);
-        // Smoothly crossfade ANY newly entered tile on a zoom-level crossing (even prefetched ones!)
-        // so newly revealed finer strokes or gradient shifts never pop in on a single frame.
-        if (zoomChanged && !noFade && now > 0 && raster.fadeStart === 0 && !prevVisibleKeys.has(key)) {
-          raster.fadeStart = now;
-        }
-        if (raster.fadeStart > 0 && now > 0) {
-          const rawT = (now - raster.fadeStart) / FADE_IN_MS;
-          if (rawT < 1) {
-            drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
-            ctx.globalAlpha = Math.max(0.01, Math.min(1, rawT * rawT * (3 - 2 * rawT)));
-            ctx.drawImage(raster.canvas, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
-            ctx.globalAlpha = 1;
-            keepAnimating = true;
-            continue;
-          }
-          raster.fadeStart = 0;
-        }
-        ctx.drawImage(raster.canvas, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
+    if (transition && now > 0) {
+      if (!transition.ready) {
+        // Hold seamlessly on outgoing zoom layer while incoming tiles load (zero partial chunks!)
+        drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
+        keepAnimating = true;
       } else {
-        // Record ANY unloaded visible tile slot (with or without a parent bitmap) so newly
-        // revealed finer drawings smoothly fade in rather than popping in abruptly.
-        drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
-        fallbackSeen.add(key);
+        const p = (now - transition.startTime) / TRANSITION_MS;
+        if (p >= 1) {
+          transition = null;
+        } else if (p < 0.5) {
+          // Phase 1: outgoing layer stays 1.0, incoming layer glides 0 -> 1 on top
+          // (shared ink stays 100% solid, new detail & shifted colors fade in seamlessly)
+          const u = smoothstep(p * 2);
+          ctx.globalAlpha = 1;
+          drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
+          ctx.globalAlpha = Math.max(0.01, u);
+          for (let i = 0; i < visibleItems.length; i++) {
+            const { key, rect, dataTile } = visibleItems[i];
+            if (dataTile && dataTile.empty) continue;
+            const r = rasterPool.get(key);
+            if (r) {
+              rasterPool.touch(key);
+              ctx.drawImage(r.canvas, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
+            }
+          }
+          ctx.globalAlpha = 1;
+          keepAnimating = true;
+        } else {
+          // Phase 2: outgoing layer dissolves 1 -> 0 underneath incoming layer at 1.0
+          // (vanishing drawings & empty tiles fade out cleanly with zero chunks!)
+          const v = smoothstep((p - 0.5) * 2);
+          ctx.globalAlpha = Math.max(0.01, 1 - v);
+          drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
+          ctx.globalAlpha = 1;
+          for (let i = 0; i < visibleItems.length; i++) {
+            const { key, rect, dataTile } = visibleItems[i];
+            if (dataTile && dataTile.empty) continue;
+            const r = rasterPool.get(key);
+            if (r) {
+              rasterPool.touch(key);
+              ctx.drawImage(r.canvas, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
+            }
+          }
+          keepAnimating = true;
+        }
+      }
+    }
+
+    if (!transition) {
+      for (let i = 0; i < visibleItems.length; i++) {
+        const { tx, ty, key, rect, dataTile } = visibleItems[i];
+        if (dataTile && dataTile.empty) { fallbackSeen.delete(key); continue; }
+        const raster = rasterPool.get(key);
+        if (raster) {
+          rasterPool.touch(key);
+          if (raster.fadeStart > 0 && now > 0) {
+            const rawT = (now - raster.fadeStart) / FADE_IN_MS;
+            if (rawT < 1) {
+              drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
+              ctx.globalAlpha = Math.max(0.01, smoothstep(rawT));
+              ctx.drawImage(raster.canvas, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
+              ctx.globalAlpha = 1;
+              keepAnimating = true;
+              continue;
+            }
+            raster.fadeStart = 0;
+          }
+          ctx.drawImage(raster.canvas, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
+        } else {
+          drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
+          fallbackSeen.add(key);
+        }
       }
     }
     ctx.restore();
 
     prevRenderedZ = z;
-    prevVisibleKeys = curVisibleKeys;
 
     pruneStaleQueues(z, x0, x1, y0, y1);
     if (fetchQueue.size <= 16 && rasterQueue.size <= 12) {

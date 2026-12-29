@@ -1,12 +1,12 @@
 // Wet media brushes: watercolor, wet-ink, splatter.
 
-import { resamplePath } from './rng.js';
+import { COS_LUT, SIN_LUT, resamplePathScratch } from './rng.js';
 
 function drawWatercolor(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1.2, style.width * 0.28);
-  const samples = resamplePath(pts, step, false);
+  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 1.45 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -62,7 +62,7 @@ function drawWetInk(ctx, pts, style, rng, clip) {
   ctx.lineJoin = 'round';
 
   const step = Math.max(0.8, style.width * 0.18);
-  const samples = resamplePath(pts, step, false);
+  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 1.55 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -85,12 +85,12 @@ function drawWetInk(ctx, pts, style, rng, clip) {
 
     // Bleeding blotches where ink pools (slow / high pressure or ends)
     if (rng() < bleedProb) {
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const dist = r * (0.4 + 0.85 * rng());
       const br = r * (0.25 + 0.55 * rng());
       ctx.globalAlpha = style.opacity * (0.28 + 0.35 * rng());
       ctx.beginPath();
-      ctx.arc(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, br, 0, Math.PI * 2);
+      ctx.arc(s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, br, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = style.opacity;
     }
@@ -102,7 +102,7 @@ function drawSplatter(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1.5, style.width * 0.45);
-  const samples = resamplePath(pts, step, false);
+  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 2.9 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -126,15 +126,21 @@ function drawSplatter(ctx, pts, style, rng, clip) {
     // Scattered droplets up to 2.6x width
     const drops = 5 + Math.floor(rng() * 8);
     for (let d = 0; d < drops; d++) {
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const u1 = rng();
       const dist = (0.3 + u1 * Math.sqrt(u1) * 2.3) * style.width;
       const u2 = rng();
       const dr = Math.max(0.4, style.width * (0.04 + 0.22 * u2 * u2));
       ctx.globalAlpha = style.opacity * (0.45 + 0.55 * rng());
-      ctx.beginPath();
-      ctx.arc(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, dr, 0, Math.PI * 2);
-      ctx.fill();
+      const px = s.x + COS_LUT[ai] * dist;
+      const py = s.y + SIN_LUT[ai] * dist;
+      if (dr <= 1.2) {
+        ctx.fillRect(px - dr, py - dr, dr * 2, dr * 2);
+      } else {
+        ctx.beginPath();
+        ctx.arc(px, py, dr, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.restore();

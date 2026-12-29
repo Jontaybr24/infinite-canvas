@@ -1,13 +1,13 @@
 // Pressure / speed brushes: ink-brush, calligraphy, quill, ribbon.
 
-import { flattenSmoothPath, resamplePath } from './rng.js';
+import { flattenSmoothPath, resamplePathScratch } from './rng.js';
 
 function drawInkBrush(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.globalAlpha = style.opacity;
   ctx.fillStyle = style.color;
   const step = Math.max(0.8, style.width * 0.16);
-  const samples = resamplePath(pts, step, true);
+  const samples = resamplePathScratch(pts, step, true);
   const n = samples.length;
   const pad = style.width * 1.2 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
@@ -49,7 +49,7 @@ function drawCalligraphy(ctx, pts, style, _rng, clip) {
   ctx.fillStyle = style.color;
   const nibAngle = -Math.PI / 4; // 45-degree broad nib
   const step = Math.max(0.6, style.width * 0.12);
-  const samples = resamplePath(pts, step, false);
+  const samples = resamplePathScratch(pts, step, false);
   const rx = Math.max(0.8, style.width * 0.62);
   const ry = Math.max(0.35, style.width * 0.14);
   const pad = rx * 1.2 + 2;
@@ -132,7 +132,7 @@ function drawRibbon(ctx, pts, style, _rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(0.8, style.width * 0.14);
-  const samples = resamplePath(pts, step, true);
+  const samples = resamplePathScratch(pts, step, true);
   if (samples.length === 1) {
     ctx.globalAlpha = style.opacity * 0.85;
     ctx.fillRect(samples[0].x - style.width * 0.5, samples[0].y - style.width * 0.15, style.width, style.width * 0.3);

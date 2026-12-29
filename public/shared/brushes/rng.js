@@ -1,4 +1,13 @@
-// Deterministic PRNG (Mulberry32) and shared path helpers for brushes.
+// Deterministic PRNG (Mulberry32), trig LUTs, and zero-alloc path helpers for brushes.
+
+export const TRIG_LUT_SIZE = 512;
+export const COS_LUT = new Float32Array(TRIG_LUT_SIZE);
+export const SIN_LUT = new Float32Array(TRIG_LUT_SIZE);
+for (let i = 0; i < TRIG_LUT_SIZE; i++) {
+  const a = (i / TRIG_LUT_SIZE) * Math.PI * 2;
+  COS_LUT[i] = Math.cos(a);
+  SIN_LUT[i] = Math.sin(a);
+}
 
 export function makeRng(seed) {
   let a = seed >>> 0;
@@ -96,16 +105,38 @@ export function flattenSmoothPath(pts) {
   return out;
 }
 
-// Walks along the smoothed curve emitting evenly spaced samples { x, y, p, angle }.
-export function resamplePath(pts, step, needAngle = true) {
+const samplePool = [];
+const sampleView = [];
+
+// Zero-allocation curve resampler for synchronous brush loops (reuses pooled sample objects).
+export function resamplePathScratch(pts, step, needAngle = true) {
   const s = Math.max(0.25, step);
-  const out = [];
-  if (pts.length === 0) return out;
+  if (pts.length === 0) {
+    sampleView.length = 0;
+    return sampleView;
+  }
+  let count = 0;
+  const push = (x, y, p, angle) => {
+    let slot = samplePool[count];
+    if (!slot) {
+      slot = { x: 0, y: 0, p: 0, angle: 0 };
+      samplePool[count] = slot;
+    }
+    slot.x = x;
+    slot.y = y;
+    slot.p = p;
+    slot.angle = angle;
+    sampleView[count++] = slot;
+  };
+
   const firstAngle = needAngle && pts.length > 1
     ? Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x)
     : 0;
-  out.push({ x: pts[0].x, y: pts[0].y, p: pts[0].p, angle: firstAngle });
-  if (pts.length === 1) return out;
+  push(pts[0].x, pts[0].y, pts[0].p, firstAngle);
+  if (pts.length === 1) {
+    sampleView.length = 1;
+    return sampleView;
+  }
 
   let carry = 0;
   walkSmoothSegments(pts, (x0, y0, p0, x1, y1, p1) => {
@@ -119,15 +150,22 @@ export function resamplePath(pts, step, needAngle = true) {
     let d = s - carry;
     while (d <= dist) {
       const t = d * invDist;
-      out.push({
-        x: x0 + dx * t,
-        y: y0 + dy * t,
-        p: p0 + (p1 - p0) * t,
-        angle,
-      });
+      push(x0 + dx * t, y0 + dy * t, p0 + (p1 - p0) * t, angle);
       d += s;
     }
     carry = dist - (d - s);
   });
+  sampleView.length = count;
+  return sampleView;
+}
+
+// Walks along the smoothed curve emitting evenly spaced samples { x, y, p, angle }.
+export function resamplePath(pts, step, needAngle = true) {
+  const view = resamplePathScratch(pts, step, needAngle);
+  const out = new Array(view.length);
+  for (let i = 0; i < view.length; i++) {
+    const v = view[i];
+    out[i] = { x: v.x, y: v.y, p: v.p, angle: v.angle };
+  }
   return out;
 }

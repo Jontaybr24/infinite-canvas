@@ -569,6 +569,17 @@ test('tileStore allocates zero bitmaps for empty tiles, synthesizes complete chi
   await new Promise((r) => setTimeout(r, 15));
   assert.ok(fetched.length > fetchCountBeforeZoom, 'invalidated parent must allow server fetch for new tiny stroke');
 
+  // Synchronized zoom crossfade holds cleanly until incoming layer is ready, then runs both
+  // Phase 1 (incoming 0->1) and Phase 2 (outgoing 1->0, including empty tiles!) smoothly
+  const fadeStage = createStubCtx();
+  cam.setView(80, 60, 4);
+  const anim0 = store.drawVisible(fadeStage.ctx, cam, 400, 400, 1, 500, false);
+  assert.equal(anim0, true, 'zoom crossing should start synchronized crossfade');
+  const animMid = store.drawVisible(fadeStage.ctx, cam, 400, 400, 1, 630, false);
+  assert.equal(animMid, true, 'phase 2 should still smoothly dissolve outgoing layer');
+  const animDone = store.drawVisible(fadeStage.ctx, cam, 400, 400, 1, 750, false);
+  assert.equal(animDone, false, 'crossfade should settle cleanly after transition duration');
+
   // Prefetch planner predicts z+1 when zooming in and z-1 when zooming out
   cam.setView(0, 0, 0.25);
   const inTargets = planPrefetchTargets(cam, 0, -1, 0, -1, 0, 800, 600, { x: 0, y: 0, z: 0, t: 0 }, 100);

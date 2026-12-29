@@ -1,14 +1,14 @@
 // Air and effect brushes: spray, neon, stipple, stars.
 
-import { resamplePath, traceSmoothPath } from './rng.js';
+import { COS_LUT, SIN_LUT, resamplePathScratch, traceSmoothPath } from './rng.js';
 
 function drawSpray(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(1.5, style.width * 0.35);
-  const samples = resamplePath(pts, step, false);
+  const step = Math.max(2.0, style.width * 0.42);
+  const samples = resamplePathScratch(pts, step, false);
   const radius = style.width * 1.45;
-  const particles = Math.max(12, Math.min(48, Math.round(style.width * 1.4)));
+  const particles = Math.max(6, Math.min(32, Math.round(style.width * 1.1)));
   const pad = radius * 1.2 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -24,15 +24,20 @@ function drawSpray(ctx, pts, style, rng, clip) {
     const rEff = radius * (0.75 + 0.4 * s.p);
     const invR = 1 / (rEff + 0.01);
     for (let k = 0; k < particles; k++) {
-      // Gaussian-like falloff using sum of two uniforms
       const u = (rng() + rng()) * 0.5;
       const dist = Math.abs(u * 2 - 1) * rEff;
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const dotR = Math.max(0.45, style.width * (0.03 + 0.045 * rng()));
       ctx.globalAlpha = style.opacity * (0.14 + 0.42 * (1 - dist * invR));
-      ctx.beginPath();
-      ctx.arc(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, dotR, 0, Math.PI * 2);
-      ctx.fill();
+      const px = s.x + COS_LUT[ai] * dist;
+      const py = s.y + SIN_LUT[ai] * dist;
+      if (dotR <= 1.2) {
+        ctx.fillRect(px - dotR, py - dotR, dotR * 2, dotR * 2);
+      } else {
+        ctx.beginPath();
+        ctx.arc(px, py, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.restore();
@@ -70,7 +75,7 @@ function drawStipple(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(1.5, style.width * 0.45);
-  const samples = resamplePath(pts, step, false);
+  const samples = resamplePathScratch(pts, step, false);
   const spread = style.width * 1.1;
   const pad = spread + style.width * 0.2 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
@@ -85,13 +90,19 @@ function drawStipple(ctx, pts, style, rng, clip) {
       continue;
     }
     for (let k = 0; k < dots; k++) {
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const dist = Math.sqrt(rng()) * spread;
       const r = Math.max(0.55, style.width * (0.06 + 0.08 * rng()));
       ctx.globalAlpha = style.opacity * (0.65 + 0.35 * rng());
-      ctx.beginPath();
-      ctx.arc(s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, r, 0, Math.PI * 2);
-      ctx.fill();
+      const px = s.x + COS_LUT[ai] * dist;
+      const py = s.y + SIN_LUT[ai] * dist;
+      if (r <= 1.2) {
+        ctx.fillRect(px - r, py - r, r * 2, r * 2);
+      } else {
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.restore();
@@ -115,7 +126,7 @@ function drawStars(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
   const step = Math.max(3, style.width * 1.35);
-  const samples = resamplePath(pts, step, false);
+  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 2.1 + 2;
   const cMinX = clip ? clip.minx - pad : -Infinity;
   const cMaxX = clip ? clip.maxx + pad : Infinity;
@@ -129,13 +140,13 @@ function drawStars(ctx, pts, style, rng, clip) {
       continue;
     }
     for (let k = 0; k < count; k++) {
-      const ang = rng() * Math.PI * 2;
+      const ai = (rng() * 512) & 511;
       const dist = rng() * style.width * 1.15;
       const outerR = Math.max(1.2, style.width * (0.3 + 0.5 * rng()) * (0.6 + 0.5 * s.p));
       const innerR = outerR * 0.42;
       const rot = rng() * Math.PI * 2;
       ctx.globalAlpha = style.opacity * (0.55 + 0.45 * rng());
-      traceStar(ctx, s.x + Math.cos(ang) * dist, s.y + Math.sin(ang) * dist, outerR, innerR, rot);
+      traceStar(ctx, s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, outerR, innerR, rot);
       ctx.fill();
     }
   }

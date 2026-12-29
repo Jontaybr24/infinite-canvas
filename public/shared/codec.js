@@ -260,11 +260,38 @@ export function decodeRelativeCompact(bytesOrB64, ox, oy, q, width, reach, limit
   let maxDy = -Infinity;
   let maxAbs = 0;
 
-  while (state.offset < byteLen) {
-    if (n >= limits.STROKE_MAX_POINTS) throw new Error('Too many points');
-    ix += readVarint(u8, state);
-    iy += readVarint(u8, state);
-    ip += readVarint(u8, state);
+  let off = 0;
+  const maxPts = limits.STROKE_MAX_POINTS;
+  const wMin = limits.WORLD_MIN;
+  const wMax = limits.WORLD_MAX;
+
+  while (off < byteLen) {
+    if (n >= maxPts) throw new Error('Too many points');
+    let b = u8[off];
+    if (b < 0x80) {
+      ix += (b >>> 1) ^ -(b & 1);
+      off++;
+    } else {
+      state.offset = off;
+      ix += readVarint(u8, state);
+      off = state.offset;
+    }
+    if (off < byteLen && (b = u8[off]) < 0x80) {
+      iy += (b >>> 1) ^ -(b & 1);
+      off++;
+    } else {
+      state.offset = off;
+      iy += readVarint(u8, state);
+      off = state.offset;
+    }
+    if (off < byteLen && (b = u8[off]) < 0x80) {
+      ip += (b >>> 1) ^ -(b & 1);
+      off++;
+    } else {
+      state.offset = off;
+      ip += readVarint(u8, state);
+      off = state.offset;
+    }
     if (!Number.isSafeInteger(ix) || !Number.isSafeInteger(iy)) throw new Error('Coord overflow');
     if (ip < 0 || ip > 255) throw new Error('Pressure out of range');
     const dx = ix * q;
@@ -272,7 +299,7 @@ export function decodeRelativeCompact(bytesOrB64, ox, oy, q, width, reach, limit
     const x = ox + dx;
     const y = oy + dy;
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Non-finite coordinate');
-    if (x < limits.WORLD_MIN || x > limits.WORLD_MAX || y < limits.WORLD_MIN || y > limits.WORLD_MAX) {
+    if (x < wMin || x > wMax || y < wMin || y > wMax) {
       throw new Error('Coordinate out of bounds');
     }
     const j = n * 3;

@@ -23,7 +23,7 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
     const dz = Math.log2(drawZoomFromQ(s.q));
     drawZs[i] = dz;
     if (dz > maxDrawZ) maxDrawZ = dz;
-    if (tileZ - dz > 1.0 && s.width * scale >= 16) {
+    if (tileZ - dz >= 1.5 && s.width * scale >= 20) {
       macroCandidates.push(i);
       if (dz < minMacroDz) minMacroDz = dz;
       // Pre-seed globally consistent cover metadata from server/StrokeStore so macro shifts
@@ -44,36 +44,63 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
   const fineSet = new Set();
   const canHaveLocalBuried = maxDrawZ >= minMacroDz + 1.0;
 
-  if (canHaveLocalBuried) {
-    // Use exact overlap checks directly for typical macro counts (<= 32), or a properly
-    // tile-origin-anchored 8x8 spatial grid when > 32 so strokes never miss across tile borders.
-    const useGrid = macroCandidates.length > 32 && tileOriginX !== null && tileOriginY !== null;
-    const tileWorld = 512 / scale;
-    const cellSize = Math.max(1e-6, tileWorld / 8);
-    let grid = null;
+  // Use exact overlap checks directly for <= 24 macros, or a properly anchored 8x8 spatial grid
+  // when > 24 so dense 3,000-stroke tiles stay O(N) (< 1 ms) without any grid-clamping misses.
+  const useGrid = macroCandidates.length > 24;
+  let gOriginX = tileOriginX;
+  let gOriginY = tileOriginY;
+  let cellSize = Math.max(1e-6, (512 / scale) / 8);
+  let grid = null;
 
-    if (useGrid) {
-      grid = new Array(64);
-      for (let mi = 0; mi < macroCandidates.length; mi++) {
-        const mIdx = macroCandidates[mi];
-        const b = strokes[mIdx]._bbox;
+  if (useGrid) {
+    if (gOriginX === null || gOriginY === null) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const b = strokes[i]._bbox;
         if (!b) continue;
-        const cx0 = Math.max(0, Math.min(7, Math.floor((b.minx - tileOriginX) / cellSize)));
-        const cx1 = Math.max(0, Math.min(7, Math.floor((b.maxx - tileOriginX) / cellSize)));
-        const cy0 = Math.max(0, Math.min(7, Math.floor((b.miny - tileOriginY) / cellSize)));
-        const cy1 = Math.max(0, Math.min(7, Math.floor((b.maxy - tileOriginY) / cellSize)));
-        for (let cy = cy0; cy <= cy1; cy++) {
-          const rowOff = cy * 8;
-          for (let cx = cx0; cx <= cx1; cx++) {
-            const ci = rowOff + cx;
-            let list = grid[ci];
-            if (!list) { list = []; grid[ci] = list; }
-            list.push(mIdx);
-          }
+        const cx = (b.minx + b.maxx) * 0.5;
+        const cy = (b.miny + b.maxy) * 0.5;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+      }
+      gOriginX = Number.isFinite(minX) ? minX : 0;
+      gOriginY = Number.isFinite(minY) ? minY : 0;
+      cellSize = Math.max(1e-6, Math.max(maxX - minX, maxY - minY, 512 / scale) / 8);
+    }
+    grid = new Array(64);
+    for (let mi = 0; mi < macroCandidates.length; mi++) {
+      const mIdx = macroCandidates[mi];
+      const b = strokes[mIdx]._bbox;
+      if (!b) continue;
+      const cx0 = Math.max(0, Math.min(7, Math.floor((b.minx - gOriginX) / cellSize)));
+      const cx1 = Math.max(0, Math.min(7, Math.floor((b.maxx - gOriginX) / cellSize)));
+      const cy0 = Math.max(0, Math.min(7, Math.floor((b.miny - gOriginY) / cellSize)));
+      const cy1 = Math.max(0, Math.min(7, Math.floor((b.maxy - gOriginY) / cellSize)));
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const rowOff = cy * 8;
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const ci = rowOff + cx;
+          let list = grid[ci];
+          if (!list) { list = []; grid[ci] = list; }
+          list.push(mIdx);
         }
       }
     }
+    // Keep the newest 24 macro candidates per cell so crowded tiles stay strictly O(N)
+    for (let ci = 0; ci < 64; ci++) {
+      const list = grid[ci];
+      if (list && list.length > 24) {
+        grid[ci] = list.slice(list.length - 24);
+      }
+    }
+  }
 
+  if (canHaveLocalBuried) {
     for (let i = 0; i < n; i++) {
       const dz = drawZs[i];
       if (dz < minMacroDz + 1.0) continue;
@@ -81,30 +108,34 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
       if (!b) continue;
       let list = macroCandidates;
       if (useGrid) {
-        const cx = Math.max(0, Math.min(7, Math.floor(((b.minx + b.maxx) * 0.5 - tileOriginX) / cellSize)));
-        const cy = Math.max(0, Math.min(7, Math.floor(((b.miny + b.maxy) * 0.5 - tileOriginY) / cellSize)));
+        const cx = Math.max(0, Math.min(7, Math.floor(((b.minx + b.maxx) * 0.5 - gOriginX) / cellSize)));
+        const cy = Math.max(0, Math.min(7, Math.floor(((b.miny + b.maxy) * 0.5 - gOriginY) / cellSize)));
         list = grid[cy * 8 + cx];
         if (!list) continue;
       }
       let fineL = null;
+      let matched = 0;
       for (let j = list.length - 1; j >= 0; j--) {
         const mIdx = list[j];
         if (mIdx <= i) break;
         const mDz = drawZs[mIdx];
         if (dz >= mDz + 1.0 && boxesOverlap(b, strokes[mIdx]._bbox)) {
-          if (fineL === null) fineL = hexLightness(strokes[i].color);
           fineSet.add(i);
-          let meta = macroMeta.get(mIdx);
-          if (!meta) {
-            meta = { maxFineZ: dz, fineLSum: 0, fineCount: 0, macroDz: mDz };
-            macroMeta.set(mIdx, meta);
-          }
+          if (mDz < minMacroDrawZ) minMacroDrawZ = mDz;
           if (!strokes[mIdx].cover) {
+            if (fineL === null) fineL = hexLightness(strokes[i].color);
+            let meta = macroMeta.get(mIdx);
+            if (!meta) {
+              meta = { maxFineZ: dz, fineLSum: 0, fineCount: 0, macroDz: mDz };
+              macroMeta.set(mIdx, meta);
+            }
             if (dz > meta.maxFineZ) meta.maxFineZ = dz;
             meta.fineLSum += fineL;
             meta.fineCount += 1;
           }
-          if (mDz < minMacroDrawZ) minMacroDrawZ = mDz;
+          matched++;
+          // Stop once covered by a known macro and at most 2 local macros (avoids O(N*M) blowup)
+          if (strokes[mIdx].cover || matched >= 2) break;
         }
       }
     }
@@ -118,9 +149,16 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
     if (fineSet.has(i) || macroMeta.has(i) || drawZs[i] < minMacroDrawZ + 1.0) continue;
     const b = strokes[i]._bbox;
     if (!b) continue;
-    for (let j = 0; j < activeMacros.length; j++) {
-      const mIdx = activeMacros[j];
-      if (drawZs[i] >= drawZs[mIdx] + 1.0 && boxesOverlap(b, strokes[mIdx]._bbox)) {
+    let list = activeMacros;
+    if (useGrid) {
+      const cx = Math.max(0, Math.min(7, Math.floor(((b.minx + b.maxx) * 0.5 - gOriginX) / cellSize)));
+      const cy = Math.max(0, Math.min(7, Math.floor(((b.miny + b.maxy) * 0.5 - gOriginY) / cellSize)));
+      list = grid[cy * 8 + cx];
+      if (!list) continue;
+    }
+    for (let j = 0; j < list.length; j++) {
+      const mIdx = list[j];
+      if (macroMeta.has(mIdx) && drawZs[i] >= drawZs[mIdx] + 1.0 && boxesOverlap(b, strokes[mIdx]._bbox)) {
         fineSet.add(i);
         break;
       }
@@ -134,6 +172,7 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
 
   const beforeMacro = [];
   const macroLayer = [];
+  const macroGroupMap = new Map();
   const macroGroups = [];
   const fineEmerged = [];
   const afterMacro = [];
@@ -153,14 +192,16 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
       if (strength > maxShiftStrength) maxShiftStrength = strength;
       if (zoomDepth > maxZoomDepth) maxZoomDepth = zoomDepth;
 
-      const prev = macroGroups.length > 0 ? macroGroups[macroGroups.length - 1] : null;
-      if (prev && prev.color === s.color
-        && Math.abs(prev.strength - strength) < 0.04
-        && Math.abs(prev.fineL - fineL) < 0.1) {
-        prev.strokes.push(s);
-      } else {
-        macroGroups.push({ color: s.color, fineL, strength, scaleDiff, strokes: [s] });
+      // Batch covering strokes sharing the same color/shift bucket so macroCanvas runs at most
+      // once per unique visual shift bucket even on a crowded 3,000-stroke tile.
+      const gKey = `${s.color}|${Math.round(strength * 10)}|${fineL < 0.52 ? 0 : 1}`;
+      let grp = macroGroupMap.get(gKey);
+      if (!grp) {
+        grp = { color: s.color, fineL, strength, scaleDiff, strokes: [] };
+        macroGroupMap.set(gKey, grp);
+        macroGroups.push(grp);
       }
+      grp.strokes.push(s);
     } else if (fineSet.has(i)) {
       fineEmerged.push(s);
     } else if (i < firstMacroIdx) {

@@ -3,7 +3,27 @@
 const MAX_INDEXED_CANVASES = 2;
 const PENDING_MERGE_THRESHOLD = 256;
 const MAX_RESP_CACHE_BYTES = 12 * 1024 * 1024;
+const MAX_PAYLOAD_CACHE = 8000;
 const PK_CHUNK_SIZE = 500;
+
+function formatRowToPublic(row) {
+  const ptsB64 = typeof row.pts === 'string'
+    ? row.pts
+    : Buffer.from(row.pts.buffer, row.pts.byteOffset, row.pts.byteLength).toString('base64');
+  return {
+    id: row.id,
+    seq: row.id,
+    brush: row.brush,
+    color: row.color,
+    opacity: row.opacity,
+    width: row.width,
+    seed: row.seed,
+    ox: row.ox,
+    oy: row.oy,
+    q: row.q,
+    pts: ptsB64,
+  };
+}
 
 function colorLightnessByte(hex) {
   if (typeof hex !== 'string' || hex.length !== 7 || hex[0] !== '#') return 35;
@@ -34,7 +54,17 @@ function findFirstBelowExtent(extents, minExtent) {
 export function createSpatialManager(db, stmts) {
   const indices = new Map(); // canvasId -> index
   const respCache = new Map(); // key -> { cid, rev, minx, maxx, miny, maxy, jsonBuf, gzBuf, bytes }
+  const payloadCache = new Map(); // strokeId -> pre-formatted public stroke object
   let respBytes = 0;
+
+  function cachePayload(pub) {
+    if (payloadCache.has(pub.id)) payloadCache.delete(pub.id);
+    payloadCache.set(pub.id, pub);
+    while (payloadCache.size > MAX_PAYLOAD_CACHE) {
+      const oldest = payloadCache.keys().next().value;
+      payloadCache.delete(oldest);
+    }
+  }
 
   // Prepare chunked PK fetch statements lazily
   const chunkStmts = new Map();
@@ -64,6 +94,7 @@ export function createSpatialManager(db, stmts) {
     const width = new Float32Array(n);
     const q = new Float32Array(n);
     const luma = new Uint8Array(n);
+    let minQ = Infinity;
     for (let i = 0; i < n; i++) {
       const r = rows[i];
       ids[i] = r.id;
@@ -74,6 +105,7 @@ export function createSpatialManager(db, stmts) {
       extent[i] = r.extent;
       width[i] = r.width;
       q[i] = r.q;
+      if (r.q < minQ) minQ = r.q;
       luma[i] = colorLightnessByte(r.color);
     }
     const idx = {
@@ -89,6 +121,7 @@ export function createSpatialManager(db, stmts) {
       width,
       q,
       luma,
+      minQ,
       pending: [],
       removedIds: new Set(),
       coverCache: new Map(), // macroStrokeId -> { fineZ, fineL } | null
@@ -126,12 +159,14 @@ export function createSpatialManager(db, stmts) {
 
   function onAddStroke(canvasId, stroke, bbox, updatedCanvas) {
     invalidateRespForBox(canvasId, bbox);
+    cachePayload(stroke);
     const idx = indices.get(canvasId);
     if (!idx) return;
     idx.strokeCount = updatedCanvas.strokeCount;
     idx.rev = updatedCanvas.rev ?? idx.rev;
     idx.removedIds.delete(stroke.id);
     idx.coverCache.clear();
+    if (stroke.q < idx.minQ) idx.minQ = stroke.q;
     idx.pending.push({
       id: stroke.id,
       minx: bbox.minx,
@@ -154,6 +189,7 @@ export function createSpatialManager(db, stmts) {
     } else {
       invalidateRespForBox(canvasId, null);
     }
+    for (const id of ids) payloadCache.delete(id);
     const idx = indices.get(canvasId);
     if (!idx) return;
     idx.coverCache.clear();
@@ -177,10 +213,14 @@ export function createSpatialManager(db, stmts) {
 
   function getMacroCoverMeta(idx, m) {
     if (idx.coverCache.has(m.id)) return idx.coverCache.get(m.id);
+    const maxFineQ = m.q * 0.5; // fineDrawZ >= macroDrawZ + 1.0
+    if (maxFineQ < idx.minQ) {
+      idx.coverCache.set(m.id, null);
+      return null;
+    }
     const { ids, minx, maxx, miny, maxy, q, luma, removedIds, pending } = idx;
     const n = ids.length;
     const hasRemoved = removedIds.size > 0;
-    const maxFineQ = m.q * 0.5; // fineDrawZ >= macroDrawZ + 1.0
     const mId = m.id;
     const bx0 = m.minx;
     const bx1 = m.maxx;
@@ -299,24 +339,35 @@ export function createSpatialManager(db, stmts) {
       }
     }
 
-    // Fetch stroke payloads in chunked PK queries (ascending ID order)
-    const payloads = [];
-    for (let off = 0; off < visibleMeta.length; off += PK_CHUNK_SIZE) {
-      const end = Math.min(visibleMeta.length, off + PK_CHUNK_SIZE);
+    // Fetch only cache-missed stroke payloads from SQLite in chunked PK queries (ascending ID order)
+    const missingIds = [];
+    for (let i = 0; i < visibleMeta.length; i++) {
+      const id = visibleMeta[i].id;
+      if (!payloadCache.has(id)) missingIds.push(id);
+    }
+    for (let off = 0; off < missingIds.length; off += PK_CHUNK_SIZE) {
+      const end = Math.min(missingIds.length, off + PK_CHUNK_SIZE);
       const len = end - off;
       const params = new Array(len);
-      for (let j = 0; j < len; j++) params[j] = visibleMeta[off + j].id;
+      for (let j = 0; j < len; j++) params[j] = missingIds[off + j];
       const rows = getChunkStmt(len).all(...params);
       for (let j = 0; j < rows.length; j++) {
-        const r = rows[j];
-        const cov = coverById.get(r.id);
-        if (cov) r.cover = cov;
-        payloads.push(r);
+        cachePayload(formatRowToPublic(rows[j]));
       }
     }
-    payloads.sort((a, b) => a.id - b.id);
 
-    return { visibleMeta, payloads, hiddenRows };
+    const payloads = new Array(visibleMeta.length);
+    let pLen = 0;
+    for (let i = 0; i < visibleMeta.length; i++) {
+      const id = visibleMeta[i].id;
+      const base = payloadCache.get(id);
+      if (!base) continue;
+      const cov = coverById.get(id);
+      payloads[pLen++] = cov ? { ...base, cover: cov } : base;
+    }
+    payloads.length = pLen;
+
+    return { visibleMeta, payloads, hiddenRows, preformatted: true };
   }
 
   function getCachedResponse(cid, rev, z, x, y) {
@@ -353,6 +404,7 @@ export function createSpatialManager(db, stmts) {
   function clear() {
     indices.clear();
     respCache.clear();
+    payloadCache.clear();
     respBytes = 0;
   }
 
