@@ -1,0 +1,94 @@
+// Frozen limits and environment configuration.
+
+export const LIMITS = Object.freeze({
+  WORLD_MIN: -(2 ** 30),
+  WORLD_MAX: 2 ** 30,
+  ZOOM_MIN_EXP: -12,
+  ZOOM_MAX_EXP: 10,
+  ZOOM_MIN: 2 ** -12,
+  ZOOM_MAX: 2 ** 10,
+  DRAW_ZOOM_MIN: 2 ** -2,
+  DRAW_ZOOM_MAX: 2 ** 8,
+  Q_MIN: 1 / (8 * (2 ** 8)) * 0.999,
+  Q_MAX: 1 / (8 * (2 ** -2)) * 1.001,
+
+  TILE_PX: 512,
+  TILE_MAX_STROKES: 3000,
+  TILE_MIN_EXTENT_PX: 0.5,
+
+  DEFAULT_CANVAS_MAX_MB: 50,
+  STROKE_MAX_POINTS: 2000,
+  STROKE_MAX_BYTES: 8 * 1024,
+  STROKE_ROW_OVERHEAD_BYTES: 48,
+  STROKE_MIN_WIDTH: 0.05,
+  STROKE_MAX_WIDTH: 400,
+  STROKE_MIN_OPACITY: 0.05,
+  STROKE_MAX_OPACITY: 1,
+  STROKE_MAX_DURATION_MS: 60_000,
+  SIMPLIFY_TOLERANCE_PX: 0.3,
+
+  INK_MAX_SESSION: 1_500_000,
+  INK_REFILL_MS: 60 * 60 * 1000,
+  INK_REFILL_PER_SEC: 1_500_000 / 3600,
+  INK_BASE_COST: 200,
+
+  SESSION_DAY_STROKES: 600,
+  SESSION_DAY_BYTES: 300 * 1024,
+  IP_MULTIPLIER: 3,
+
+  RATE_PER_SEC: 4,
+  RATE_BURST: 10,
+  BODY_MAX_BYTES: 16 * 1024,
+
+  SSE_MAX_PER_IP: 10,
+  SSE_MAX_TOTAL: 2000,
+  SSE_HEARTBEAT_MS: 25_000,
+
+  UNDO_WINDOW_MS: 10 * 60 * 1000,
+  SCHEDULE_GRACE_MS: 5_000,
+  CLOSING_SOON_RATIO: 0.9,
+  CLOSING_SOON_MS: 24 * 60 * 60 * 1000,
+
+  MASTER_COOKIE_MS: 12 * 60 * 60 * 1000,
+  LOGIN_MAX_TRIES: 5,
+  LOGIN_WINDOW_MS: 15 * 60 * 1000,
+  TITLE_MAX_LEN: 120,
+});
+
+export function parseConfig(env = process.env, overrides = {}) {
+  const nodeEnv = String(overrides.nodeEnv ?? env.NODE_ENV ?? 'development');
+  const rawPort = overrides.port ?? env.PORT ?? '3000';
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`Invalid PORT: ${rawPort}`);
+  }
+
+  const dataDir = String(overrides.dataDir ?? env.DATA_DIR ?? './data');
+  const rawMaxMb = overrides.canvasMaxMb ?? env.CANVAS_MAX_MB ?? LIMITS.DEFAULT_CANVAS_MAX_MB;
+  const maxMb = Number(rawMaxMb);
+  if (!Number.isFinite(maxMb) || maxMb <= 0) {
+    throw new Error(`Invalid CANVAS_MAX_MB: ${rawMaxMb}`);
+  }
+  const canvasMaxBytes = overrides.canvasMaxBytes != null
+    ? Math.floor(Number(overrides.canvasMaxBytes))
+    : Math.max(1, Math.round(maxMb * 1024 * 1024));
+
+  const masterPassword = typeof (overrides.masterPassword ?? env.MASTER_PASSWORD) === 'string'
+    ? (overrides.masterPassword ?? env.MASTER_PASSWORD)
+    : '';
+  if (nodeEnv === 'production' && masterPassword === 'devpass') {
+    throw new Error('Refusing to start with MASTER_PASSWORD=devpass in production');
+  }
+
+  const trustProxy = String(overrides.trustProxy ?? env.TRUST_PROXY ?? '0') === '1';
+
+  return Object.freeze({
+    nodeEnv,
+    port,
+    dataDir,
+    canvasMaxBytes,
+    masterPassword,
+    trustProxy,
+    limits: LIMITS,
+  });
+}

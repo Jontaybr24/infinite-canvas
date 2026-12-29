@@ -1,0 +1,365 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseConfig, LIMITS } from '../src/config.js';
+import { openDb } from '../src/db.js';
+import {
+  startCanvas,
+  closeCanvas,
+  updateCanvas,
+  checkScheduledClose,
+  getOpenCanvas,
+} from '../src/canvases.js';
+import {
+  addStroke,
+  queryTile,
+  undoStroke,
+  removeStrokes,
+  restoreStrokes,
+  countBySessionOf,
+} from '../src/strokes.js';
+import { createRateLimiter, getBudgetSnapshot } from '../src/budget.js';
+import { encodePoints, toBase64 } from '../public/shared/codec.js';
+
+function makeStrokePayload({ x0 = 0, y0 = 0, x1 = 10, y1 = 0, width = 6, brush = 'pen', startedAt } = {}) {
+  const q = 0.125;
+  const pts = x0 === x1 && y0 === y1
+    ? [{ x: x0, y: y0, p: 0.5 }]
+    : [{ x: x0, y: y0, p: 0.5 }, { x: x1, y: y1, p: 0.5 }];
+  const out = {
+    brush,
+    color: '#111111',
+    opacity: 1,
+    width,
+    seed: 123,
+    ox: x0,
+    oy: y0,
+    q,
+    pts: toBase64(encodePoints(pts, x0, y0, q)),
+  };
+  if (startedAt !== undefined) out.startedAt = startedAt;
+  return out;
+}
+
+function makeTempDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-core-'));
+  const dbCtx = openDb(dir);
+  return {
+    dir,
+    dbCtx,
+    cleanup() {
+      dbCtx.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('config refuses devpass in production and exposes frozen limits', () => {
+  assert.ok(Object.isFrozen(LIMITS));
+  assert.throws(
+    () => parseConfig({ NODE_ENV: 'production', MASTER_PASSWORD: 'devpass' }),
+    /devpass/,
+  );
+  const ok = parseConfig({ NODE_ENV: 'development', MASTER_PASSWORD: 'devpass', PORT: '0' });
+  assert.equal(ok.port, 0);
+  assert.equal(ok.masterPassword, 'devpass');
+});
+
+test('only one open canvas enforced by DB partial unique index and startCanvas closes previous', () => {
+  const { dbCtx, cleanup } = makeTempDb();
+  try {
+    const config = parseConfig({}, { canvasMaxBytes: 100_000 });
+    const t0 = 1_700_000_000_000;
+    const r1 = startCanvas(dbCtx, { title: 'First' }, t0, config);
+    assert.equal(r1.canvas.state, 'open');
+    assert.equal(r1.closedCanvas, null);
+
+    // Raw SQL attempt to open a second canvas violates unique index
+    assert.throws(() => {
+      dbCtx.stmts.insertCanvas.run('Illegal Second', t0 + 1, null, 100_000);
+    });
+
+    // startCanvas closes the first and opens the second
+    const r2 = startCanvas(dbCtx, { title: 'Second' }, t0 + 1000, config);
+    assert.equal(r2.closedCanvas.id, r1.canvas.id);
+    assert.equal(r2.closedCanvas.state, 'closed');
+    assert.equal(r2.closedCanvas.closeReason, 'master');
+    assert.equal(r2.canvas.state, 'open');
+    assert.equal(getOpenCanvas(dbCtx).id, r2.canvas.id);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ink tank depletion, linear refill, session/IP daily limits, cookie clearing, burst limit', () => {
+  const { dbCtx, cleanup } = makeTempDb();
+  try {
+    const config = parseConfig({}, { canvasMaxBytes: 50_000_000 });
+    let now = 1_700_000_000_000;
+    const { canvas } = startCanvas(dbCtx, { title: 'Ink Test' }, now, config);
+    const rateLimiter = createRateLimiter(config.limits);
+
+    // Burst limit: 10 strokes allowed immediately, 11th returns 429 rate
+    for (let i = 0; i < 10; i++) {
+      const r = addStroke(dbCtx, {
+        canvasId: canvas.id,
+        sessionId: 'sess-burst',
+        ipKey: 'ip-burst',
+        isMaster: false,
+        payload: makeStrokePayload({ x1: 1 }),
+        nowMs: now,
+        config,
+        rateLimiter,
+      });
+      assert.equal(r.ok, true, `stroke ${i} failed: ${JSON.stringify(r)}`);
+    }
+    const r11 = addStroke(dbCtx, {
+      canvasId: canvas.id,
+      sessionId: 'sess-burst',
+      ipKey: 'ip-burst',
+      isMaster: false,
+      payload: makeStrokePayload({ x1: 1 }),
+      nowMs: now,
+      config,
+      rateLimiter,
+    });
+    assert.equal(r11.ok, false);
+    assert.equal(r11.status, 429);
+    assert.equal(r11.reason, 'rate');
+
+    // Ink depletion & refill: stroke length 3000 * width 400 + 200 = 1,200,200 ink
+    now += 10_000;
+    const big1 = addStroke(dbCtx, {
+      canvasId: canvas.id,
+      sessionId: 'sess-ink',
+      ipKey: 'ip-ink',
+      isMaster: false,
+      payload: makeStrokePayload({ x0: 0, x1: 3000, width: 400 }),
+      nowMs: now,
+      config,
+      rateLimiter,
+    });
+    assert.equal(big1.ok, true);
+    // Second big stroke needs 1,200,200 ink but only ~299,800 left -> 429 ink
+    const big2 = addStroke(dbCtx, {
+      canvasId: canvas.id,
+      sessionId: 'sess-ink',
+      ipKey: 'ip-ink',
+      isMaster: false,
+      payload: makeStrokePayload({ x0: 0, x1: 3000, width: 400 }),
+      nowMs: now + 1000,
+      config,
+      rateLimiter,
+    });
+    assert.equal(big2.ok, false);
+    assert.equal(big2.status, 429);
+    assert.equal(big2.reason, 'ink');
+    assert.ok(big2.retryAfter > 0);
+
+    // Advance 40 minutes: refills (40/60)*1,500,000 = 1,000,000 -> total ~1,299,800 -> succeeds!
+    const big3 = addStroke(dbCtx, {
+      canvasId: canvas.id,
+      sessionId: 'sess-ink',
+      ipKey: 'ip-ink',
+      isMaster: false,
+      payload: makeStrokePayload({ x0: 0, x1: 3000, width: 400 }),
+      nowMs: now + 40 * 60 * 1000,
+      config,
+      rateLimiter,
+    });
+    assert.equal(big3.ok, true);
+
+    // Cookie clearing does NOT reset IP ink limit (IP tank = 3x = 4,500,000)
+    const ipTime = now + 120 * 60 * 1000; // fresh time
+    for (let s = 0; s < 3; s++) {
+      const ok = addStroke(dbCtx, {
+        canvasId: canvas.id,
+        sessionId: `clear-sess-${s}`,
+        ipKey: 'shared-ip',
+        isMaster: false,
+        payload: makeStrokePayload({ x0: 0, x1: 3749, width: 400 }), // ~1,499,800 ink
+        nowMs: ipTime,
+        config,
+        rateLimiter,
+      });
+      assert.equal(ok.ok, true, `clear session ${s} should succeed`);
+    }
+    // 4th brand new cookie on same IP is blocked by IP ink tank!
+    const blockedByIp = addStroke(dbCtx, {
+      canvasId: canvas.id,
+      sessionId: 'clear-sess-brand-new',
+      ipKey: 'shared-ip',
+      isMaster: false,
+      payload: makeStrokePayload({ x0: 0, x1: 100, width: 400 }),
+      nowMs: ipTime,
+      config,
+      rateLimiter,
+    });
+    assert.equal(blockedByIp.ok, false);
+    assert.equal(blockedByIp.status, 429);
+    assert.equal(blockedByIp.reason, 'ink');
+  } finally {
+    cleanup();
+  }
+});
+
+test('close when full, scheduled close with 5s grace, missed close, no draw/undo after close', () => {
+  const { dbCtx, cleanup } = makeTempDb();
+  try {
+    const sample = makeStrokePayload({ x0: 0, x1: 20 });
+    // Determine single stroke size (~56 bytes) and set maxBytes to fit exactly 2 strokes
+    const config = parseConfig({}, { canvasMaxBytes: 120 });
+    let now = 1_700_000_000_000;
+    const { canvas: c1 } = startCanvas(dbCtx, { title: 'Tiny' }, now, config);
+
+    const a1 = addStroke(dbCtx, {
+      canvasId: c1.id, sessionId: 's1', ipKey: 'ip1', isMaster: true,
+      payload: sample, nowMs: now, config,
+    });
+    assert.equal(a1.ok, true);
+    const a2 = addStroke(dbCtx, {
+      canvasId: c1.id, sessionId: 's1', ipKey: 'ip1', isMaster: true,
+      payload: sample, nowMs: now, config,
+    });
+    assert.equal(a2.ok, true);
+    // 3rd stroke exceeds max_bytes -> refused (409) and closes canvas!
+    const a3 = addStroke(dbCtx, {
+      canvasId: c1.id, sessionId: 's1', ipKey: 'ip1', isMaster: true,
+      payload: sample, nowMs: now, config,
+    });
+    assert.equal(a3.ok, false);
+    assert.equal(a3.status, 409);
+    assert.equal(a3.reason, 'full');
+    assert.equal(a3.closedCanvas.state, 'closed');
+    assert.equal(a3.closedCanvas.closeReason, 'full');
+    assert.ok(a3.closedCanvas.bytes <= 120);
+
+    // Undo after close is refused
+    const uAfter = undoStroke(dbCtx, {
+      strokeId: a1.stroke.id, sessionId: 's1', nowMs: now + 1000, limits: config.limits,
+    });
+    assert.equal(uAfter.ok, false);
+    assert.equal(uAfter.status, 409);
+
+    // Scheduled close & 5s grace period
+    const bigConfig = parseConfig({}, { canvasMaxBytes: 100_000 });
+    const closesAt = now + 60_000;
+    const { canvas: c2 } = startCanvas(dbCtx, { title: 'Scheduled', closesAt }, now, bigConfig);
+    updateCanvas(dbCtx, c2.id, { title: 'Scheduled Renamed' }, now + 1000, bigConfig.limits);
+
+    // Missed close triggers when now >= closesAt
+    const closed = checkScheduledClose(dbCtx, closesAt + 2000, bigConfig.limits);
+    assert.equal(closed.state, 'closed');
+    assert.equal(closed.closeReason, 'scheduled');
+
+    // Stroke started BEFORE closesAt arrives within 5s grace -> accepted!
+    const inGrace = addStroke(dbCtx, {
+      canvasId: c2.id, sessionId: 's2', ipKey: 'ip2', isMaster: false,
+      payload: makeStrokePayload({ startedAt: closesAt - 1000 }),
+      nowMs: closesAt + 3000, config: bigConfig,
+    });
+    assert.equal(inGrace.ok, true);
+
+    // Stroke without startedAt or started after closesAt -> refused!
+    const noGrace = addStroke(dbCtx, {
+      canvasId: c2.id, sessionId: 's2', ipKey: 'ip2', isMaster: false,
+      payload: makeStrokePayload(),
+      nowMs: closesAt + 3000, config: bigConfig,
+    });
+    assert.equal(noGrace.ok, false);
+    assert.equal(noGrace.status, 409);
+
+    // After 5s grace -> refused even with old startedAt
+    const pastGrace = addStroke(dbCtx, {
+      canvasId: c2.id, sessionId: 's2', ipKey: 'ip2', isMaster: false,
+      payload: makeStrokePayload({ startedAt: closesAt - 1000 }),
+      nowMs: closesAt + 6000, config: bigConfig,
+    });
+    assert.equal(pastGrace.ok, false);
+    assert.equal(pastGrace.status, 409);
+  } finally {
+    cleanup();
+  }
+});
+
+test('undo returns canvas bytes not ink; master remove/restore works on open and closed; tile LOD', () => {
+  const { dbCtx, cleanup } = makeTempDb();
+  try {
+    const config = parseConfig({}, { canvasMaxBytes: 100_000 });
+    const now = 1_700_000_000_000;
+    const { canvas } = startCanvas(dbCtx, { title: 'Mod & LOD' }, now, config);
+
+    // Small stroke (extent ~20) and large stroke (extent ~4000)
+    const sSmall = addStroke(dbCtx, {
+      canvasId: canvas.id, sessionId: 'vis-a', ipKey: 'ip-a', isMaster: false,
+      payload: makeStrokePayload({ x0: 10, y0: 10, x1: 20, y1: 10, width: 2 }),
+      nowMs: now, config,
+    });
+    const sLarge = addStroke(dbCtx, {
+      canvasId: canvas.id, sessionId: 'vis-a', ipKey: 'ip-a', isMaster: false,
+      payload: makeStrokePayload({ x0: 0, y0: 0, x1: 4000, y1: 0, width: 10 }),
+      nowMs: now + 100, config,
+    });
+    const sOther = addStroke(dbCtx, {
+      canvasId: canvas.id, sessionId: 'vis-b', ipKey: 'ip-b', isMaster: false,
+      payload: makeStrokePayload({ x0: 5, y0: 5, x1: 15, y1: 5, width: 4 }),
+      nowMs: now + 200, config,
+    });
+
+    // Tile at z=0 includes all 3 strokes, never leaks session_id/ip_key
+    const t0 = queryTile(dbCtx, canvas.id, 0, 0, 0, config.limits);
+    assert.equal(t0.strokes.length, 3);
+    for (const s of t0.strokes) {
+      assert.equal('session_id' in s, false);
+      assert.equal('ip_key' in s, false);
+    }
+
+    // Tile at z=-6 (1/64 px per unit): small stroke extent ~13 -> 13/64 = 0.2 < 0.5 px (filtered out!),
+    // large stroke extent ~4014 -> 62.7 px (included!)
+    const tOut = queryTile(dbCtx, canvas.id, -6, 0, 0, config.limits);
+    assert.deepEqual(tOut.strokes.map((s) => s.id), [sLarge.stroke.id]);
+
+    // Undo by wrong session fails
+    const badUndo = undoStroke(dbCtx, {
+      strokeId: sOther.stroke.id, sessionId: 'vis-a', nowMs: now + 500, limits: config.limits,
+    });
+    assert.equal(badUndo.ok, false);
+    assert.equal(badUndo.status, 403);
+
+    // Undo by owner frees canvas bytes, does NOT refund ink
+    const inkBefore = getBudgetSnapshot(dbCtx, 'vis-b', 'ip-b', now + 500, false, config.limits).ink;
+    const goodUndo = undoStroke(dbCtx, {
+      strokeId: sOther.stroke.id, sessionId: 'vis-b', nowMs: now + 500, limits: config.limits,
+    });
+    assert.equal(goodUndo.ok, true);
+    const inkAfter = getBudgetSnapshot(dbCtx, 'vis-b', 'ip-b', now + 500, false, config.limits).ink;
+    assert.equal(inkAfter, inkBefore);
+
+    // Close canvas, then test master moderation (bySessionOf + restore) on closed canvas
+    closeCanvas(dbCtx, canvas.id, 'master', now + 1000, config.limits);
+    assert.equal(countBySessionOf(dbCtx, canvas.id, sSmall.stroke.id), 2);
+
+    const rem = removeStrokes(dbCtx, {
+      canvasId: canvas.id, bySessionOf: sSmall.stroke.id, nowMs: now + 2000, limits: config.limits,
+    });
+    assert.equal(rem.removed.length, 2);
+    assert.equal(rem.canvases[0].bytes, 0);
+    assert.equal(rem.canvases[0].state, 'closed'); // never reopens!
+
+    const tEmpty = queryTile(dbCtx, canvas.id, 0, 0, 0, config.limits);
+    assert.equal(tEmpty.strokes.length, 0);
+    assert.ok(tEmpty.rev > t0.rev);
+
+    const rest = restoreStrokes(dbCtx, {
+      ids: [sSmall.stroke.id], nowMs: now + 3000, limits: config.limits,
+    });
+    assert.equal(rest.restored.length, 1);
+    const tOne = queryTile(dbCtx, canvas.id, 0, 0, 0, config.limits);
+    assert.deepEqual(tOne.strokes.map((s) => s.id), [sSmall.stroke.id]);
+    assert.ok(tOne.rev > tEmpty.rev);
+  } finally {
+    cleanup();
+  }
+});

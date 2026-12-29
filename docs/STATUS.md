@@ -1,3 +1,16 @@
 # Status
 
-Blueprint and color field done (v0.1.0). Next: milestone 1.
+## Completed
+- v0.1.0: Blueprint and color field (`public/shared/background.js`).
+- v0.2.0 (Milestone 1): `src/config.js`, `src/db.js`, `public/shared/brushes/meta.js`, `public/shared/codec.js`, `src/canvases.js`, `src/strokes.js`, `src/budget.js`, plus unit tests (`test/codec.test.js`, `test/core.test.js`).
+
+## Remaining
+- Milestone 2 (v0.3.0): auth, routes, SSE, server + HTTP tests
+- Milestone 3 (v0.4.0): camera, renderer, input, net, line brushes
+- Milestone 4 (v0.5.0): all 22 brushes, picker, ink level, undo
+- Milestone 5 (v0.6.0): notices, complete state, gallery
+- Milestone 6 (v0.7.0): admin dashboard and moderation
+- Milestone 7 (v0.8.0): README, phone-width polish, full test pass
+
+## Known Problems
+- None.
