@@ -601,19 +601,22 @@ function matchWordsInRow(row, words, requireBoundary) {
       const avg = sum / len;
       if (avg < minAvg) continue;
 
-      // Expand to cover the whole connected word on the row so prefixes like FUCK inside FUCKER veil cleanly
+      // Expand to cover the whole connected word on the row so prefixes like FUCK inside FUCKER hide cleanly
+      // without grabbing unrelated neighboring drawings.
       let wStart = start;
       let wEnd = start + len - 1;
       while (wStart > 0) {
         const prev = row[wStart - 1];
         const cur = row[wStart];
-        if (cur.minx - prev.maxx > Math.max(prev.h, cur.h) * 0.7) break;
+        const minH = Math.min(prev.h, cur.h);
+        if (cur.minx - prev.maxx > Math.max(prev.h, cur.h) * 0.55 || Math.abs(cur.cy - prev.cy) > minH * 0.9) break;
         wStart--;
       }
       while (wEnd + 1 < row.length) {
         const cur = row[wEnd];
         const next = row[wEnd + 1];
-        if (next.minx - cur.maxx > Math.max(cur.h, next.h) * 0.7) break;
+        const minH = Math.min(cur.h, next.h);
+        if (next.minx - cur.maxx > Math.max(cur.h, next.h) * 0.55 || Math.abs(next.cy - cur.cy) > minH * 0.9) break;
         wEnd++;
       }
 

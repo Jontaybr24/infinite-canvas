@@ -32,6 +32,7 @@ import {
   analyzeStrokesForNsfw,
   computeVeilVisibility,
   createNsfwBlurrer,
+  getHiddenStrokeIdsForZoom,
   loadNsfwFilterPref,
   saveNsfwFilterPref,
 } from '../public/js/nsfw-filter.js';
@@ -800,6 +801,19 @@ test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across 
   ];
   assert.equal(analyzeStrokesForNsfw(glasses).length, 0, 'glasses must NOT be flagged');
 
+  // Cartoon head + speech bubble next to it (different colors + multiple inner strokes) must NOT be flagged
+  const cartoonWithSpeech = [
+    makeStroke(circlePts(-34, 0, 30), { color: '#84cc16' }),
+    makeStroke(circlePts(-42, -6, 6), { color: '#84cc16' }),
+    makeStroke(circlePts(-26, -6, 6), { color: '#84cc16' }),
+    makeStroke([[-42, 12], [-26, 12]], { color: '#84cc16' }),
+    makeStroke(circlePts(36, 0, 36), { color: '#ffffff' }),
+    makeStroke([[24, -10], [24, 10]], { color: '#ffffff' }),
+    makeStroke([[34, -10], [34, 10]], { color: '#ffffff' }),
+    makeStroke([[44, -10], [44, 10]], { color: '#ffffff' }),
+  ];
+  assert.equal(analyzeStrokesForNsfw(cartoonWithSpeech).length, 0, 'cartoon head + speech bubble must NOT be flagged');
+
   // Benign block-letter word ("HELLO")
   const blockHello = [
     makeStroke([[0, 0], [0, 60]]), makeStroke([[34, 0], [34, 60]]), makeStroke([[0, 30], [34, 30]]),
@@ -855,6 +869,11 @@ test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across 
     nestedStage.ops.some((op) => op[0] === 'set' && op[1] === 'strokeStyle' && op[2] === '#22c55e'),
     'same-zoom neighboring/overlapping SFW stroke must render intact on top of the seamless patch',
   );
+
+  // Scale-responsive stroke-level hiding: omits flagged IDs at recognizable scales, lifts deep inside
+  assert.equal(Boolean(getHiddenStrokeIdsForZoom([macroRegion], -5)?.has(1)), true);
+  assert.equal(Boolean(getHiddenStrokeIdsForZoom([macroRegion], -11)?.has(1)), false);
+  assert.equal(Boolean(getHiddenStrokeIdsForZoom([macroRegion], -1)?.has(1)), false);
 
   blurrer.trimMemory();
   assert.ok(created.every((c) => c.width === 0 && c.height === 0), 'trimMemory must zero scratch canvas dimensions');

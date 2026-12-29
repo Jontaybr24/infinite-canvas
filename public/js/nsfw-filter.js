@@ -356,6 +356,28 @@ export function computeVeilVisibility(region, camera, vw, vh) {
   return smallIn * deepOut;
 }
 
+// Returns the Set of stroke IDs that should be omitted when rasterizing a tile at integer zoom `tileZ`.
+// Hides flagged drawings only while their general silhouette is recognizable at `tileZ`, leaving
+// deep-zoomed macro backgrounds (and any nested/neighboring SFW art) completely untouched.
+export function getHiddenStrokeIdsForZoom(regions, tileZ) {
+  if (!regions || regions.length === 0) return null;
+  const scale = 2 ** tileZ;
+  let hidden = null;
+  for (let i = 0; i < regions.length; i++) {
+    const r = regions[i];
+    if (!r.strokeIds || r.strokeIds.length === 0) continue;
+    const rawMax = Math.max(r.maxx - r.minx, r.maxy - r.miny) * scale;
+    if (rawMax < 10) continue;
+    const zoomPast = tileZ - (r.drawZ ?? 0);
+    // Once zoomed deep inside a macro drawing (> 2.5 zoom levels past drawZ and > 2800 px wide),
+    // its overall silhouette is no longer recognizable so don't hide it.
+    if (zoomPast >= 2.5 && rawMax > 2800) continue;
+    if (!hidden) hidden = new Set();
+    for (let k = 0; k < r.strokeIds.length; k++) hidden.add(r.strokeIds[k]);
+  }
+  return hidden;
+}
+
 function mergeScreenRects(rects) {
   if (rects.length <= 1) return rects;
   const out = rects.map((r) => ({ ...r }));

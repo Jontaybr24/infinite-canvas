@@ -2,14 +2,13 @@
 
 import { decodePoints, fromBase64 } from '../shared/codec.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
-import { analyzeStrokesForNsfw, bindNsfwToggle, createNsfwBlurrer } from './nsfw-filter.js';
+import { analyzeStrokesForNsfw, bindNsfwToggle } from './nsfw-filter.js';
 import { fetchCanvases, fetchTile } from './net.js';
 
 const listEl = document.getElementById('gallery-list');
 const emptyEl = document.getElementById('gallery-empty');
 const nsfwToggle = document.getElementById('nsfw-toggle');
-const blurrer = createNsfwBlurrer();
-const previewCards = []; // { canvasEl, decoded, regions }
+const previewCards = []; // { canvasEl, decoded, flaggedIds }
 let nsfwEnabled = true;
 
 const nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
@@ -42,7 +41,7 @@ function formatMarks(n) {
 }
 
 function paintPreviewCard(card) {
-  const { canvasEl, decoded, regions } = card;
+  const { canvasEl, decoded, flaggedIds } = card;
   const w = 480;
   const h = 300;
   canvasEl.width = w;
@@ -57,6 +56,7 @@ function paintPreviewCard(card) {
 
   for (let i = 0; i < decoded.length; i++) {
     const s = decoded[i];
+    if (nsfwEnabled && flaggedIds.has(s.id)) continue;
     const local = s._pts.map((p) => ({
       x: (p.x - ox) * zoom,
       y: (p.y - oy) * zoom,
@@ -69,10 +69,6 @@ function paintPreviewCard(card) {
       s.brush,
       s.seed,
     );
-  }
-
-  if (nsfwEnabled && regions.length > 0) {
-    blurrer.blurPreview(ctx, canvasEl, regions, ox, oy, zoom, decoded);
   }
 }
 
@@ -110,7 +106,13 @@ async function renderHomePreview(canvasEl, canvasId) {
   }
 
   const regions = analyzeStrokesForNsfw(decoded);
-  const card = { canvasEl, decoded, regions };
+  const flaggedIds = new Set();
+  for (let i = 0; i < regions.length; i++) {
+    const sids = regions[i].strokeIds;
+    if (!sids) continue;
+    for (let k = 0; k < sids.length; k++) flaggedIds.add(sids[k]);
+  }
+  const card = { canvasEl, decoded, flaggedIds };
   previewCards.push(card);
   paintPreviewCard(card);
 }

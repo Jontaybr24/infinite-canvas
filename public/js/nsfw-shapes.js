@@ -476,8 +476,14 @@ export function detectAnatomicalPairCluster(feats) {
     for (let bi = ai + 1; bi < lobes.length; bi++) {
       const a = feats[lobes[ai]];
       const b = feats[lobes[bi]];
+      // Paired anatomical domes must share the same (or very close) stroke color
+      if (a.rec.color !== b.rec.color) {
+        const ra = parseHexRgb(a.rec.color);
+        const rb = parseHexRgb(b.rec.color);
+        if (!ra || !rb || Math.hypot(ra[0] - rb[0], ra[1] - rb[1], ra[2] - rb[2]) > 65) continue;
+      }
       const ratio = a.extent / Math.max(b.extent, 1e-6);
-      if (ratio < 0.6 || ratio > 1.66) continue;
+      if (ratio < 0.65 || ratio > 1.54) continue;
       const avgExt = (a.extent + b.extent) * 0.5;
       const dist = Math.hypot(b.cx - a.cx, b.cy - a.cy);
       if (dist < avgExt * 0.62 || dist > avgExt * 1.55) continue;
@@ -487,11 +493,17 @@ export function detectAnatomicalPairCluster(feats) {
       const pairMinY = Math.min(a.miny, b.miny);
       const pairMaxY = Math.max(a.maxy, b.maxy);
 
-      // Face / head guard: reject if an enclosing outer loop wraps both circles, or a mouth arc sits beneath
+      // Face / head guard: reject if an enclosing outer loop OR multi-stroke face/head outline
+      // wraps around both circles (like cartoon faces/characters), or a mouth arc sits beneath.
       let enclosedByHead = false;
       let hasMouthArc = false;
       const midX = (a.cx + b.cx) * 0.5;
       const midY = (a.cy + b.cy) * 0.5;
+      let otherMinX = Infinity;
+      let otherMaxX = -Infinity;
+      let otherMinY = Infinity;
+      let otherMaxY = -Infinity;
+      let outerStrokeCount = 0;
 
       for (let k = 0; k < feats.length; k++) {
         if (k === lobes[ai] || k === lobes[bi]) continue;
@@ -506,6 +518,14 @@ export function detectAnatomicalPairCluster(feats) {
           enclosedByHead = true;
           break;
         }
+        // Track surrounding non-dot strokes to detect multi-stroke head/face outlines (e.g. cartoon characters)
+        if (!f.isDot && f.extent > avgExt * 0.36) {
+          if (f.minx < otherMinX) otherMinX = f.minx;
+          if (f.maxx > otherMaxX) otherMaxX = f.maxx;
+          if (f.miny < otherMinY) otherMinY = f.miny;
+          if (f.maxy > otherMaxY) otherMaxY = f.maxy;
+          outerStrokeCount++;
+        }
         // Horizontal smile / mouth curve positioned beneath both circles
         if (
           !f.isDot
@@ -519,19 +539,35 @@ export function detectAnatomicalPairCluster(feats) {
           hasMouthArc = true;
         }
       }
+      if (
+        !enclosedByHead
+        && outerStrokeCount >= 3
+        && otherMinX < pairMinX - avgExt * 0.15
+        && otherMaxX > pairMaxX + avgExt * 0.15
+        && otherMinY < pairMinY - avgExt * 0.15
+        && otherMaxY > pairMaxY + avgExt * 0.35
+      ) {
+        enclosedByHead = true;
+      }
       if (enclosedByHead || hasMouthArc) continue;
 
-      // Evidence 1: each dome contains a centered small dot/mark (nipple/areola)
-      let aInner = false;
-      let bInner = false;
+      // Evidence 1: each dome contains a single centered small dot/areola (not a face or speech bubble full of strokes)
+      let aInner = 0;
+      let bInner = 0;
+      let aInsideTotal = 0;
+      let bInsideTotal = 0;
       for (let k = 0; k < feats.length; k++) {
         if (k === lobes[ai] || k === lobes[bi]) continue;
         const f = feats[k];
-        if (f.extent > avgExt * 0.36) continue;
-        if (Math.hypot(f.cx - a.cx, f.cy - a.cy) <= a.extent * 0.34) aInner = true;
-        if (Math.hypot(f.cx - b.cx, f.cy - b.cy) <= b.extent * 0.34) bInner = true;
+        const inA = f.cx >= a.minx && f.cx <= a.maxx && f.cy >= a.miny && f.cy <= a.maxy && f.extent < a.extent * 0.85;
+        const inB = f.cx >= b.minx && f.cx <= b.maxx && f.cy >= b.miny && f.cy <= b.maxy && f.extent < b.extent * 0.85;
+        if (inA) aInsideTotal++;
+        if (inB) bInsideTotal++;
+        if (f.extent > avgExt * 0.28) continue;
+        if (Math.hypot(f.cx - a.cx, f.cy - a.cy) <= a.extent * 0.34) aInner++;
+        if (Math.hypot(f.cx - b.cx, f.cy - b.cy) <= b.extent * 0.34) bInner++;
       }
-      if (aInner && bInner) {
+      if (aInner >= 1 && bInner >= 1 && aInsideTotal <= 2 && bInsideTotal <= 2) {
         const score = Math.min(0.95, 0.8 + boost);
         if (score > best) best = score;
         continue;

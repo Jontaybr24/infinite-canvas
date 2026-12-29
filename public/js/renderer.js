@@ -3,7 +3,7 @@
 import { backgroundAt } from '../shared/background.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
 import { createSmoothBackground } from './bg-smooth.js';
-import { createNsfwBlurrer, loadNsfwFilterPref } from './nsfw-filter.js';
+import { loadNsfwFilterPref } from './nsfw-filter.js';
 import {
   createTileStore,
   decodeStrokePoints,
@@ -25,7 +25,6 @@ export function createRenderer(canvasEl, camera) {
   let dpr = 1;
 
   const smoothBg = createSmoothBackground();
-  const nsfwBlurrer = createNsfwBlurrer();
   let nsfwFilterEnabled = loadNsfwFilterPref();
 
   let rafId = 0;
@@ -35,8 +34,7 @@ export function createRenderer(canvasEl, camera) {
   let onContrast = null;
 
   const tileStore = createTileStore(() => scheduleDraw());
-  const strokeRecordSource = () => tileStore.getStrokeRecords();
-  strokeRecordSource.count = () => tileStore.getStrokeCount();
+  tileStore.setNsfwFilterEnabled(nsfwFilterEnabled);
 
   function updateBackground() {
     const changed = smoothBg.update(camera, vw, vh, dpr, bgDirty);
@@ -59,21 +57,6 @@ export function createRenderer(canvasEl, camera) {
     ctx.imageSmoothingEnabled = true;
 
     let keepAnimating = tileStore.drawVisible(ctx, camera, vw, vh, dpr, now, isMoving);
-
-    // NSFW blur pass (runs after tiles, before live/optimistic strokes so drawing stays 100% responsive)
-    if (nsfwFilterEnabled && canvasId != null) {
-      const regions = nsfwBlurrer.updateRegions(
-        canvasId,
-        tileStore.getStrokeVersion(),
-        strokeRecordSource,
-        camera,
-        vw,
-        vh,
-      );
-      if (regions.length > 0) {
-        nsfwBlurrer.applyBlur(ctx, canvasEl, regions, camera, vw, vh, dpr, strokeRecordSource);
-      }
-    }
 
     // Optimistic strokes (camera-relative)
     const originX = camera.x - (vw * 0.5) / camera.zoom;
@@ -145,7 +128,6 @@ export function createRenderer(canvasEl, camera) {
     if (canvasId === id) return;
     canvasId = id;
     tileStore.setCanvasId(id);
-    nsfwBlurrer.invalidate();
     optimistic.length = 0;
     liveStroke = null;
     scheduleDraw(true);
@@ -155,6 +137,7 @@ export function createRenderer(canvasEl, camera) {
     const next = Boolean(enabled);
     if (next === nsfwFilterEnabled) return;
     nsfwFilterEnabled = next;
+    tileStore.setNsfwFilterEnabled(next);
     scheduleDraw();
   }
 
@@ -226,7 +209,6 @@ export function createRenderer(canvasEl, camera) {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         tileStore.trimMemory();
-        nsfwBlurrer.trimMemory();
       } else {
         scheduleDraw();
       }

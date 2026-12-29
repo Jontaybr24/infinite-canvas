@@ -3,6 +3,7 @@
 import { Z_MIN } from './camera.js';
 import { computeLocalBuriedEchoes, partitionExcavation } from './depth-echoes.js';
 import { hexLightness, releaseMacroGradientSurface } from './macro-shift.js';
+import { analyzeStrokesForNsfw, getHiddenStrokeIdsForZoom } from './nsfw-filter.js';
 import { fetchTile } from './net.js';
 import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
@@ -62,6 +63,72 @@ export function createTileStore(onTileReady, opts = {}) {
   let lastViewBounds = null;
   let lastProtectedKeys = new Set();
   let lastCam = null;
+  let nsfwEnabled = false;
+  let nsfwCachedVer = -1;
+  let nsfwRegions = [];
+  let nsfwFlaggedIds = new Set();
+
+  function invalidateTilesWithIds(idSet) {
+    if (!idSet || idSet.size === 0) return;
+    for (const tile of dataTiles.values()) {
+      const ids = tile.strokeIds;
+      for (let i = 0; i < ids.length; i++) {
+        if (idSet.has(ids[i])) {
+          rasterPool.remove(tile.key);
+          break;
+        }
+      }
+    }
+  }
+
+  function syncNsfwRegions() {
+    if (!nsfwEnabled) return;
+    const curVer = strokeStore.getVersion();
+    if (curVer === nsfwCachedVer) return;
+    nsfwCachedVer = curVer;
+    nsfwRegions = analyzeStrokesForNsfw(strokeStore.values());
+    const nextIds = new Set();
+    for (let i = 0; i < nsfwRegions.length; i++) {
+      const sids = nsfwRegions[i].strokeIds;
+      if (!sids) continue;
+      for (let k = 0; k < sids.length; k++) nextIds.add(sids[k]);
+    }
+    const changed = new Set();
+    for (const id of nsfwFlaggedIds) {
+      if (!nextIds.has(id)) changed.add(id);
+    }
+    for (const id of nextIds) {
+      if (!nsfwFlaggedIds.has(id)) changed.add(id);
+    }
+    nsfwFlaggedIds = nextIds;
+    if (changed.size > 0) invalidateTilesWithIds(changed);
+  }
+
+  function setNsfwFilterEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (next === nsfwEnabled) return;
+    nsfwEnabled = next;
+    if (nsfwEnabled) {
+      nsfwCachedVer = -1;
+      syncNsfwRegions();
+      invalidateTilesWithIds(nsfwFlaggedIds);
+    } else {
+      invalidateTilesWithIds(nsfwFlaggedIds);
+    }
+    if (onTileReady) onTileReady();
+  }
+
+  function resolveVisibleStrokes(tile) {
+    const strokes = resolveStrokes(tile);
+    if (!nsfwEnabled || nsfwRegions.length === 0) return strokes;
+    const hidden = getHiddenStrokeIdsForZoom(nsfwRegions, tile.z);
+    if (!hidden || hidden.size === 0) return strokes;
+    const out = [];
+    for (let i = 0; i < strokes.length; i++) {
+      if (!hidden.has(strokes[i].id)) out.push(strokes[i]);
+    }
+    return out;
+  }
 
   function releaseMacroCanvas() {
     if (macroCanvas) {
@@ -313,7 +380,8 @@ export function createTileStore(onTileReady, opts = {}) {
       const canvas = existing && existing.res === best.res
         ? existing.canvas
         : rasterPool.acquireCanvas(best.res);
-      renderTileToCanvas(canvas, best.res, tile, resolveStrokes(tile), getMacroCanvas);
+      syncNsfwRegions();
+      renderTileToCanvas(canvas, best.res, tile, resolveVisibleStrokes(tile), getMacroCanvas);
 
       const shouldFade = !noFade && best.fromFallback && !existing && best.priority === 0;
       rasterPool.put(best.key, {
@@ -352,6 +420,9 @@ export function createTileStore(onTileReady, opts = {}) {
     prevRenderedZ = null;
     transition = null;
     lastCam = null;
+    nsfwCachedVer = -1;
+    nsfwRegions = [];
+    nsfwFlaggedIds = new Set();
   }
 
   function protectLayerBounds(layerZ, camera, vw, vh, protectedKeys) {
@@ -397,6 +468,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
   function drawVisible(ctx, camera, vw, vh, dpr = 1, now = 0, isMoving = false) {
     if (canvasId == null) return false;
+    syncNsfwRegions();
     const z = camera.tileZoom();
     const zoomChanged = prevRenderedZ !== null && z !== prevRenderedZ;
     const noFade = isReducedMotion();
@@ -658,18 +730,21 @@ export function createTileStore(onTileReady, opts = {}) {
       const strokes = resolveStrokes(tile);
       const worldSize = TILE_PX / scale;
       tile.localEchoes = strokes.length >= 2 ? computeLocalBuriedEchoes(strokes, tile.z, worldSize) : [];
+      syncNsfwRegions();
 
       const raster = rasterPool.get(tile.key);
       if (raster) {
+        const visStrokes = resolveVisibleStrokes(tile);
+        const hiddenHere = nsfwEnabled && visStrokes.length !== strokes.length;
         if (!isTileVisible(tile)) {
           rasterPool.remove(tile.key);
-        } else if (inOrder && !partitionExcavation(strokes, tile.z, tile.x * worldSize, tile.y * worldSize).hasBuried) {
+        } else if (!hiddenHere && inOrder && !partitionExcavation(strokes, tile.z, tile.x * worldSize, tile.y * worldSize).hasBuried) {
           const tctx = raster.canvas.getContext('2d');
           const resScale = raster.res / TILE_PX;
           tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
           drawStrokeIntoRect(tctx, rec, tile.x * worldSize, tile.y * worldSize, scale, TILE_CLIP);
         } else {
-          renderTileToCanvas(raster.canvas, raster.res, tile, strokes, getMacroCanvas);
+          renderTileToCanvas(raster.canvas, raster.res, tile, visStrokes, getMacroCanvas);
         }
       }
       changed = true;
@@ -703,8 +778,9 @@ export function createTileStore(onTileReady, opts = {}) {
         : [];
       const raster = rasterPool.get(tile.key);
       if (raster) {
+        syncNsfwRegions();
         if (tile.empty || !isTileVisible(tile)) rasterPool.remove(tile.key);
-        else renderTileToCanvas(raster.canvas, raster.res, tile, strokes, getMacroCanvas);
+        else renderTileToCanvas(raster.canvas, raster.res, tile, resolveVisibleStrokes(tile), getMacroCanvas);
       }
       changed = true;
     }
@@ -732,8 +808,9 @@ export function createTileStore(onTileReady, opts = {}) {
           : [];
         const raster = rasterPool.get(tile.key);
         if (raster) {
+          syncNsfwRegions();
           if (!isTileVisible(tile)) rasterPool.remove(tile.key);
-          else renderTileToCanvas(raster.canvas, raster.res, tile, tileStrokes, getMacroCanvas);
+          else renderTileToCanvas(raster.canvas, raster.res, tile, resolveVisibleStrokes(tile), getMacroCanvas);
         }
         changed = true;
       }
@@ -765,6 +842,8 @@ export function createTileStore(onTileReady, opts = {}) {
 
   return {
     setCanvasId,
+    setNsfwFilterEnabled,
+    isNsfwFilterEnabled: () => nsfwEnabled,
     drawVisible,
     prefetchView,
     applyStroke,
