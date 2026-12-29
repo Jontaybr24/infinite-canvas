@@ -389,7 +389,7 @@ test('missed scheduled close is applied automatically on server startup', async 
     await app1.close();
   }
 
-  // Server restarts 2 minutes later -> missed scheduled close happens on startup
+    // Server restarts 2 minutes later -> missed scheduled close happens on startup
   now += 120_000;
   const app2 = createApp({ env: { MASTER_PASSWORD: 'pw' }, dataDir: dir, now: () => now });
   const { port: port2 } = await app2.listen(0, '127.0.0.1');
@@ -399,6 +399,82 @@ test('missed scheduled close is applied automatically on server startup', async 
     assert.equal(st.json.canvas.closeReason, 'scheduled');
   } finally {
     await app2.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('admin pages, JS gating, form login/logout, session-count, and public pages', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-http-pages-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'pw' }, dataDir: dir });
+  const { port } = await app.listen(0, '127.0.0.1');
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    // Public HTML pages serve 200 without mentioning admin
+    for (const p of ['/', '/gallery', '/gallery/1']) {
+      const r = await reqJson(port, 'GET', p);
+      assert.equal(r.status, 200, `${p} should be 200`);
+      assert.equal(/admin/i.test(r.text), false, `${p} leaked admin`);
+    }
+
+    // Login page served without inline scripts
+    const loginPage = await reqJson(port, 'GET', '/admin/login');
+    assert.equal(loginPage.status, 200);
+    assert.equal(/<script/i.test(loginPage.text), false);
+
+    // Form login sets master cookie and redirects 303 -> /admin
+    const formLogin = await reqJson(port, 'POST', '/admin/login', {
+      body: 'password=pw',
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+    });
+    assert.equal(formLogin.status, 303);
+    assert.equal(formLogin.headers.location, '/admin');
+    const cookie = extractCookie(formLogin.headers, 'master');
+    assert.ok(cookie.startsWith('master='));
+
+    // Authenticated master can load dashboard, moderation page, and admin scripts
+    for (const p of ['/admin', '/admin/admin.js', '/admin/moderate.js', '/admin/admin.css', '/admin/canvas/1']) {
+      const r = await reqJson(port, 'GET', p, { cookie });
+      assert.equal(r.status, 200, `master ${p} should be 200`);
+      assert.equal(r.headers['x-robots-tag'], 'noindex');
+    }
+
+    // Create canvas, add two strokes by same visitor, verify overview & session-count
+    const c = await reqJson(port, 'POST', '/admin/api/canvases', {
+      body: { title: 'Mod Target' },
+      cookie,
+      headers: { Origin: origin },
+    });
+    const cid = c.json.canvas.id;
+    const s1 = await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, { body: makeStroke({ x0: 0, x1: 10 }) });
+    const sidCookie = extractCookie(s1.headers, 'sid');
+    await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, {
+      body: makeStroke({ x0: 20, x1: 30 }),
+      cookie: sidCookie,
+    });
+
+    const ov = await reqJson(port, 'GET', '/admin/api/overview', { cookie });
+    assert.equal(ov.status, 200);
+    assert.equal(ov.json.openCanvas.id, cid);
+    assert.equal(ov.json.strokesToday, 2);
+
+    const sc = await reqJson(port, 'GET', `/admin/api/canvases/${cid}/session-count/${s1.json.stroke.id}`, { cookie });
+    assert.equal(sc.status, 200);
+    assert.equal(sc.json.count, 2);
+
+    // Logout invalidates master cookie
+    const lo = await reqJson(port, 'POST', '/admin/logout', {
+      body: {},
+      cookie,
+      headers: { Origin: origin },
+    });
+    assert.equal(lo.status, 200);
+    const afterLo = await reqJson(port, 'GET', '/admin', { cookie });
+    assert.equal(afterLo.status, 404);
+  } finally {
+    await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

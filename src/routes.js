@@ -71,15 +71,8 @@ function sendJson(req, res, status, obj, extraHeaders = {}) {
   sendBody(req, res, status, 'application/json; charset=utf-8', buf, extraHeaders, true);
 }
 
-function readJsonBody(req, maxBytes) {
+function readRawBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
-    const ct = req.headers['content-type'];
-    if (typeof ct !== 'string' || !ct.toLowerCase().startsWith('application/json')) {
-      const err = new Error('Content-Type must be application/json');
-      err.status = 415;
-      reject(err);
-      return;
-    }
     const chunks = [];
     let total = 0;
     let done = false;
@@ -99,18 +92,7 @@ function readJsonBody(req, maxBytes) {
     req.on('end', () => {
       if (done) return;
       done = true;
-      const text = Buffer.concat(chunks).toString('utf8');
-      if (!text.trim()) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(text));
-      } catch {
-        const err = new Error('Invalid JSON');
-        err.status = 400;
-        reject(err);
-      }
+      resolve(Buffer.concat(chunks).toString('utf8'));
     });
     req.on('error', (err) => {
       if (done) return;
@@ -118,6 +100,24 @@ function readJsonBody(req, maxBytes) {
       reject(err);
     });
   });
+}
+
+async function readJsonBody(req, maxBytes) {
+  const ct = req.headers['content-type'];
+  if (typeof ct !== 'string' || !ct.toLowerCase().startsWith('application/json')) {
+    const err = new Error('Content-Type must be application/json');
+    err.status = 415;
+    throw err;
+  }
+  const text = await readRawBody(req, maxBytes);
+  if (!text.trim()) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    const err = new Error('Invalid JSON');
+    err.status = 400;
+    throw err;
+  }
 }
 
 function resolveSafeFile(rootDir, relPath) {
@@ -188,12 +188,34 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
         sendJson(req, res, 403, { error: 'Origin mismatch' });
         return;
       }
-      const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      let password;
+      const isForm = ct.startsWith('application/x-www-form-urlencoded');
+      if (isForm) {
+        const raw = await readRawBody(req, limits.BODY_MAX_BYTES);
+        password = new URLSearchParams(raw).get('password') ?? '';
+      } else {
+        const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
+        password = body?.password;
+      }
       const ipKey = auth.getIpKey(req);
-      const result = auth.attemptMasterLogin(req, res, body?.password, ipKey);
+      const result = auth.attemptMasterLogin(req, res, password, ipKey);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
+        if (isForm) {
+          const msg = result.status === 429
+            ? `Too many attempts. Try again in ${result.retryAfter} s.`
+            : 'Wrong password.';
+          const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in</title><link rel="stylesheet" href="/css/style.css"></head><body class="gallery-page"><main class="gallery-main"><h1>Sign in</h1><p>${msg}</p><p><a href="/admin/login">Back</a></p></main></body></html>`;
+          sendBody(req, res, result.status, 'text/html; charset=utf-8', Buffer.from(html, 'utf8'), hdrs, false);
+          return;
+        }
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);
+        return;
+      }
+      if (isForm) {
+        res.writeHead(303, { Location: '/admin' });
+        res.end();
         return;
       }
       sendJson(req, res, 200, { ok: true });

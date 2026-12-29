@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Moderate — Infinite Canvas</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+  <canvas id="stage" class="stage" aria-label="Canvas moderation surface"></canvas>
+  <div id="viewer-title" class="viewer-title ui-adaptive hidden"></div>
+  <nav class="top-nav" aria-label="Navigation">
+    <a class="nav-link ui-adaptive" href="/admin">Dashboard</a>
+    <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
+  </nav>
+  <div id="empty-state" class="center-empty hidden">Canvas not found.</div>
+  <div id="mod-bar" class="mod-bar ui-adaptive" role="toolbar" aria-label="Moderation tools">
+    <button id="mod-box-btn" type="button" class="tb-btn">Box select</button>
+    <span id="mod-count" class="mod-count">Click a mark</span>
+    <button id="mod-remove-btn" type="button" class="tb-btn" disabled>Remove</button>
+    <button id="mod-session-btn" type="button" class="tb-btn" disabled>Remove all by visitor</button>
+    <button id="mod-undo-btn" type="button" class="tb-btn" disabled>Undo</button>
+    <button id="mod-clear-btn" type="button" class="tb-btn" disabled>Clear</button>
+  </div>
+  <script type="module" src="/js/view.js"></script>
+  <script type="module" src="/admin/moderate.js"></script>
+</body>
+</html>

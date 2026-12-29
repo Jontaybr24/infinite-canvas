@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Canvas Control</title>
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body class="admin-page">
+  <main class="admin-main">
+    <header class="admin-head">
+      <h1>Canvas Control</h1>
+      <div class="admin-actions">
+        <a class="admin-btn secondary" href="/">Live</a>
+        <a class="admin-btn secondary" href="/gallery">Gallery</a>
+        <button id="logout-btn" class="admin-btn secondary" type="button">Log out</button>
+      </div>
+    </header>
+
+    <p id="status-msg" class="admin-msg" role="status"></p>
+
+    <section class="admin-section">
+      <h2>Current canvas</h2>
+      <div class="stat-row">
+        <div>
+          <div class="stat-label">Active</div>
+          <div id="active-title" class="stat-val">None</div>
+        </div>
+        <div>
+          <div class="stat-label">Fill</div>
+          <div id="active-fill" class="stat-val">0%</div>
+        </div>
+        <div>
+          <div class="stat-label">Marks today</div>
+          <div id="marks-today" class="stat-val">0</div>
+        </div>
+      </div>
+      <div class="fill-bar"><div id="fill-bar-inner" class="fill-bar-inner"></div></div>
+
+      <div id="open-controls" class="hidden">
+        <form id="schedule-form" class="form-row">
+          <label for="sched-input">Close at:</label>
+          <input id="sched-input" class="admin-input" type="datetime-local">
+          <button class="admin-btn secondary" type="submit">Set schedule</button>
+          <button id="clear-sched-btn" class="admin-btn secondary" type="button">Clear</button>
+        </form>
+        <div class="form-row">
+          <a id="moderate-open-link" class="admin-btn secondary" href="#">Moderate</a>
+          <button id="close-now-btn" class="admin-btn danger" type="button">Close now</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="admin-section">
+      <h2>Start new canvas</h2>
+      <form id="start-form" class="form-row">
+        <input id="new-title" class="admin-input" type="text" maxlength="120" placeholder="Title" required>
+        <input id="new-closes" class="admin-input" type="datetime-local" aria-label="Optional closing time">
+        <button class="admin-btn" type="submit">Start canvas</button>
+      </form>
+    </section>
+
+    <section class="admin-section">
+      <h2>All canvases</h2>
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>State</th>
+            <th>Marks</th>
+            <th>Fill</th>
+            <th>Started</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="canvas-rows"></tbody>
+      </table>
+    </section>
+  </main>
+  <script type="module" src="/admin/admin.js"></script>
+</body>
+</html>

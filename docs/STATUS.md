@@ -7,9 +7,9 @@
 - v0.4.0 (Milestone 3): `public/js/camera.js`, `public/js/renderer.js`, `public/js/input.js`, `public/js/net.js`, `public/js/toolbar.js`, `public/js/main.js`, `public/css/style.css`, `public/index.html`, line brushes (`public/shared/brushes/line.js`, `rng.js`, `index.js`), plus tests (`test/client-core.test.js`).
 - v0.5.0 (Milestone 4): All 22 brushes (`pressure.js`, `dry.js`, `wet.js`, `air.js`), grouped brush picker with rendered samples, 24 swatches + custom + recent colors, opacity, live ink level meter, undo, and refusal messages (`public/js/palette.js`, `toolbar.js`, `main.js`).
 - v0.6.0 (Milestone 5): Closing-soon / complete / new-canvas notices with dismiss & threshold re-show (`public/js/notices.js`), Gallery list with live-rendered home previews (`public/gallery.html`, `public/js/gallery.js`), and read-only past canvas viewer (`public/view.html`, `public/js/view.js`).
+- v0.7.0 (Milestone 6): Master login (`admin/login.html`), dashboard (`admin/index.html`, `admin/admin.js`, `admin/admin.css`), and live moderation overlay for open & closed canvases (`admin/canvas.html`, `admin/moderate.js`) with click/box selection, remove, remove-all-by-visitor with count confirmation, and undo restore.
 
 ## Remaining
-- Milestone 6 (v0.7.0): admin dashboard and moderation
 - Milestone 7 (v0.8.0): README, phone-width polish, full test pass
 
 ## Known Problems
