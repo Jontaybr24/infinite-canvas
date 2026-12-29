@@ -71,7 +71,7 @@ export function createRenderer(canvasEl, camera) {
         vh,
       );
       if (regions.length > 0) {
-        nsfwBlurrer.applyBlur(ctx, canvasEl, regions, camera, vw, vh, dpr);
+        nsfwBlurrer.applyBlur(ctx, canvasEl, regions, camera, vw, vh, dpr, strokeRecordSource);
       }
     }
 

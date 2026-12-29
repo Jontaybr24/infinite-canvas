@@ -2,6 +2,7 @@
 
 import { backgroundAt } from '../shared/background.js';
 import { drawZoomFromQ } from '../shared/codec.js';
+import { drawStrokeIntoRect } from './stroke-store.js';
 import {
   detectAnatomicalPairCluster,
   detectPhallicCluster,
@@ -280,6 +281,36 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
   return regions;
 }
 
+function smoothstep(t) {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
+// Scale-responsive veil visibility: hides a flagged drawing only while its general silhouette
+// is recognizable on screen (fades out when zoomed way out to a tiny speck OR zoomed deep inside
+// it where only abstract strokes/nested drawings remain).
+export function computeVeilVisibility(region, camera, vw, vh) {
+  const rawW = (region.maxx - region.minx) * camera.zoom;
+  const rawH = (region.maxy - region.miny) * camera.zoom;
+  const rawMax = Math.max(rawW, rawH);
+
+  // Too tiny on screen (< 10 px) to make out what it is -> no veil needed
+  if (rawMax <= 10) return 0;
+  const smallIn = rawMax < 28 ? smoothstep((rawMax - 10) / 18) : 1;
+
+  // Deep zoom-in past the drawing's scale & far larger than the viewport -> general idea no longer visible
+  const zoomPast = camera.z - (region.drawZ ?? 0);
+  const viewRatio = rawMax / Math.max(1, Math.max(vw, vh));
+  let deepOut = 1;
+  if (zoomPast > 2.0 && viewRatio > 2.2) {
+    const tZ = smoothstep((zoomPast - 2.0) / 1.4);
+    const tV = smoothstep((viewRatio - 2.2) / 2.2);
+    deepOut = 1 - Math.min(tZ, tV);
+  }
+
+  return smallIn * deepOut;
+}
+
 function mergeScreenRects(rects) {
   if (rects.length <= 1) return rects;
   const out = rects.map((r) => ({ ...r }));
@@ -299,6 +330,7 @@ function mergeScreenRects(rects) {
           a.y = ny;
           a.w = nx2 - nx;
           a.h = ny2 - ny;
+          a.alpha = Math.max(a.alpha ?? 1, b.alpha ?? 1);
           out.splice(j, 1);
           merged = true;
           break;
@@ -387,8 +419,9 @@ export function createNsfwBlurrer(opts = {}) {
 
   // Paint a zoom-proof, gradient-matched frosted veil: samples the canvas's own backgroundAt() field
   // across the screen rect and blends a subtle soft ink-tinted mist with zero stroke geometry leaked,
-  // so zooming in 10x or 100x never reveals the hidden drawing.
-  function paintGradientVeil(ctx, rx, ry, rw, rh, tint, sampleBgFn, showBadge) {
+  // modulated by scale-responsive `veilAlpha`.
+  function paintGradientVeil(ctx, rx, ry, rw, rh, tint, sampleBgFn, showBadge, veilAlpha = 1) {
+    if (veilAlpha <= 0.01) return;
     const vc = ensureVeilCanvas();
     const vctx = vc.getContext('2d');
     const [tr, tg, tb] = tint || [100, 116, 139];
@@ -454,17 +487,18 @@ export function createNsfwBlurrer(opts = {}) {
         Math.max(2, radius - st.inset * 0.7),
       );
       ctx.clip();
-      ctx.globalAlpha = st.alpha;
+      ctx.globalAlpha = st.alpha * veilAlpha;
       ctx.drawImage(vc, 0, 0, VEIL_GRID, VEIL_GRID, rx, ry, rw, rh);
       ctx.restore();
     }
 
-    if (showBadge && rw >= 120 && rh >= 52) {
+    if (showBadge && veilAlpha >= 0.5 && rw >= 120 && rh >= 52) {
       const cx = rx + rw * 0.5;
       const cy = ry + rh * 0.5;
       const label = 'Safe mode \u00b7 Hidden';
       const darkBg = avgLum < 0.45;
       ctx.save();
+      ctx.globalAlpha = Math.min(1, (veilAlpha - 0.35) / 0.65);
       ctx.font = '600 11px ui-monospace, "SF Mono", Menlo, monospace';
       const measured = typeof ctx.measureText === 'function' ? ctx.measureText(label) : null;
       const twText = measured && Number.isFinite(measured.width) ? measured.width : 112;
@@ -484,24 +518,33 @@ export function createNsfwBlurrer(opts = {}) {
     }
   }
 
-  function applyBlur(ctx, _stageCanvas, regions, camera, vw, vh) {
+  function applyBlur(ctx, _stageCanvas, regions, camera, vw, vh, _dpr, getStrokeRecords) {
     if (!regions || regions.length === 0) return 0;
     const screenRects = [];
+    const activeRegions = [];
+    const flaggedIds = new Set();
+
     for (let i = 0; i < regions.length; i++) {
       const r = regions[i];
+      const alpha = computeVeilVisibility(r, camera, vw, vh);
+      if (alpha <= 0.02) continue;
+
       const tl = camera.worldToScreen(r.minx, r.miny, vw, vh);
       const br = camera.worldToScreen(r.maxx, r.maxy, vw, vh);
       const rawW = br.x - tl.x;
       const rawH = br.y - tl.y;
-      if (rawW < 3 && rawH < 3) continue;
-      // Generous padding so the 100% opaque inner pass fully covers the flagged strokes
       const pad = Math.max(20, Math.min(64, Math.max(rawW, rawH) * 0.18));
       const x0 = Math.max(0, tl.x - pad);
       const y0 = Math.max(0, tl.y - pad);
       const x1 = Math.min(vw, br.x + pad);
       const y1 = Math.min(vh, br.y + pad);
       if (x1 - x0 < 4 || y1 - y0 < 4) continue;
-      screenRects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, tint: r.tint });
+
+      screenRects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, tint: r.tint, alpha });
+      activeRegions.push(r);
+      if (r.strokeIds) {
+        for (let k = 0; k < r.strokeIds.length; k++) flaggedIds.add(r.strokeIds[k]);
+      }
     }
     if (screenRects.length === 0) return 0;
 
@@ -512,8 +555,44 @@ export function createNsfwBlurrer(opts = {}) {
     };
     for (let i = 0; i < merged.length; i++) {
       const m = merged[i];
-      paintGradientVeil(ctx, m.x, m.y, m.w, m.h, m.tint, sampleBg, true);
+      paintGradientVeil(ctx, m.x, m.y, m.w, m.h, m.tint, sampleBg, true, m.alpha);
     }
+
+    // Preserve finer SFW drawings nested inside a coarser veiled NSFW region so zooming into
+    // SFW art within a hidden drawing keeps that SFW art sharp and completely unblurred.
+    if (typeof getStrokeRecords === 'function') {
+      const viewTl = camera.screenToWorld(0, 0, vw, vh);
+      const viewBr = camera.screenToWorld(vw, vh, vw, vh);
+      const originX = camera.x - (vw * 0.5) / camera.zoom;
+      const originY = camera.y - (vh * 0.5) / camera.zoom;
+      const nestedSfw = [];
+
+      for (const rec of getStrokeRecords()) {
+        if (!rec || flaggedIds.has(rec.id)) continue;
+        const b = rec._bbox;
+        if (!b) continue;
+        if (b.maxx < viewTl.x || b.minx > viewBr.x || b.maxy < viewTl.y || b.miny > viewBr.y) continue;
+        if (b.extent * camera.zoom < 3.5) continue;
+        const dz = rec.q > 0 ? Math.log2(drawZoomFromQ(rec.q)) : 0;
+
+        for (let ri = 0; ri < activeRegions.length; ri++) {
+          const r = activeRegions[ri];
+          if (dz < (r.drawZ ?? 0) + 1.5) continue;
+          if (b.maxx >= r.minx && b.minx <= r.maxx && b.maxy >= r.miny && b.miny <= r.maxy) {
+            nestedSfw.push(rec);
+            break;
+          }
+        }
+      }
+
+      if (nestedSfw.length > 0) {
+        nestedSfw.sort((a, b) => a.id - b.id);
+        for (let i = 0; i < nestedSfw.length; i++) {
+          drawStrokeIntoRect(ctx, nestedSfw[i], originX, originY, camera.zoom);
+        }
+      }
+    }
+
     return merged.length;
   }
 

@@ -30,6 +30,7 @@ import {
 } from '../public/js/macro-shift.js';
 import {
   analyzeStrokesForNsfw,
+  computeVeilVisibility,
   createNsfwBlurrer,
   loadNsfwFilterPref,
   saveNsfwFilterPref,
@@ -828,7 +829,27 @@ test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across 
   ];
   const countBlurred = blurrer.applyBlur(stage.ctx, stageCanvas, regions, cam, 1000, 800, 1);
   assert.equal(countBlurred, 1, 'overlapping visible regions should merge into one blurred pass while off-screen skips');
-  assert.ok(stage.ops.some((op) => op[0] === 'drawImage'), 'blur pass must draw blurred scratch back to stage');
+  assert.ok(stage.ops.some((op) => op[0] === 'drawImage'), 'blur pass must draw veiled scratch back to stage');
+
+  // Scale-responsive veil visibility: hidden at native scale, 0 when tiny speck or zoomed deep inside
+  const macroRegion = { minx: -5000, maxx: 5000, miny: -5000, maxy: 5000, drawZ: -5, strokeIds: [1] };
+  cam.setView(0, 0, -5);
+  assert.equal(computeVeilVisibility(macroRegion, cam, 1000, 800), 1, 'full veil when general idea is visible');
+  cam.setView(0, 0, -11);
+  assert.equal(computeVeilVisibility(macroRegion, cam, 1000, 800), 0, 'no veil when zoomed out to a tiny speck');
+  cam.setView(0, 0, -1);
+  assert.equal(computeVeilVisibility(macroRegion, cam, 1000, 800), 0, 'veil fades out when zoomed deep inside');
+
+  // Nested finer SFW stroke inside a veiled macro NSFW region renders crisply on top of the veil
+  cam.setView(0, 0, -3.5); // zoomPast = 1.5 -> macro veil still active, nested z=-1 SFW stroke visible
+  const nestedStage = createStubCtx();
+  const sfwInside = makeStroke([[0, 0], [80, 40], [160, 0]], { q: 1 / (8 * (2 ** -1)), color: '#0ea5e9' });
+  blurrer.applyBlur(nestedStage.ctx, stageCanvas, [macroRegion], cam, 1000, 800, 1, () => [sfwInside]);
+  assert.ok(
+    nestedStage.ops.some((op) => op[0] === 'set' && op[1] === 'strokeStyle' && op[2] === '#0ea5e9'),
+    'nested finer SFW stroke must render unblurred on top of a coarser NSFW veil',
+  );
+
   blurrer.trimMemory();
   assert.ok(created.every((c) => c.width === 0 && c.height === 0), 'trimMemory must zero scratch canvas dimensions');
 });
