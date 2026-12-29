@@ -1,7 +1,7 @@
 // Stroke validation, storage, tile queries, undo, and moderation remove/restore.
 
-import { toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
-import { commitBudget, evaluateBudget, getBudgetSnapshot } from './budget.js';
+import { drawZoomFromQ, toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
+import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
 import { checkScheduledClose, formatCanvas } from './canvases.js';
 
 export function formatPublicStroke(row) {
@@ -179,6 +179,82 @@ export function addStroke(dbCtx, opts) {
   return txResult;
 }
 
+function rowsOverlap(a, b) {
+  return a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
+}
+
+export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld) {
+  const candidates = [];
+
+  for (let i = 0; i < visibleRows.length; i++) {
+    const s = visibleRows[i];
+    let coverMacroZ = null;
+    for (let j = i + 1; j < visibleRows.length; j++) {
+      const m = visibleRows[j];
+      if (m.q >= s.q * 4 && rowsOverlap(s, m)) {
+        const mz = Math.log2(drawZoomFromQ(m.q));
+        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
+      }
+    }
+    if (coverMacroZ !== null) {
+      candidates.push({ row: s, buried: true, macroDrawZ: coverMacroZ });
+    }
+  }
+
+  for (let i = 0; i < hiddenRows.length; i++) {
+    const s = hiddenRows[i];
+    let coverMacroZ = null;
+    for (let j = 0; j < visibleRows.length; j++) {
+      const m = visibleRows[j];
+      if (m.id > s.id && m.q >= s.q * 4 && rowsOverlap(s, m)) {
+        const mz = Math.log2(drawZoomFromQ(m.q));
+        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
+      }
+    }
+    candidates.push({ row: s, buried: coverMacroZ !== null, macroDrawZ: coverMacroZ });
+  }
+
+  if (candidates.length === 0) return [];
+
+  const cellSize = Math.max(1e-6, tileWorld / 8);
+  const buckets = new Map();
+  for (const c of candidates) {
+    const r = c.row;
+    const cx = (r.minx + r.maxx) * 0.5;
+    const cy = (r.miny + r.maxy) * 0.5;
+    const key = `${Math.floor(cx / cellSize)}:${Math.floor(cy / cellSize)}`;
+    const drawZ = Math.log2(drawZoomFromQ(r.q));
+    const desiredZ = Math.max(tileZ + 2, Math.min(10, Math.round(drawZ)));
+    let b = buckets.get(key);
+    if (!b) {
+      b = {
+        sx: 0, sy: 0, count: 0, targetZ: desiredZ, buried: c.buried, macroDrawZ: c.macroDrawZ,
+      };
+      buckets.set(key, b);
+    }
+    b.sx += cx;
+    b.sy += cy;
+    b.count += 1;
+    if (desiredZ > b.targetZ) b.targetZ = desiredZ;
+    if (c.buried) b.buried = true;
+    if (c.macroDrawZ !== null && (b.macroDrawZ === null || c.macroDrawZ < b.macroDrawZ)) {
+      b.macroDrawZ = c.macroDrawZ;
+    }
+  }
+
+  return Array.from(buckets.values())
+    .sort((a, b) => (Number(b.buried) - Number(a.buried)) || (b.count - a.count))
+    .slice(0, 8)
+    .map((b) => ({
+      x: b.sx / b.count,
+      y: b.sy / b.count,
+      targetZ: b.targetZ,
+      count: b.count,
+      buried: b.buried,
+      macroDrawZ: b.macroDrawZ,
+    }));
+}
+
 export function queryTile(dbCtx, canvasId, z, x, y, limits) {
   if (!Number.isInteger(z) || z < limits.ZOOM_MIN_EXP || z > limits.ZOOM_MAX_EXP
     || !Number.isInteger(x) || !Number.isInteger(y)) {
@@ -211,14 +287,25 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
   );
   rows.sort((a, b) => a.id - b.id);
 
+  const hiddenRows = dbCtx.stmts.queryTileHidden.all(
+    canvasId,
+    minx,
+    maxx,
+    miny,
+    maxy,
+    minExtent,
+  );
+  const echoes = extractTileEchoes(rows, hiddenRows, z, tileWorld);
+
   return {
     rev: canvas.rev,
     state: canvas.state,
     strokes: rows.map(formatPublicStroke),
+    echoes,
   };
 }
 
-export function undoStroke(dbCtx, { strokeId, sessionId, nowMs, limits }) {
+export function undoStroke(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, limits }) {
   const scheduledClosed = checkScheduledClose(dbCtx, nowMs, limits);
   return dbCtx.tx(() => {
     const row = dbCtx.stmts.getStrokeWithBbox.get(strokeId);
@@ -240,13 +327,16 @@ export function undoStroke(dbCtx, { strokeId, sessionId, nowMs, limits }) {
       return { ok: false, status: 404, error: 'Stroke already removed', scheduledClosed };
     }
     dbCtx.stmts.subCanvasBytes.run(row.bytes, 1, row.canvas_id);
+    refundBudgetInk(dbCtx, row.session_id, row.ip_key, row.ink, nowMs, limits);
     const updatedCanvas = formatCanvas(dbCtx.stmts.getCanvasById.get(row.canvas_id), nowMs, limits);
+    const me = getBudgetSnapshot(dbCtx, row.session_id, row.ip_key, nowMs, isMaster, limits);
     return {
       ok: true,
       id: row.id,
       canvasId: row.canvas_id,
       bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
       canvas: updatedCanvas,
+      me,
       scheduledClosed,
     };
   });

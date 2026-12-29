@@ -6,6 +6,7 @@ import { createInput } from './input.js';
 import { createToolbar } from './toolbar.js';
 import { createNotices } from './notices.js';
 import { createCoordsHud } from './coords-hud.js';
+import { createDepthHud } from './depth-echoes.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -51,6 +52,16 @@ const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
     onCameraChange: () => updateZoomHint(),
     onCopied: (msg) => showToast(msg, 2400),
+  })
+  : null;
+
+const depthHud = coordsWrap
+  ? createDepthHud(coordsWrap, stageEl, camera, renderer, {
+    canClickGlint: () => Boolean(!currentCanvas || currentCanvas.state !== 'open' || (input && input.handMode)),
+    onCameraChange() {
+      updateZoomHint();
+      if (coordsHud) coordsHud.sync();
+    },
   })
   : null;
 
@@ -130,6 +141,7 @@ function updateAdaptiveContrast() {
   zoomHintEl.classList.toggle('on-dark', darkBottom);
   notices.updateContrast(darkTop);
   if (coordsHud) coordsHud.updateContrast(darkTopLeft);
+  if (depthHud) depthHud.updateContrast(darkTopLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
 }
 
@@ -181,6 +193,7 @@ async function handleUndo() {
   const res = await deleteStroke(entry.id);
   if (res.ok) {
     renderer.onRemove([entry.id], null);
+    if (res.data && res.data.me) updateMe(res.data.me);
   } else if (res.data && res.data.error) {
     showToast(res.data.error);
   }

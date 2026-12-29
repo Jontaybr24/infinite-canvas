@@ -54,7 +54,7 @@ Dockerfile                adapted from the Gallery project; keep its COPY lines 
 
 - World coords are float64, limited to ±2^30 units, which nobody will reach by hand. Zoom 2^-12 to 2^10.
   All drawing math is camera-relative (subtract the camera first) so large coords do not jitter.
-- Drawing is allowed at zoom 2^-5 to 2^8. Outside that, viewing only, with the note
+- Drawing is allowed at zoom 2^-6 to 2^8. Outside that, viewing only, with the note
   "Zoom in to draw" / "Zoom out to draw".
 - Stroke: `{id, seq, brush, color "#rrggbb", opacity 0.05-1, width (world units), seed uint32,
   ox, oy, q, pts}`. `q` = 1/(8*zoom) at drawing time; `pts` = zigzag-varint deltas of (x, y, pressure 0-255) in units
@@ -88,9 +88,9 @@ Closed canvases: tiles get an ETag that includes a canvas `rev` (bumped on every
 | Limit | Value |
 |---|---|
 | Canvas size | 50 MB of live stroke data (`CANVAS_MAX_MB`), about 150k+ strokes |
-| One stroke | 2,000 points, 8 KB, width 0.05-400 world units, 60 s |
-| Ink tank (session) | 1,500,000 units², refills fully over 60 min |
-| Ink cost | path length x width + 200, in world units |
+| One stroke | 2,000 points, 8 KB, screen width 0.05-400 px at draw zoom, 60 s |
+| Ink tank (session) | 1,500,000 px², refills fully over 60 min |
+| Ink cost | screen-space length x width at draw zoom + 200 (scale-invariant across zoom) |
 | Session per day | 600 strokes, 300 KB (0.6% of a canvas) |
 | IP per day | 3x the session limits, own ink tank also 3x (stops clearing cookies) |
 | Rate | 4 strokes/s, burst 10; request body 16 KB |
@@ -100,7 +100,7 @@ A full tank paints roughly three quarters of one 1080p screen at zoom 1, so nobo
 The toolbar shows a small ink level; when empty: "Out of ink. More in 4 min." Session = random id in an HttpOnly signed cookie.
 IP key = HMAC of IP with a server secret; raw IPs are never stored. Use the socket address unless `TRUST_PROXY=1`, then the
 LAST X-Forwarded-For entry. The master is exempt from session/IP limits, not from the canvas size.
-Undo: visitors can remove their own strokes from the last 10 minutes while the canvas is open. Undo returns canvas bytes, not ink.
+Undo: visitors can remove their own strokes from the last 10 minutes while the canvas is open. Undo returns both canvas bytes and spent ink.
 
 ## 5. Canvas lifecycle
 
@@ -137,7 +137,7 @@ Undo: visitors can remove their own strokes from the last 10 minutes while the c
 GET  /api/state                          {canvas|null, me:{ink,inkMax,refillPerSec,strokesLeft,bytesLeft}}
 GET  /api/canvases                       closed canvases
 GET  /api/canvases/:id                   one canvas
-GET  /api/canvases/:id/tiles/:z/:x/:y    {rev, strokes:[...]}
+GET  /api/canvases/:id/tiles/:z/:x/:y    {rev, strokes:[...], echoes:[...]}
 POST /api/canvases/:id/strokes           -> 201 {stroke, me} | 400 | 409 closed | 413 | 429 {reason, retryAfter, me}
 DELETE /api/strokes/:id                  own, recent
 GET  /api/events?canvas=:id              SSE: stroke, remove, restore, status, closed, started; 25 s heartbeat

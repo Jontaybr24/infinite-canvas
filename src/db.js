@@ -160,7 +160,8 @@ export function openDb(dataDir) {
     `),
     queryTile: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
-             s.ox, s.oy, s.q, s.pts, s.extent
+             s.ox, s.oy, s.q, s.pts, s.extent,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes_rt rt
       JOIN strokes s ON s.id = rt.id
       WHERE rt.canvas_id = ?
@@ -170,6 +171,18 @@ export function openDb(dataDir) {
         AND s.extent >= ?
       ORDER BY s.extent DESC
       LIMIT ?
+    `),
+    queryTileHidden: db.prepare(`
+      SELECT s.id, s.q, s.extent, rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes_rt rt
+      JOIN strokes s ON s.id = rt.id
+      WHERE rt.canvas_id = ?
+        AND rt.maxx >= ? AND rt.minx <= ?
+        AND rt.maxy >= ? AND rt.miny <= ?
+        AND s.removed_at IS NULL
+        AND s.extent < ?
+      ORDER BY s.extent DESC
+      LIMIT 64
     `),
 
     // Budgets

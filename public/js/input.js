@@ -145,7 +145,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     const w = camera.screenToWorld(sx, sy, vw, vh);
     lastScreenPt = null;
     const p = computePressure(e, sx, sy, performance.now());
-    const worldWidth = Math.max(0.05, Math.min(400, style.size / camera.zoom));
+    const worldWidth = Math.max(0.05, Math.min(400, style.size)) / camera.zoom;
 
     mode = 'draw';
     drawPointerId = e.pointerId;

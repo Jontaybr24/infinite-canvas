@@ -18,6 +18,7 @@ import { flattenSmoothPath, resamplePath } from '../public/shared/brushes/rng.js
 import { fillTier, timeTier, formatCountdown } from '../public/js/notices.js';
 import { tilePixelRect } from '../public/js/tiles.js';
 import { pack16BitRgb, smoothGrid } from '../public/js/bg-smooth.js';
+import { collectVisibleEchoes, partitionExcavation } from '../public/js/depth-echoes.js';
 
 function createStubCtx() {
   const ops = [];
@@ -78,8 +79,8 @@ test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and r
   assert.ok(Math.abs(scr.x - 250) < 1e-6);
   assert.ok(Math.abs(scr.y - 600) < 1e-6);
 
-  // Zoom out within widened draw range (2^-5) is allowed; past it is blocked
-  cam.setView(0, 0, -5);
+  // Zoom out within widened draw range (2^-6) is allowed; past it is blocked
+  cam.setView(0, 0, -6);
   assert.equal(cam.canDraw(), true);
   assert.equal(cam.zoomDrawHint(), null);
 
@@ -286,6 +287,41 @@ test('smoothGrid de-steps quantized color plateaus and pack16BitRgb preserves su
   assert.equal(lo[0], 0);
   assert.equal(hi[12], 255);
   assert.equal(lo[12], 0);
+});
+
+test('partitionExcavation reveals buried finer strokes on zoom-in without affecting normal ink', () => {
+  // Single zoomed-in solid ink stroke with nothing underneath -> fast path (untouched!)
+  const soloMacro = [{ id: 1, q: 0.125, width: 40, _bbox: { minx: -50, maxx: 50, miny: -50, maxy: 50 } }];
+  assert.equal(partitionExcavation(soloMacro, 4).hasBuried, false);
+
+  // Two strokes at the same zoom -> normal chronological order (no excavation)
+  const sameZoom = [
+    { id: 1, q: 0.125, width: 10, _bbox: { minx: 0, maxx: 50, miny: 0, maxy: 50 } },
+    { id: 2, q: 0.125, width: 40, _bbox: { minx: -20, maxx: 70, miny: -20, maxy: 70 } },
+  ];
+  assert.equal(partitionExcavation(sameZoom, 3).hasBuried, false);
+
+  // Fine stroke (z=+3) buried by newer giant stroke (z=-3) -> emerges when zoomed in to z=0+
+  const fine = { id: 10, q: 1 / (8 * 8), width: 0.75, _bbox: { minx: 10, maxx: 20, miny: 10, maxy: 20 } };
+  const macro = { id: 20, q: 1 / (8 * 0.125), width: 120, _bbox: { minx: -200, maxx: 200, miny: -200, maxy: 200 } };
+  // Still zoomed out near macro's zoom -> macro covers it normally
+  assert.equal(partitionExcavation([fine, macro], -2).hasBuried, false);
+  // Zoomed in >= 2 levels past macro -> excavation window opens
+  const part = partitionExcavation([fine, macro], 1);
+  assert.equal(part.hasBuried, true);
+  assert.deepEqual(part.macroLayer, [macro]);
+  assert.deepEqual(part.fineEmerged, [fine]);
+  assert.ok(part.carveStrength > 0.5 && part.carveStrength <= 0.92);
+
+  // collectVisibleEchoes shows glint while buried zoomed out, hides once zoomed in
+  const cam = createCamera();
+  cam.setView(15, 15, -3);
+  const raw = [{ x: 15, y: 15, targetZ: 3, count: 4, buried: true, macroDrawZ: -3 }];
+  const shown = collectVisibleEchoes(raw, cam, 1000, 800);
+  assert.equal(shown.length, 1);
+  cam.setView(15, 15, 1);
+  const hiddenOnceOpen = collectVisibleEchoes(raw, cam, 1000, 800);
+  assert.equal(hiddenOnceOpen.length, 0);
 });
 
 test('no file under public/ mentions admin or theme-color', () => {

@@ -4,6 +4,7 @@ import { createCamera, parseCoordsFromSearch } from './camera.js';
 import { createRenderer } from './renderer.js';
 import { createInput } from './input.js';
 import { createCoordsHud } from './coords-hud.js';
+import { createDepthHud } from './depth-echoes.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -22,6 +23,14 @@ if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoord
 const renderer = createRenderer(stageEl, camera);
 
 const coordsHud = coordsWrap ? createCoordsHud(coordsWrap, camera, renderer) : null;
+const depthHud = coordsWrap
+  ? createDepthHud(coordsWrap, stageEl, camera, renderer, {
+    canClickGlint: () => true,
+    onCameraChange() {
+      if (coordsHud) coordsHud.sync();
+    },
+  })
+  : null;
 
 function updateContrast() {
   const { vw } = renderer.size;
@@ -29,6 +38,7 @@ function updateContrast() {
   const darkRight = renderer.sampleLuminance(Math.max(0, vw - 60), 30) < 0.45;
   if (titleEl) titleEl.classList.toggle('on-dark', darkLeft);
   if (coordsHud) coordsHud.updateContrast(darkLeft);
+  if (depthHud) depthHud.updateContrast(darkLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkRight);
   if (liveLink) liveLink.classList.toggle('on-dark', darkRight);
 }

@@ -115,6 +115,21 @@ test('validateAndDecodeStroke validates fields and computes ink and bbox', () =>
   assert.throws(() => validateAndDecodeStroke({ ...base, ox: 2 ** 31 }));
   assert.throws(() => validateAndDecodeStroke({ ...base, q: 10 }));
   assert.throws(() => validateAndDecodeStroke({ ...base, q: 0 }));
+
+  // Scale-invariant ink: same 100px x 10px screen drawing costs identical ink at z=-6, z=0, z=+8
+  for (const zoom of [2 ** -6, 1, 2 ** 8]) {
+    const q = 1 / (8 * zoom);
+    const lenWorld = 100 / zoom;
+    const widthWorld = 10 / zoom;
+    const zPts = [{ x: 0, y: 0, p: 0.5 }, { x: lenWorld, y: 0, p: 0.5 }];
+    const parsedZ = validateAndDecodeStroke({
+      ...base,
+      width: widthWorld,
+      q,
+      pts: toBase64(encodePoints(zPts, 0, 0, q)),
+    });
+    assert.ok(Math.abs(parsedZ.ink - 1200) < 1e-6, `expected 1200 ink at zoom ${zoom}, got ${parsedZ.ink}`);
+  }
 });
 
 test('simplifyPoints preserves corners and removes collinear points', () => {

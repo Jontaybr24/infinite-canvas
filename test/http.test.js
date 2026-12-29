@@ -460,6 +460,15 @@ test('admin pages, JS gating, form login/logout, session-count, and public pages
     const cid = c.json.canvas.id;
     const s1 = await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, { body: makeStroke({ x0: 0, x1: 10 }) });
     const sidCookie = extractCookie(s1.headers, 'sid');
+    const s2 = await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, {
+      body: makeStroke({ x0: 20, x1: 220, width: 40 }),
+      cookie: sidCookie,
+    });
+    const inkAfterDraw = s2.json.me.ink;
+    const undoOk = await reqJson(port, 'DELETE', `/api/strokes/${s2.json.stroke.id}`, { cookie: sidCookie });
+    assert.equal(undoOk.status, 200);
+    assert.ok(undoOk.json.me && undoOk.json.me.ink > inkAfterDraw, 'DELETE undo should return refunded ink in me');
+    // Re-add a second stroke so session-count below sees 2 live strokes
     await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, {
       body: makeStroke({ x0: 20, x1: 30 }),
       cookie: sidCookie,

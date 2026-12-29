@@ -23,8 +23,7 @@ import {
 import { createRateLimiter, getBudgetSnapshot } from '../src/budget.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 
-function makeStrokePayload({ x0 = 0, y0 = 0, x1 = 10, y1 = 0, width = 6, brush = 'pen', startedAt } = {}) {
-  const q = 0.125;
+function makeStrokePayload({ x0 = 0, y0 = 0, x1 = 10, y1 = 0, width = 6, q = 0.125, brush = 'pen', startedAt } = {}) {
   const pts = x0 === x1 && y0 === y1
     ? [{ x: x0, y: y0, p: 0.5 }]
     : [{ x: x0, y: y0, p: 0.5 }, { x: x1, y: y1, p: 0.5 }];
@@ -318,7 +317,7 @@ test('close when full, scheduled close with 5s grace, missed close, no draw/undo
   }
 });
 
-test('undo returns canvas bytes not ink; master remove/restore works on open and closed; tile LOD', () => {
+test('undo returns canvas bytes and refunds ink; master remove/restore works on open and closed; tile LOD & buried echoes', () => {
   const { dbCtx, cleanup } = makeTempDb();
   try {
     const config = parseConfig({}, { canvasMaxBytes: 100_000 });
@@ -362,14 +361,40 @@ test('undo returns canvas bytes not ink; master remove/restore works on open and
     assert.equal(badUndo.ok, false);
     assert.equal(badUndo.status, 403);
 
-    // Undo by owner frees canvas bytes, does NOT refund ink
+    // Undo by owner frees canvas bytes AND refunds ink (without double-refunding)
     const inkBefore = getBudgetSnapshot(dbCtx, 'vis-b', 'ip-b', now + 500, false, config.limits).ink;
     const goodUndo = undoStroke(dbCtx, {
       strokeId: sOther.stroke.id, sessionId: 'vis-b', nowMs: now + 500, limits: config.limits,
     });
     assert.equal(goodUndo.ok, true);
     const inkAfter = getBudgetSnapshot(dbCtx, 'vis-b', 'ip-b', now + 500, false, config.limits).ink;
-    assert.equal(inkAfter, inkBefore);
+    assert.ok(inkAfter > inkBefore, `expected ink refund: ${inkAfter} > ${inkBefore}`);
+    assert.equal(goodUndo.me.ink, inkAfter);
+    // Double undo fails and cannot over-refund
+    const secondUndo = undoStroke(dbCtx, {
+      strokeId: sOther.stroke.id, sessionId: 'vis-b', nowMs: now + 500, limits: config.limits,
+    });
+    assert.equal(secondUndo.ok, false);
+    assert.equal(secondUndo.status, 404);
+
+    // Covering a small zoomed-in stroke with a giant zoomed-out stroke produces a buried depth echo
+    const micro = addStroke(dbCtx, {
+      canvasId: canvas.id, sessionId: 'vis-a', ipKey: 'ip-a', isMaster: false,
+      payload: makeStrokePayload({ x0: 100, y0: 100, x1: 104, y1: 100, width: 0.5, q: 1 / (8 * 8) }),
+      nowMs: now + 600, config,
+    });
+    assert.equal(micro.ok, true);
+    const macro = addStroke(dbCtx, {
+      canvasId: canvas.id, sessionId: 'vis-a', ipKey: 'ip-a', isMaster: false,
+      payload: makeStrokePayload({ x0: 0, y0: 100, x1: 200, y1: 100, width: 80, q: 1 / (8 * 0.25) }),
+      nowMs: now + 700, config,
+    });
+    assert.equal(macro.ok, true);
+    const tBuried = queryTile(dbCtx, canvas.id, -2, 0, 0, config.limits);
+    assert.ok(tBuried.echoes.length >= 1, 'expected buried echo in covering tile');
+    assert.ok(tBuried.echoes.some((e) => e.buried === true && e.targetZ >= 0));
+    // Remove macro + micro so moderation counts below stay exact
+    removeStrokes(dbCtx, { ids: [micro.stroke.id, macro.stroke.id], nowMs: now + 800, limits: config.limits });
 
     // Close canvas, then test master moderation (bySessionOf + restore) on closed canvas
     closeCanvas(dbCtx, canvas.id, 'master', now + 1000, config.limits);

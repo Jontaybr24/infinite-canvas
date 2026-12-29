@@ -7,7 +7,7 @@ export const CODEC_LIMITS = Object.freeze({
   WORLD_MIN: -(2 ** 30),
   WORLD_MAX: 2 ** 30,
   Q_MIN: (1 / (8 * (2 ** 8))) * 0.999,
-  Q_MAX: (1 / (8 * (2 ** -5))) * 1.001,
+  Q_MAX: (1 / (8 * (2 ** -6))) * 1.001,
   STROKE_MAX_POINTS: 2000,
   STROKE_MAX_BYTES: 8 * 1024,
   STROKE_ROW_OVERHEAD_BYTES: 48,
@@ -166,8 +166,13 @@ export function decodePoints(bytes, ox, oy, q, limits = CODEC_LIMITS) {
   return pts;
 }
 
-export function inkCost(length, width, baseCost = CODEC_LIMITS.INK_BASE_COST) {
-  return length * width + baseCost;
+export function drawZoomFromQ(q) {
+  return 1 / (8 * q);
+}
+
+export function inkCost(length, width, baseCost = CODEC_LIMITS.INK_BASE_COST, q = 0.125) {
+  const drawZoom = drawZoomFromQ(q);
+  return length * width * drawZoom * drawZoom + baseCost;
 }
 
 export function measurePoints(pts, width, reach) {
@@ -219,8 +224,16 @@ export function validateAndDecodeStroke(raw, limits = CODEC_LIMITS) {
     err.status = 400;
     throw err;
   }
-  if (typeof width !== 'number' || !Number.isFinite(width)
-    || width < limits.STROKE_MIN_WIDTH || width > limits.STROKE_MAX_WIDTH) {
+  if (typeof q !== 'number' || !Number.isFinite(q) || q < limits.Q_MIN || q > limits.Q_MAX) {
+    const err = new Error('Invalid quantization step');
+    err.status = 400;
+    throw err;
+  }
+  const drawZoom = drawZoomFromQ(q);
+  const screenWidth = typeof width === 'number' ? width * drawZoom : NaN;
+  if (typeof width !== 'number' || !Number.isFinite(width) || width <= 0
+    || !Number.isFinite(screenWidth)
+    || screenWidth < limits.STROKE_MIN_WIDTH || screenWidth > limits.STROKE_MAX_WIDTH) {
     const err = new Error('Invalid width');
     err.status = 400;
     throw err;
@@ -233,11 +246,6 @@ export function validateAndDecodeStroke(raw, limits = CODEC_LIMITS) {
   if (typeof ox !== 'number' || !Number.isFinite(ox) || ox < limits.WORLD_MIN || ox > limits.WORLD_MAX
     || typeof oy !== 'number' || !Number.isFinite(oy) || oy < limits.WORLD_MIN || oy > limits.WORLD_MAX) {
     const err = new Error('Invalid origin');
-    err.status = 400;
-    throw err;
-  }
-  if (typeof q !== 'number' || !Number.isFinite(q) || q < limits.Q_MIN || q > limits.Q_MAX) {
-    const err = new Error('Invalid quantization step');
     err.status = 400;
     throw err;
   }
@@ -276,7 +284,7 @@ export function validateAndDecodeStroke(raw, limits = CODEC_LIMITS) {
 
   const metrics = measurePoints(decoded, width, meta.reach);
   const bytes = ptsBytes.byteLength + (limits.STROKE_ROW_OVERHEAD_BYTES ?? CODEC_LIMITS.STROKE_ROW_OVERHEAD_BYTES);
-  const ink = inkCost(metrics.length, width, limits.INK_BASE_COST ?? CODEC_LIMITS.INK_BASE_COST);
+  const ink = inkCost(metrics.length, width, limits.INK_BASE_COST ?? CODEC_LIMITS.INK_BASE_COST, q);
 
   return {
     brush: meta.id,

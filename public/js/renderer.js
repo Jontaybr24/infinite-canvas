@@ -15,6 +15,7 @@ export function createRenderer(canvasEl, camera) {
   const ctx = canvasEl.getContext('2d');
   const optimistic = []; // { localId, stroke, serverId, fadeStart }
   let liveStroke = null;
+  let depthOverlayDraw = null;
   let overlayDraw = null;
 
   let canvasId = null;
@@ -94,6 +95,7 @@ export function createRenderer(canvasEl, camera) {
       );
     }
 
+    if (depthOverlayDraw && depthOverlayDraw(ctx, vw, vh, now)) keepAnimating = true;
     if (overlayDraw) overlayDraw(ctx, vw, vh);
     if (keepAnimating) scheduleDraw();
   }
@@ -174,6 +176,10 @@ export function createRenderer(canvasEl, camera) {
     return tileStore.getLoadedStrokes();
   }
 
+  function getVisibleEchoes() {
+    return tileStore.getVisibleEchoes(camera, vw, vh);
+  }
+
   resize();
 
   return {
@@ -189,7 +195,9 @@ export function createRenderer(canvasEl, camera) {
     rejectOptimistic,
     sampleLuminance,
     getLoadedStrokes,
+    getVisibleEchoes,
     setContrastHandler(fn) { onContrast = fn; },
+    setDepthOverlay(fn) { depthOverlayDraw = fn; scheduleDraw(); },
     setOverlayDraw(fn) { overlayDraw = fn; scheduleDraw(); },
     get size() { return { vw, vh }; },
   };

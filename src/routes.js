@@ -112,12 +112,12 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
             res.end();
             return;
           }
-          sendJson(req, res, 200, { rev: tile.rev, strokes: tile.strokes }, {
+          sendJson(req, res, 200, { rev: tile.rev, strokes: tile.strokes, echoes: tile.echoes }, {
             ETag: etag,
             'Cache-Control': 'public, max-age=0, must-revalidate',
           });
         } else {
-          sendJson(req, res, 200, { rev: tile.rev, strokes: tile.strokes }, {
+          sendJson(req, res, 200, { rev: tile.rev, strokes: tile.strokes, echoes: tile.echoes }, {
             'Cache-Control': 'no-store',
           });
         }
@@ -174,9 +174,11 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
       m = pathname.match(/^\/api\/strokes\/(\d+)$/);
       if (m && method === 'DELETE') {
         const sessionId = auth.getOrCreateVisitorSession(req, res);
+        const isMaster = auth.isMaster(req);
         const result = undoStroke(dbCtx, {
           strokeId: Number(m[1]),
           sessionId,
+          isMaster,
           nowMs: nowFn(),
           limits,
         });
@@ -194,7 +196,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
         });
-        sendJson(req, res, 200, { ok: true, id: result.id });
+        sendJson(req, res, 200, { ok: true, id: result.id, me: result.me });
         return;
       }
 

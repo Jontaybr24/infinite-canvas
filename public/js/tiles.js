@@ -3,6 +3,11 @@
 import { decodePoints, fromBase64, measurePoints } from '../shared/codec.js';
 import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
+import {
+  computeLocalBuriedEchoes,
+  drawExcavationMask,
+  partitionExcavation,
+} from './depth-echoes.js';
 import { fetchTile } from './net.js';
 
 const TILE_PX = 512;
@@ -71,8 +76,9 @@ function tileBox(tile) {
 }
 
 export function createTileStore(onTileReady) {
-  const tiles = new Map(); // key -> { key, canvasId, z, x, y, canvas, strokes, maxId }
+  const tiles = new Map(); // key -> { key, canvasId, z, x, y, canvas, strokes, maxId, serverEchoes, localEchoes }
   const inflight = new Map(); // key -> AbortController
+  let macroCanvas = null;
   let canvasId = null;
 
   function tileKey(cid, z, x, y) {
@@ -97,9 +103,36 @@ export function createTileStore(onTileReady) {
     const oy = tile.y * worldSize;
     tile.maxId = 0;
     for (let i = 0; i < tile.strokes.length; i++) {
-      const s = tile.strokes[i];
-      drawStrokeIntoRect(tctx, s, ox, oy, scale);
-      if (s.id > tile.maxId) tile.maxId = s.id;
+      decodeStrokePoints(tile.strokes[i]);
+      if (tile.strokes[i].id > tile.maxId) tile.maxId = tile.strokes[i].id;
+    }
+
+    const part = partitionExcavation(tile.strokes, tile.z);
+    if (!part.hasBuried) {
+      for (let i = 0; i < tile.strokes.length; i++) {
+        drawStrokeIntoRect(tctx, tile.strokes[i], ox, oy, scale);
+      }
+      return;
+    }
+
+    for (let i = 0; i < part.beforeMacro.length; i++) {
+      drawStrokeIntoRect(tctx, part.beforeMacro[i], ox, oy, scale);
+    }
+
+    if (!macroCanvas) macroCanvas = makeOffscreen(TILE_PX, TILE_PX);
+    const mctx = macroCanvas.getContext('2d');
+    mctx.clearRect(0, 0, TILE_PX, TILE_PX);
+    for (let i = 0; i < part.macroLayer.length; i++) {
+      drawStrokeIntoRect(mctx, part.macroLayer[i], ox, oy, scale);
+    }
+    drawExcavationMask(mctx, part.fineEmerged, decodeStrokePoints, ox, oy, scale, part.carveStrength);
+    tctx.drawImage(macroCanvas, 0, 0);
+
+    for (let i = 0; i < part.fineEmerged.length; i++) {
+      drawStrokeIntoRect(tctx, part.fineEmerged[i], ox, oy, scale);
+    }
+    for (let i = 0; i < part.afterMacro.length; i++) {
+      drawStrokeIntoRect(tctx, part.afterMacro[i], ox, oy, scale);
     }
   }
 
@@ -120,6 +153,8 @@ export function createTileStore(onTileReady) {
         y,
         canvas: makeOffscreen(TILE_PX, TILE_PX),
         strokes: res.data.strokes || [],
+        serverEchoes: Array.isArray(res.data.echoes) ? res.data.echoes : [],
+        localEchoes: [],
         maxId: 0,
       };
       renderTile(tile);
@@ -219,20 +254,26 @@ export function createTileStore(onTileReady) {
       if (extent * scale < 0.5) continue;
       if (!boxesOverlap(box, tileBox(tile))) continue;
       if (tile.strokes.some((s) => s.id === stroke.id)) continue;
+      const worldSize = TILE_PX / scale;
       if (stroke.id > tile.maxId) {
         tile.strokes.push(stroke);
         tile.maxId = stroke.id;
-        const worldSize = TILE_PX / scale;
-        drawStrokeIntoRect(
-          tile.canvas.getContext('2d'),
-          stroke,
-          tile.x * worldSize,
-          tile.y * worldSize,
-          scale,
-        );
+        tile.localEchoes = computeLocalBuriedEchoes(tile.strokes, tile.z, worldSize);
+        if (partitionExcavation(tile.strokes, tile.z).hasBuried) {
+          renderTile(tile);
+        } else {
+          drawStrokeIntoRect(
+            tile.canvas.getContext('2d'),
+            stroke,
+            tile.x * worldSize,
+            tile.y * worldSize,
+            scale,
+          );
+        }
       } else {
         tile.strokes.push(stroke);
         tile.strokes.sort((a, b) => a.id - b.id);
+        tile.localEchoes = computeLocalBuriedEchoes(tile.strokes, tile.z, worldSize);
         renderTile(tile);
       }
       changed = true;
@@ -252,6 +293,9 @@ export function createTileStore(onTileReady) {
       const before = tile.strokes.length;
       tile.strokes = tile.strokes.filter((s) => !idSet.has(s.id));
       if (tile.strokes.length !== before) {
+        const worldSize = TILE_PX / (2 ** tile.z);
+        tile.serverEchoes = [];
+        tile.localEchoes = computeLocalBuriedEchoes(tile.strokes, tile.z, worldSize);
         renderTile(tile);
         changed = true;
       }
@@ -274,6 +318,7 @@ export function createTileStore(onTileReady) {
         if (tile.strokes.some((s) => s.id === stroke.id)) continue;
         tile.strokes.push(stroke);
         tile.strokes.sort((a, b) => a.id - b.id);
+        tile.localEchoes = computeLocalBuriedEchoes(tile.strokes, tile.z, TILE_PX / scale);
         renderTile(tile);
         changed = true;
       }
@@ -295,6 +340,28 @@ export function createTileStore(onTileReady) {
     return Array.from(map.values());
   }
 
+  function getVisibleEchoes(camera, vw, vh) {
+    if (canvasId == null) return [];
+    const z = camera.tileZoom();
+    const tileWorld = TILE_PX / (2 ** z);
+    const tl = camera.screenToWorld(0, 0, vw, vh);
+    const br = camera.screenToWorld(vw, vh, vw, vh);
+    const x0 = Math.floor(tl.x / tileWorld);
+    const x1 = Math.floor(br.x / tileWorld);
+    const y0 = Math.floor(tl.y / tileWorld);
+    const y1 = Math.floor(br.y / tileWorld);
+    const out = [];
+    for (let ty = y0; ty <= y1; ty++) {
+      for (let tx = x0; tx <= x1; tx++) {
+        const tile = tiles.get(tileKey(canvasId, z, tx, ty));
+        if (!tile) continue;
+        if (tile.serverEchoes.length > 0) out.push(...tile.serverEchoes);
+        if (tile.localEchoes.length > 0) out.push(...tile.localEchoes);
+      }
+    }
+    return out;
+  }
+
   return {
     setCanvasId,
     drawVisible,
@@ -302,5 +369,6 @@ export function createTileStore(onTileReady) {
     applyRemove,
     applyRestore,
     getLoadedStrokes,
+    getVisibleEchoes,
   };
 }

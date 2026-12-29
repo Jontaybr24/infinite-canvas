@@ -127,6 +127,24 @@ export function commitBudget(dbCtx, plan) {
   dbCtx.stmts.upsertBudget.run(ip.key, ip.inkLeft, ip.inkAt, ip.day, ip.dayStrokes, ip.dayBytes);
 }
 
+export function refundBudgetInk(dbCtx, sessionId, ipKey, inkAmount, nowMs, limits) {
+  if (!(inkAmount > 0)) return;
+  const mult = limits.IP_MULTIPLIER;
+  const sMaxInk = limits.INK_MAX_SESSION;
+  const sRefill = limits.INK_REFILL_PER_SEC;
+
+  if (dbCtx.stmts.getBudget.get(`s:${sessionId}`)) {
+    const s = readBucket(dbCtx.stmts, `s:${sessionId}`, sMaxInk, sRefill, nowMs);
+    const nextInk = Math.min(sMaxInk, s.inkLeft + inkAmount);
+    dbCtx.stmts.upsertBudget.run(`s:${sessionId}`, nextInk, nowMs, s.day, s.dayStrokes, s.dayBytes);
+  }
+  if (dbCtx.stmts.getBudget.get(`i:${ipKey}`)) {
+    const ip = readBucket(dbCtx.stmts, `i:${ipKey}`, sMaxInk * mult, sRefill * mult, nowMs);
+    const nextInk = Math.min(sMaxInk * mult, ip.inkLeft + inkAmount);
+    dbCtx.stmts.upsertBudget.run(`i:${ipKey}`, nextInk, nowMs, ip.day, ip.dayStrokes, ip.dayBytes);
+  }
+}
+
 // In-memory token bucket for stroke rate limiting (4/s, burst 10 for session; 3x for IP).
 export function createRateLimiter(limits) {
   const buckets = new Map();
