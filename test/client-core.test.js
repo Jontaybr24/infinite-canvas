@@ -828,8 +828,9 @@ test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across 
     { minx: 9000, maxx: 9100, miny: 9000, maxy: 9100, score: 0.9, reason: 'shape', drawZ: 0 },
   ];
   const countBlurred = blurrer.applyBlur(stage.ctx, stageCanvas, regions, cam, 1000, 800, 1);
-  assert.equal(countBlurred, 1, 'overlapping visible regions should merge into one blurred pass while off-screen skips');
-  assert.ok(stage.ops.some((op) => op[0] === 'drawImage'), 'blur pass must draw veiled scratch back to stage');
+  assert.equal(countBlurred, 1, 'overlapping visible regions should merge into one seamless patch while off-screen skips');
+  assert.ok(stage.ops.some((op) => op[0] === 'drawImage'), 'seamless patch must draw background-matched canvas back to stage');
+  assert.equal(stage.ops.some((op) => op[0] === 'fillText'), false, 'seamless hiding must draw no Safe mode text badge');
 
   // Scale-responsive veil visibility: hidden at native scale, 0 when tiny speck or zoomed deep inside
   const macroRegion = { minx: -5000, maxx: 5000, miny: -5000, maxy: 5000, drawZ: -5, strokeIds: [1] };
@@ -840,14 +841,19 @@ test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across 
   cam.setView(0, 0, -1);
   assert.equal(computeVeilVisibility(macroRegion, cam, 1000, 800), 0, 'veil fades out when zoomed deep inside');
 
-  // Nested finer SFW stroke inside a veiled macro NSFW region renders crisply on top of the veil
-  cam.setView(0, 0, -3.5); // zoomPast = 1.5 -> macro veil still active, nested z=-1 SFW stroke visible
+  // Both nested finer SFW strokes AND same-zoom overlapping SFW strokes stay intact on top of the patch
+  cam.setView(0, 0, -3.5);
   const nestedStage = createStubCtx();
-  const sfwInside = makeStroke([[0, 0], [80, 40], [160, 0]], { q: 1 / (8 * (2 ** -1)), color: '#0ea5e9' });
-  blurrer.applyBlur(nestedStage.ctx, stageCanvas, [macroRegion], cam, 1000, 800, 1, () => [sfwInside]);
+  const sfwNested = makeStroke([[0, 0], [80, 40], [160, 0]], { q: 1 / (8 * (2 ** -1)), color: '#0ea5e9' });
+  const sfwSameZoom = makeStroke([[-2000, 0], [2000, 500]], { q: 1 / (8 * (2 ** -5)), color: '#22c55e' });
+  blurrer.applyBlur(nestedStage.ctx, stageCanvas, [macroRegion], cam, 1000, 800, 1, () => [sfwNested, sfwSameZoom]);
   assert.ok(
     nestedStage.ops.some((op) => op[0] === 'set' && op[1] === 'strokeStyle' && op[2] === '#0ea5e9'),
-    'nested finer SFW stroke must render unblurred on top of a coarser NSFW veil',
+    'nested finer SFW stroke must render intact on top of a coarser hidden region',
+  );
+  assert.ok(
+    nestedStage.ops.some((op) => op[0] === 'set' && op[1] === 'strokeStyle' && op[2] === '#22c55e'),
+    'same-zoom neighboring/overlapping SFW stroke must render intact on top of the seamless patch',
   );
 
   blurrer.trimMemory();

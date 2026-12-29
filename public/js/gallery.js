@@ -72,7 +72,7 @@ function paintPreviewCard(card) {
   }
 
   if (nsfwEnabled && regions.length > 0) {
-    blurrer.blurPreview(ctx, canvasEl, regions, ox, oy, zoom);
+    blurrer.blurPreview(ctx, canvasEl, regions, ox, oy, zoom, decoded);
   }
 }
 

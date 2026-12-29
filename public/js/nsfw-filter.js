@@ -1,4 +1,4 @@
-// Client-side NSFW content filter: scale-aware clustering, preference toggle, and zoom-proof gradient veil.
+// Client-side NSFW content filter: scale-aware clustering, seamless background-matched hiding, and SFW preservation.
 
 import { backgroundAt } from '../shared/background.js';
 import { drawZoomFromQ } from '../shared/codec.js';
@@ -13,7 +13,7 @@ import { detectProfanityRegions } from './nsfw-text.js';
 
 export const NSFW_STORAGE_KEY = 'ic_nsfw_filter';
 const DETECTION_THRESHOLD = 0.72;
-const VEIL_GRID = 10;
+const BG_PATCH_GRID = 16;
 
 export function loadNsfwFilterPref(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
   try {
@@ -113,9 +113,12 @@ function clusterByScaleAndSpace(items) {
     const contained = (it.minx >= o.minx && it.maxx <= o.maxx && it.miny >= o.miny && it.maxy <= o.maxy)
       || (o.minx >= it.minx && o.maxx <= it.maxx && o.miny >= it.miny && o.maxy <= it.maxy);
     const extRatio = Math.max(it.extent, o.extent) / Math.max(Math.min(it.extent, o.extent), 1e-6);
-    if (!contained && extRatio > 14) return;
-    const pairPad = Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4)
+    if (!contained && !it.isDot && !o.isDot && extRatio > 14) return;
+    let pairPad = Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4)
       + Math.max(it.width, o.width) * 1.25;
+    if (it.isDot || o.isDot) {
+      pairPad = Math.max(pairPad, Math.max(it.extent, o.extent) * 0.5);
+    }
     if (
       contained
       || (
@@ -154,7 +157,7 @@ function clusterByScaleAndSpace(items) {
           if (dz === 0) {
             let own = bucket;
             if (!own) { own = []; grid.set(key, own); }
-            if (own.length < 48) own.push(i);
+            if (own.length < 256) own.push(i);
           }
         }
       }
@@ -299,7 +302,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
       continue;
     }
 
-    if (feats.length >= 3 && feats.length <= 64) {
+    if (feats.length >= 3 && feats.length <= 160) {
       const textHits = detectProfanityRegions(feats);
       for (let ti = 0; ti < textHits.length; ti++) {
         const th = textHits[ti];
@@ -412,21 +415,21 @@ export function createNsfwBlurrer(opts = {}) {
     return c;
   });
 
-  let veilCanvas = null;
-  let veilImg = null;
+  let patchCanvas = null;
+  let patchImg = null;
   let cachedVersion = -1;
   let cachedCanvasId = null;
   let cachedViewKey = '';
   let cachedRegions = [];
 
-  function ensureVeilCanvas() {
-    if (!veilCanvas) veilCanvas = makeCanvas(VEIL_GRID, VEIL_GRID);
-    if (veilCanvas.width !== VEIL_GRID || veilCanvas.height !== VEIL_GRID) {
-      veilCanvas.width = VEIL_GRID;
-      veilCanvas.height = VEIL_GRID;
-      veilImg = null;
+  function ensurePatchCanvas() {
+    if (!patchCanvas) patchCanvas = makeCanvas(BG_PATCH_GRID, BG_PATCH_GRID);
+    if (patchCanvas.width !== BG_PATCH_GRID || patchCanvas.height !== BG_PATCH_GRID) {
+      patchCanvas.width = BG_PATCH_GRID;
+      patchCanvas.height = BG_PATCH_GRID;
+      patchImg = null;
     }
-    return veilCanvas;
+    return patchCanvas;
   }
 
   function updateRegions(canvasId, strokeVersion, getRecords, camera, vw, vh) {
@@ -464,58 +467,43 @@ export function createNsfwBlurrer(opts = {}) {
     return cachedRegions;
   }
 
-  // Paint a zoom-proof, gradient-matched frosted veil: samples the canvas's own backgroundAt() field
-  // across the screen rect and blends a subtle soft ink-tinted mist with zero stroke geometry leaked.
-  // The 100% opaque core covers the entire padded drawing bbox (and extends flush to any clipped
-  // viewport edge), while the feathered fade sits strictly OUTSIDE the core so no strokes leak at edges.
-  function paintGradientVeil(ctx, rect, sampleBgFn, showBadge) {
-    const { x: rx, y: ry, w: rw, h: rh, tint, alpha: veilAlpha = 1, feather = 16 } = rect;
-    if (veilAlpha <= 0.01) return;
-    const vc = ensureVeilCanvas();
-    const vctx = vc.getContext('2d');
-    const [tr, tg, tb] = tint || [100, 116, 139];
-    let lumSum = 0;
+  // Paint a completely seamless, text-free background-matched patch over the flagged region
+  // so hidden content looks as though it was never drawn (no badge, no tint, no visible box).
+  function paintSeamlessBgPatch(ctx, rect, sampleBgFn) {
+    const { x: rx, y: ry, w: rw, h: rh, alpha: patchAlpha = 1, feather = 12 } = rect;
+    if (patchAlpha <= 0.01) return;
+    const pc = ensurePatchCanvas();
+    const pctx = pc.getContext('2d');
 
-    if (typeof vctx.createImageData === 'function' && typeof vctx.putImageData === 'function') {
-      if (!veilImg) veilImg = vctx.createImageData(VEIL_GRID, VEIL_GRID);
-      const data = veilImg && veilImg.data;
+    if (typeof pctx.createImageData === 'function' && typeof pctx.putImageData === 'function') {
+      if (!patchImg) patchImg = pctx.createImageData(BG_PATCH_GRID, BG_PATCH_GRID);
+      const data = patchImg && patchImg.data;
       if (data) {
         let p = 0;
-        for (let gy = 0; gy < VEIL_GRID; gy++) {
-          const sy = ry + ((gy + 0.5) / VEIL_GRID) * rh;
-          for (let gx = 0; gx < VEIL_GRID; gx++) {
-            const sx = rx + ((gx + 0.5) / VEIL_GRID) * rw;
+        for (let gy = 0; gy < BG_PATCH_GRID; gy++) {
+          const sy = ry + ((gy + 0.5) / BG_PATCH_GRID) * rh;
+          for (let gx = 0; gx < BG_PATCH_GRID; gx++) {
+            const sx = rx + ((gx + 0.5) / BG_PATCH_GRID) * rw;
             const [br, bg, bb] = sampleBgFn(sx, sy);
-            // Smooth gentle radial mist weight strongest in the center, melting to exact canvas bg at edges
-            const nx = (gx + 0.5) / VEIL_GRID - 0.5;
-            const ny = (gy + 0.5) / VEIL_GRID - 0.5;
-            const dist = Math.min(1, Math.hypot(nx, ny) * 1.65);
-            const mist = 0.14 * (1 - dist * dist);
-            const rr = Math.round(br * (1 - mist) + tr * mist);
-            const gg = Math.round(bg * (1 - mist) + tg * mist);
-            const bb2 = Math.round(bb * (1 - mist) + tb * mist);
-            data[p++] = rr;
-            data[p++] = gg;
-            data[p++] = bb2;
+            data[p++] = br;
+            data[p++] = bg;
+            data[p++] = bb;
             data[p++] = 255;
-            lumSum += (0.2126 * br + 0.7152 * bg + 0.0722 * bb) / 255;
           }
         }
-        vctx.putImageData(veilImg, 0, 0);
+        pctx.putImageData(patchImg, 0, 0);
       }
     } else {
       const [br, bg, bb] = sampleBgFn(rx + rw * 0.5, ry + rh * 0.5);
-      lumSum = ((0.2126 * br + 0.7152 * bg + 0.0722 * bb) / 255) * VEIL_GRID * VEIL_GRID;
-      vctx.fillStyle = `rgb(${Math.round(br * 0.9 + tr * 0.1)}, ${Math.round(bg * 0.9 + tg * 0.1)}, ${Math.round(bb * 0.9 + tb * 0.1)})`;
-      vctx.fillRect(0, 0, VEIL_GRID, VEIL_GRID);
+      pctx.fillStyle = `rgb(${br}, ${bg}, ${bb})`;
+      pctx.fillRect(0, 0, BG_PATCH_GRID, BG_PATCH_GRID);
     }
 
-    const avgLum = lumSum / (VEIL_GRID * VEIL_GRID);
-    const f = Math.min(feather, rw * 0.22, rh * 0.22);
-    const steps = f >= 6
+    const f = Math.min(feather, rw * 0.2, rh * 0.2);
+    const steps = f >= 5
       ? [
-        { k: 0, alpha: 0.38 },
-        { k: 0.5, alpha: 0.74 },
+        { k: 0, alpha: 0.4 },
+        { k: 0.5, alpha: 0.78 },
         { k: 1.0, alpha: 1.0 },
       ]
       : [{ k: 0, alpha: 1.0 }];
@@ -531,10 +519,9 @@ export function createNsfwBlurrer(opts = {}) {
       const cy0 = ry + inT;
       const cw = Math.max(1, rw - inL - inR);
       const ch = Math.max(1, rh - inT - inB);
-      // Keep corner radius small on the opaque core (<= corePad) so corners never cut into strokes
       const rad = (rect.clampL || rect.clampR || rect.clampT || rect.clampB)
         ? 0
-        : Math.min(st.k >= 1 ? 12 : 22, cw * 0.15, ch * 0.15);
+        : Math.min(st.k >= 1 ? 10 : 18, cw * 0.14, ch * 0.14);
 
       ctx.save();
       ctx.imageSmoothingEnabled = true;
@@ -547,33 +534,8 @@ export function createNsfwBlurrer(opts = {}) {
         ctx.rect(cx0, cy0, cw, ch);
         ctx.clip();
       }
-      ctx.globalAlpha = st.alpha * veilAlpha;
-      ctx.drawImage(vc, 0, 0, VEIL_GRID, VEIL_GRID, rx, ry, rw, rh);
-      ctx.restore();
-    }
-
-    if (showBadge && veilAlpha >= 0.5 && rw >= 120 && rh >= 52) {
-      const cx = rx + rw * 0.5;
-      const cy = ry + rh * 0.5;
-      const label = 'Safe mode \u00b7 Hidden';
-      const darkBg = avgLum < 0.45;
-      ctx.save();
-      ctx.globalAlpha = Math.min(1, (veilAlpha - 0.35) / 0.65);
-      ctx.font = '600 11px ui-monospace, "SF Mono", Menlo, monospace';
-      const measured = typeof ctx.measureText === 'function' ? ctx.measureText(label) : null;
-      const twText = measured && Number.isFinite(measured.width) ? measured.width : 112;
-      const pw = twText + 20;
-      const ph = 24;
-      traceRoundedRect(ctx, cx - pw * 0.5, cy - ph * 0.5, pw, ph, 12);
-      ctx.fillStyle = darkBg ? 'rgba(248, 250, 252, 0.14)' : 'rgba(15, 23, 42, 0.08)';
-      ctx.fill();
-      ctx.strokeStyle = darkBg ? 'rgba(248, 250, 252, 0.24)' : 'rgba(15, 23, 42, 0.16)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = darkBg ? 'rgba(241, 245, 249, 0.82)' : 'rgba(15, 23, 42, 0.62)';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, cx, cy + 0.5);
+      ctx.globalAlpha = st.alpha * patchAlpha;
+      ctx.drawImage(pc, 0, 0, BG_PATCH_GRID, BG_PATCH_GRID, rx, ry, rw, rh);
       ctx.restore();
     }
   }
@@ -581,7 +543,7 @@ export function createNsfwBlurrer(opts = {}) {
   function applyBlur(ctx, _stageCanvas, regions, camera, vw, vh, _dpr, getStrokeRecords) {
     if (!regions || regions.length === 0) return 0;
     const screenRects = [];
-    const activeRegions = [];
+    const activeWorldBoxes = [];
     const flaggedIds = new Set();
 
     for (let i = 0; i < regions.length; i++) {
@@ -593,8 +555,8 @@ export function createNsfwBlurrer(opts = {}) {
       const br = camera.worldToScreen(r.maxx, r.maxy, vw, vh);
       const rawW = br.x - tl.x;
       const rawH = br.y - tl.y;
-      const corePad = Math.max(16, Math.min(48, Math.max(rawW, rawH) * 0.08));
-      const feather = Math.max(14, Math.min(34, Math.max(rawW, rawH) * 0.08));
+      const corePad = Math.max(12, Math.min(36, Math.max(rawW, rawH) * 0.06));
+      const feather = Math.max(10, Math.min(26, Math.max(rawW, rawH) * 0.06));
       const totalPad = corePad + feather;
 
       const ux0 = tl.x - totalPad;
@@ -612,7 +574,6 @@ export function createNsfwBlurrer(opts = {}) {
         y: y0,
         w: x1 - x0,
         h: y1 - y0,
-        tint: r.tint,
         alpha,
         feather,
         clampL: ux0 < 0,
@@ -620,7 +581,14 @@ export function createNsfwBlurrer(opts = {}) {
         clampT: uy0 < 0,
         clampB: uy1 > vh,
       });
-      activeRegions.push(r);
+
+      const worldPad = totalPad / Math.max(camera.zoom, 1e-9);
+      activeWorldBoxes.push({
+        minx: r.minx - worldPad,
+        maxx: r.maxx + worldPad,
+        miny: r.miny - worldPad,
+        maxy: r.maxy + worldPad,
+      });
       if (r.strokeIds) {
         for (let k = 0; k < r.strokeIds.length; k++) flaggedIds.add(r.strokeIds[k]);
       }
@@ -633,52 +601,64 @@ export function createNsfwBlurrer(opts = {}) {
       return backgroundAt(w.x, w.y, camera.zoom);
     };
     for (let i = 0; i < merged.length; i++) {
-      paintGradientVeil(ctx, merged[i], sampleBg, true);
+      paintSeamlessBgPatch(ctx, merged[i], sampleBg);
     }
 
-    // Preserve finer SFW drawings nested inside a coarser veiled NSFW region so zooming into
-    // SFW art within a hidden drawing keeps that SFW art sharp and completely unblurred.
+    // Re-draw every non-flagged SFW stroke overlapping the erased patch (clipped to the patch rects)
+    // so neighboring or overlapping SFW drawings remain 100% intact with zero overlap artifacts.
     if (typeof getStrokeRecords === 'function') {
       const viewTl = camera.screenToWorld(0, 0, vw, vh);
       const viewBr = camera.screenToWorld(vw, vh, vw, vh);
       const originX = camera.x - (vw * 0.5) / camera.zoom;
       const originY = camera.y - (vh * 0.5) / camera.zoom;
-      const nestedSfw = [];
+      const sfwToRestore = [];
 
       for (const rec of getStrokeRecords()) {
         if (!rec || flaggedIds.has(rec.id)) continue;
         const b = rec._bbox;
         if (!b) continue;
         if (b.maxx < viewTl.x || b.minx > viewBr.x || b.maxy < viewTl.y || b.miny > viewBr.y) continue;
-        if (b.extent * camera.zoom < 3.5) continue;
+        if (b.extent * camera.zoom < 1.5) continue;
         const dz = rec.q > 0 ? Math.log2(drawZoomFromQ(rec.q)) : 0;
+        // Skip giant macro strokes that are already gradient-shifted in the tile layer
+        if (rec.cover && camera.z - dz >= 1.5 && rec.width * camera.zoom >= 20) continue;
 
-        for (let ri = 0; ri < activeRegions.length; ri++) {
-          const r = activeRegions[ri];
-          if (dz < (r.drawZ ?? 0) + 1.5) continue;
-          if (b.maxx >= r.minx && b.minx <= r.maxx && b.maxy >= r.miny && b.miny <= r.maxy) {
-            nestedSfw.push(rec);
+        for (let bi = 0; bi < activeWorldBoxes.length; bi++) {
+          const wb = activeWorldBoxes[bi];
+          if (b.maxx >= wb.minx && b.minx <= wb.maxx && b.maxy >= wb.miny && b.miny <= wb.maxy) {
+            sfwToRestore.push(rec);
             break;
           }
         }
       }
 
-      if (nestedSfw.length > 0) {
-        nestedSfw.sort((a, b) => a.id - b.id);
-        for (let i = 0; i < nestedSfw.length; i++) {
-          drawStrokeIntoRect(ctx, nestedSfw[i], originX, originY, camera.zoom);
+      if (sfwToRestore.length > 0) {
+        sfwToRestore.sort((a, b) => a.id - b.id);
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i < merged.length; i++) {
+          const m = merged[i];
+          ctx.rect(m.x, m.y, m.w, m.h);
         }
+        ctx.clip();
+        for (let i = 0; i < sfwToRestore.length; i++) {
+          drawStrokeIntoRect(ctx, sfwToRestore[i], originX, originY, camera.zoom);
+        }
+        ctx.restore();
       }
     }
 
     return merged.length;
   }
 
-  function blurPreview(ctx, canvasEl, regions, originX, originY, zoom) {
+  function blurPreview(ctx, canvasEl, regions, originX, originY, zoom, allStrokes = null) {
     if (!regions || regions.length === 0) return 0;
     const w = canvasEl.width;
     const h = canvasEl.height;
     const rects = [];
+    const flaggedIds = new Set();
+    const worldBoxes = [];
+
     for (let i = 0; i < regions.length; i++) {
       const r = regions[i];
       const x0 = (r.minx - originX) * zoom;
@@ -688,8 +668,8 @@ export function createNsfwBlurrer(opts = {}) {
       const rawW = x1 - x0;
       const rawH = y1 - y0;
       if (rawW < 3 && rawH < 3) continue;
-      const corePad = Math.max(10, Math.min(24, Math.max(rawW, rawH) * 0.08));
-      const feather = Math.max(8, Math.min(20, Math.max(rawW, rawH) * 0.08));
+      const corePad = Math.max(8, Math.min(20, Math.max(rawW, rawH) * 0.06));
+      const feather = Math.max(6, Math.min(16, Math.max(rawW, rawH) * 0.06));
       const totalPad = corePad + feather;
       const ux0 = x0 - totalPad;
       const uy0 = y0 - totalPad;
@@ -705,7 +685,6 @@ export function createNsfwBlurrer(opts = {}) {
         y: cy0,
         w: cx1 - cx0,
         h: cy1 - cy0,
-        tint: r.tint,
         alpha: 1,
         feather,
         clampL: ux0 < 0,
@@ -713,19 +692,44 @@ export function createNsfwBlurrer(opts = {}) {
         clampT: uy0 < 0,
         clampB: uy1 > h,
       });
+      const wp = totalPad / Math.max(zoom, 1e-9);
+      worldBoxes.push({ minx: r.minx - wp, maxx: r.maxx + wp, miny: r.miny - wp, maxy: r.maxy + wp });
+      if (r.strokeIds) {
+        for (let k = 0; k < r.strokeIds.length; k++) flaggedIds.add(r.strokeIds[k]);
+      }
     }
     if (rects.length === 0) return 0;
     const merged = mergeScreenRects(rects);
     const whiteBg = () => [255, 255, 255];
     for (let i = 0; i < merged.length; i++) {
-      paintGradientVeil(ctx, merged[i], whiteBg, false);
+      paintSeamlessBgPatch(ctx, merged[i], whiteBg);
+    }
+
+    if (Array.isArray(allStrokes) && allStrokes.length > 0) {
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < merged.length; i++) {
+        const m = merged[i];
+        ctx.rect(m.x, m.y, m.w, m.h);
+      }
+      ctx.clip();
+      for (let i = 0; i < allStrokes.length; i++) {
+        const s = allStrokes[i];
+        if (!s || flaggedIds.has(s.id)) continue;
+        const b = s._bbox;
+        if (b && !worldBoxes.some((wb) => b.maxx >= wb.minx && b.minx <= wb.maxx && b.maxy >= wb.miny && b.miny <= wb.maxy)) {
+          continue;
+        }
+        drawStrokeIntoRect(ctx, s, originX, originY, zoom);
+      }
+      ctx.restore();
     }
     return merged.length;
   }
 
   function trimMemory() {
-    if (veilCanvas) { veilCanvas.width = 0; veilCanvas.height = 0; veilCanvas = null; }
-    veilImg = null;
+    if (patchCanvas) { patchCanvas.width = 0; patchCanvas.height = 0; patchCanvas = null; }
+    patchImg = null;
   }
 
   function invalidate() {
