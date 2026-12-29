@@ -217,6 +217,7 @@ function makeRecord(raw) {
 export function createStrokeStore() {
   const map = new Map(); // strokeId -> compact record
   let approxBytes = 0;
+  let version = 0;
 
   function retain(rawStroke) {
     let rec = map.get(rawStroke.id);
@@ -224,6 +225,7 @@ export function createStrokeStore() {
       rec = makeRecord(rawStroke);
       map.set(rec.id, rec);
       approxBytes += rec._bytes;
+      version++;
     } else if (rawStroke.cover && (!rec.cover || rawStroke.cover.fineZ > rec.cover.fineZ)) {
       rec.cover = rawStroke.cover;
     }
@@ -245,6 +247,7 @@ export function createStrokeStore() {
     if (rec._refs <= 0) {
       map.delete(id);
       approxBytes = Math.max(0, approxBytes - rec._bytes);
+      version++;
     }
   }
 
@@ -287,6 +290,7 @@ export function createStrokeStore() {
   function clear() {
     map.clear();
     approxBytes = 0;
+    version++;
   }
 
   function getStats() {
@@ -300,6 +304,9 @@ export function createStrokeStore() {
     releaseList,
     get,
     has,
+    values: () => map.values(),
+    getVersion: () => version,
+    size: () => map.size,
     materializeAll,
     clear,
     getStats,

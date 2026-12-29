@@ -5,6 +5,7 @@ import { createRenderer } from './renderer.js';
 import { createInput } from './input.js';
 import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
+import { bindNsfwToggle } from './nsfw-filter.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -13,6 +14,7 @@ const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const galleryLink = document.getElementById('gallery-link');
 const liveLink = document.getElementById('live-link');
+const nsfwToggle = document.getElementById('nsfw-toggle');
 
 const match = window.location.pathname.match(/\/(\d+)$/);
 const canvasId = match ? Number(match[1]) : null;
@@ -21,6 +23,10 @@ const camera = createCamera();
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
+
+const nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
+  renderer.setNsfwFilterEnabled(enabled);
+});
 
 const coordsHud = coordsWrap ? createCoordsHud(coordsWrap, camera, renderer) : null;
 let glintClickEnabled = true;
@@ -42,6 +48,7 @@ function updateContrast() {
   if (depthHud) depthHud.updateContrast(darkLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkRight);
   if (liveLink) liveLink.classList.toggle('on-dark', darkRight);
+  if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkRight);
 }
 
 renderer.setContrastHandler(updateContrast);
@@ -95,6 +102,7 @@ async function init() {
     camera,
     renderer,
     setGlintClickEnabled(v) { glintClickEnabled = Boolean(v); },
+    setNsfwFilterEnabled(v) { nsfwCtl.setEnabled(Boolean(v), false); },
   };
   window.dispatchEvent(new CustomEvent('canvasviewer:ready', { detail: window.__canvasViewer }));
 }

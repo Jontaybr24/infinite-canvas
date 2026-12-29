@@ -14,7 +14,13 @@
         <p class="gallery-kicker">Archive // Completed Canvases</p>
         <h1>Gallery</h1>
       </div>
-      <a class="nav-link ui-adaptive" href="/">Live canvas</a>
+      <div class="gallery-actions">
+        <button id="nsfw-toggle" class="nav-link nav-toggle ui-adaptive active" type="button" aria-pressed="true" title="NSFW blur filter is on (click to turn off)">
+          <span class="nav-toggle-dot" aria-hidden="true"></span>
+          <span class="nav-toggle-label">Safe: On</span>
+        </button>
+        <a class="nav-link ui-adaptive" href="/">Live canvas</a>
+      </div>
     </header>
     <p id="gallery-empty" class="hidden">No completed canvases yet.</p>
     <div id="gallery-list" class="gallery-list"></div>

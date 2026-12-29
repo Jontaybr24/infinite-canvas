@@ -28,6 +28,12 @@ import {
   shiftedMacroRgb,
   srgbToOklch,
 } from '../public/js/macro-shift.js';
+import {
+  analyzeStrokesForNsfw,
+  createNsfwBlurrer,
+  loadNsfwFilterPref,
+  saveNsfwFilterPref,
+} from '../public/js/nsfw-filter.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 
 function createStubCtx() {
@@ -600,6 +606,203 @@ test('tileStore allocates zero bitmaps for empty tiles, synthesizes complete chi
   cam.setView(0, 0, -0.25);
   const outTargets = planPrefetchTargets(cam, 0, -1, 0, -1, 0, 800, 600, { x: 0, y: 0, z: 0, t: 0 }, 100);
   assert.ok(outTargets.some((t) => t.z === -1), 'should prefetch z-1 on zoom-out');
+});
+
+test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across scales & rotations, avoids innocent drawings, and blurs cleanly', () => {
+  // Preference storage defaults to ON
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  assert.equal(loadNsfwFilterPref(fakeStorage), true, 'NSFW filter must default ON');
+  saveNsfwFilterPref(false, fakeStorage);
+  assert.equal(loadNsfwFilterPref(fakeStorage), false);
+  saveNsfwFilterPref(true, fakeStorage);
+  assert.equal(loadNsfwFilterPref(fakeStorage), true);
+
+  let nextId = 1;
+  const makeStroke = (pts, opts = {}) => {
+    const scale = opts.scale ?? 1;
+    const angle = opts.angle ?? 0;
+    const tx = opts.tx ?? 0;
+    const ty = opts.ty ?? 0;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const xform = pts.map(([x, y]) => ({
+      x: tx + (x * c - y * s) * scale,
+      y: ty + (x * s + y * c) * scale,
+      p: 0.6,
+    }));
+    let minx = Infinity; let maxx = -Infinity; let miny = Infinity; let maxy = -Infinity;
+    for (const p of xform) {
+      if (p.x < minx) minx = p.x;
+      if (p.x > maxx) maxx = p.x;
+      if (p.y < miny) miny = p.y;
+      if (p.y > maxy) maxy = p.y;
+    }
+    const width = (opts.width ?? 4) * scale;
+    const q = opts.q ?? (0.125 * scale);
+    return {
+      id: nextId++,
+      brush: 'pen',
+      color: opts.color ?? '#18181b',
+      opacity: 1,
+      width,
+      seed: 1,
+      ox: xform[0].x,
+      oy: xform[0].y,
+      q,
+      nsfw: Boolean(opts.nsfw),
+      _pts: xform,
+      _bbox: { minx, maxx, miny, maxy, extent: Math.max(maxx - minx, maxy - miny) },
+    };
+  };
+
+  const circlePts = (cx, cy, r, steps = 24) => {
+    const out = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+    }
+    return out;
+  };
+
+  // 1) Multi-stroke phallic shape at 0 deg, 45 deg, and deep zoom z=+4 (scale 1/16)
+  const buildMultiPhallic = (opts) => [
+    makeStroke(circlePts(-22, 0, 20), opts),
+    makeStroke(circlePts(22, 0, 20), opts),
+    makeStroke([
+      [-14, -10], [-14, -85], [-10, -102], [0, -108], [10, -102], [14, -85], [14, -10],
+    ], opts),
+  ];
+  assert.ok(analyzeStrokesForNsfw(buildMultiPhallic({ tx: 0, ty: 0 })).length >= 1, 'should detect upright multi-stroke phallic');
+  assert.ok(analyzeStrokesForNsfw(buildMultiPhallic({ tx: 200, ty: -100, angle: 0.9 })).length >= 1, 'should detect rotated multi-stroke phallic');
+  assert.ok(analyzeStrokesForNsfw(buildMultiPhallic({ tx: 5, ty: 5, scale: 1 / 16, angle: 2.1 })).length >= 1, 'should detect zoomed-in multi-stroke phallic');
+
+  // 2) Single-stroke continuous phallic outline (with twin-lobe bottom cleft)
+  const singleOutline = [
+    [0, 12], [-14, 24], [-34, 22], [-42, 6], [-36, -12], [-16, -16],
+    [-16, -95], [-10, -114], [0, -120], [10, -114], [16, -95],
+    [16, -16], [36, -12], [42, 6], [34, 22], [14, 24], [0, 12],
+  ];
+  assert.ok(
+    analyzeStrokesForNsfw([makeStroke(singleOutline, { angle: 0.4 })]).length >= 1,
+    'should detect single-stroke phallic silhouette',
+  );
+
+  // 3) Explicit twin domes with centered inner dots (not a face)
+  const twinDomes = [
+    makeStroke(circlePts(-34, 0, 32)),
+    makeStroke(circlePts(34, 0, 32)),
+    makeStroke([[-34, 0], [-33, 1]]),
+    makeStroke([[34, 0], [35, 1]]),
+  ];
+  assert.ok(analyzeStrokesForNsfw(twinDomes).length >= 1, 'should detect explicit twin domes with inner dots');
+
+  // 4) Swastika symbol (2 crossed hooked Z-strokes, upright & rotated 45 deg)
+  const swastika = [
+    makeStroke([[50, -50], [0, -50], [0, 50], [-50, 50]], { angle: 0.78 }),
+    makeStroke([[-50, -50], [-50, 0], [50, 0], [50, 50]], { angle: 0.78 }),
+  ];
+  assert.ok(analyzeStrokesForNsfw(swastika).length >= 1, 'should detect rotated swastika symbol');
+
+  // 5) Block-letter profanity ("FUCK")
+  const blockFuck = [
+    // F
+    makeStroke([[0, 0], [0, 60]]),
+    makeStroke([[0, 0], [36, 0]]),
+    makeStroke([[0, 28], [28, 28]]),
+    // U
+    makeStroke([[56, 0], [56, 54], [64, 60], [84, 60], [92, 54], [92, 0]]),
+    // C
+    makeStroke([[148, 6], [136, 0], [120, 0], [112, 12], [112, 48], [120, 60], [136, 60], [148, 54]]),
+    // K
+    makeStroke([[168, 0], [168, 60]]),
+    makeStroke([[202, 0], [168, 30], [202, 60]]),
+  ];
+  assert.ok(analyzeStrokesForNsfw(blockFuck).length >= 1, 'should detect block-letter profanity');
+
+  // 6) Explicitly flagged stroke
+  assert.equal(analyzeStrokesForNsfw([makeStroke([[0, 0], [30, 0]], { nsfw: true })]).length, 1);
+
+  // --- Negative / False-Positive Guards ---
+
+  // Smiley face (outer head circle + 2 eye circles with dots + smile arc)
+  const smiley = [
+    makeStroke(circlePts(0, 0, 80)),
+    makeStroke(circlePts(-26, -22, 16)),
+    makeStroke(circlePts(26, -22, 16)),
+    makeStroke([[-26, -22], [-25, -21]]),
+    makeStroke([[26, -22], [27, -21]]),
+    makeStroke([[-34, 22], [-16, 40], [0, 44], [16, 40], [34, 22]]),
+  ];
+  assert.equal(analyzeStrokesForNsfw(smiley).length, 0, 'smiley face must NOT be flagged');
+
+  // Stick figure
+  const stickFigure = [
+    makeStroke(circlePts(0, -70, 18)),
+    makeStroke([[0, -52], [0, 20]]),
+    makeStroke([[-42, -24], [42, -24]]),
+    makeStroke([[0, 20], [-28, 72]]),
+    makeStroke([[0, 20], [28, 72]]),
+  ];
+  assert.equal(analyzeStrokesForNsfw(stickFigure).length, 0, 'stick figure must NOT be flagged');
+
+  // Arrow
+  const arrow = [
+    makeStroke([[0, 80], [0, -60]]),
+    makeStroke([[-24, -32], [0, -60], [24, -32]]),
+  ];
+  assert.equal(analyzeStrokesForNsfw(arrow).length, 0, 'arrow must NOT be flagged');
+
+  // Tree / lollipop (single round canopy + straight trunk)
+  const tree = [
+    makeStroke(circlePts(0, -55, 36)),
+    makeStroke([[0, -19], [0, 65]]),
+  ];
+  assert.equal(analyzeStrokesForNsfw(tree).length, 0, 'tree/lollipop must NOT be flagged');
+
+  // Glasses (2 circles + short horizontal bridge between them)
+  const glasses = [
+    makeStroke(circlePts(-40, 0, 26)),
+    makeStroke(circlePts(40, 0, 26)),
+    makeStroke([[-14, 0], [14, 0]]),
+  ];
+  assert.equal(analyzeStrokesForNsfw(glasses).length, 0, 'glasses must NOT be flagged');
+
+  // Benign block-letter word ("HELLO")
+  const blockHello = [
+    makeStroke([[0, 0], [0, 60]]), makeStroke([[34, 0], [34, 60]]), makeStroke([[0, 30], [34, 30]]),
+    makeStroke([[54, 0], [54, 60]]), makeStroke([[54, 0], [88, 0]]), makeStroke([[54, 30], [80, 30]]), makeStroke([[54, 60], [88, 60]]),
+    makeStroke([[108, 0], [108, 60], [142, 60]]),
+    makeStroke([[162, 0], [162, 60], [196, 60]]),
+    makeStroke(circlePts(234, 30, 28)),
+  ];
+  assert.equal(analyzeStrokesForNsfw(blockHello).length, 0, 'benign word HELLO must NOT be flagged');
+
+  // Blurrer executes cleanly on stub canvases, merges overlapping regions, and zeroes scratch on trimMemory
+  const created = [];
+  const blurrer = createNsfwBlurrer({
+    makeCanvas: (w, h) => {
+      const c = { width: w, height: h, getContext: () => createStubCtx().ctx };
+      created.push(c);
+      return c;
+    },
+  });
+  const cam = createCamera();
+  const stage = createStubCtx();
+  const stageCanvas = { width: 1000, height: 800 };
+  const regions = [
+    { minx: -40, maxx: 40, miny: -80, maxy: 40, score: 0.9, reason: 'shape', drawZ: 0 },
+    { minx: 10, maxx: 90, miny: -40, maxy: 60, score: 0.9, reason: 'shape', drawZ: 0 },
+    { minx: 9000, maxx: 9100, miny: 9000, maxy: 9100, score: 0.9, reason: 'shape', drawZ: 0 },
+  ];
+  const countBlurred = blurrer.applyBlur(stage.ctx, stageCanvas, regions, cam, 1000, 800, 1);
+  assert.equal(countBlurred, 1, 'overlapping visible regions should merge into one blurred pass while off-screen skips');
+  assert.ok(stage.ops.some((op) => op[0] === 'drawImage'), 'blur pass must draw blurred scratch back to stage');
+  blurrer.trimMemory();
+  assert.ok(created.every((c) => c.width === 0 && c.height === 0), 'trimMemory must zero scratch canvas dimensions');
 });
 
 test('no file under public/ mentions admin or theme-color', () => {

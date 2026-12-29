@@ -2,10 +2,23 @@
 
 import { decodePoints, fromBase64 } from '../shared/codec.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
+import { analyzeStrokesForNsfw, bindNsfwToggle, createNsfwBlurrer } from './nsfw-filter.js';
 import { fetchCanvases, fetchTile } from './net.js';
 
 const listEl = document.getElementById('gallery-list');
 const emptyEl = document.getElementById('gallery-empty');
+const nsfwToggle = document.getElementById('nsfw-toggle');
+const blurrer = createNsfwBlurrer();
+const previewCards = []; // { canvasEl, decoded, regions }
+let nsfwEnabled = true;
+
+const nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
+  nsfwEnabled = enabled;
+  for (let i = 0; i < previewCards.length; i++) {
+    paintPreviewCard(previewCards[i]);
+  }
+});
+nsfwEnabled = nsfwCtl.isEnabled();
 
 function formatDate(ts) {
   if (!ts) return '';
@@ -28,7 +41,8 @@ function formatMarks(n) {
   return `${num.toLocaleString('en-US')} ${num === 1 ? 'mark' : 'marks'}`;
 }
 
-async function renderHomePreview(canvasEl, canvasId) {
+function paintPreviewCard(card) {
+  const { canvasEl, decoded, regions } = card;
   const w = 480;
   const h = 300;
   canvasEl.width = w;
@@ -36,6 +50,38 @@ async function renderHomePreview(canvasEl, canvasId) {
   const ctx = canvasEl.getContext('2d');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
+
+  const zoom = 0.45;
+  const ox = -(w * 0.5) / zoom;
+  const oy = -(h * 0.5) / zoom;
+
+  for (let i = 0; i < decoded.length; i++) {
+    const s = decoded[i];
+    const local = s._pts.map((p) => ({
+      x: (p.x - ox) * zoom,
+      y: (p.y - oy) * zoom,
+      p: p.p,
+    }));
+    drawStrokeToCtx(
+      ctx,
+      local,
+      { color: s.color, opacity: s.opacity, width: s.width * zoom },
+      s.brush,
+      s.seed,
+    );
+  }
+
+  if (nsfwEnabled && regions.length > 0) {
+    blurrer.blurPreview(ctx, canvasEl, regions, ox, oy, zoom);
+  }
+}
+
+async function renderHomePreview(canvasEl, canvasId) {
+  canvasEl.width = 480;
+  canvasEl.height = 300;
+  const ctx = canvasEl.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 480, 300);
 
   // Fetch the 4 tiles surrounding world (0,0) at z=-1 (covers [-1024, 1024] in world space)
   const z = -1;
@@ -52,31 +98,21 @@ async function renderHomePreview(canvasEl, canvasId) {
     }
   }
   const strokes = Array.from(byId.values()).sort((a, b) => a.id - b.id);
-
-  // Render centered on home (0,0) at zoom 0.45 so the home viewport fits neatly
-  const zoom = 0.45;
-  const ox = -(w * 0.5) / zoom;
-  const oy = -(h * 0.5) / zoom;
+  const decoded = [];
 
   for (const s of strokes) {
     try {
       const pts = decodePoints(fromBase64(s.pts), s.ox, s.oy, s.q);
-      const local = pts.map((p) => ({
-        x: (p.x - ox) * zoom,
-        y: (p.y - oy) * zoom,
-        p: p.p,
-      }));
-      drawStrokeToCtx(
-        ctx,
-        local,
-        { color: s.color, opacity: s.opacity, width: s.width * zoom },
-        s.brush,
-        s.seed,
-      );
+      decoded.push({ ...s, _pts: pts });
     } catch {
       // skip bad stroke
     }
   }
+
+  const regions = analyzeStrokesForNsfw(decoded);
+  const card = { canvasEl, decoded, regions };
+  previewCards.push(card);
+  paintPreviewCard(card);
 }
 
 async function loadGallery() {

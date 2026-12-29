@@ -779,6 +779,9 @@ export function createTileStore(onTileReady, opts = {}) {
       releaseMacroCanvas();
     },
     getLoadedStrokes: () => strokeStore.materializeAll(),
+    getStrokeRecords: () => strokeStore.values(),
+    getStrokeCount: () => strokeStore.size(),
+    getStrokeVersion: () => strokeStore.getVersion(),
     getVisibleEchoes,
     getMemoryStats: () => ({
       dataTiles: dataTiles.size,

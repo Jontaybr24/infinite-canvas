@@ -7,6 +7,7 @@ import { createToolbar } from './toolbar.js';
 import { createNotices } from './notices.js';
 import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
+import { bindNsfwToggle } from './nsfw-filter.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -16,11 +17,16 @@ const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const zoomHintEl = document.getElementById('zoom-hint');
 const galleryLink = document.getElementById('gallery-link');
+const nsfwToggle = document.getElementById('nsfw-toggle');
 
 const camera = createCamera();
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
+
+bindNsfwToggle(nsfwToggle, (enabled) => {
+  renderer.setNsfwFilterEnabled(enabled);
+});
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
 let currentCanvas = null;
@@ -143,6 +149,7 @@ function updateAdaptiveContrast() {
   if (coordsHud) coordsHud.updateContrast(darkTopLeft);
   if (depthHud) depthHud.updateContrast(darkTopLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
+  if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
 }
 
 renderer.setContrastHandler(updateAdaptiveContrast);
