@@ -49,6 +49,17 @@ function boxesOverlap(a, b) {
   return a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
 }
 
+export function tilePixelRect(tx, ty, tileWorld, camera, vw, vh, dpr = 1) {
+  const scale = camera.zoom * dpr;
+  const halfW = vw * 0.5 * dpr;
+  const halfH = vh * 0.5 * dpr;
+  const x0 = Math.round((tx * tileWorld - camera.x) * scale + halfW);
+  const y0 = Math.round((ty * tileWorld - camera.y) * scale + halfH);
+  const x1 = Math.round(((tx + 1) * tileWorld - camera.x) * scale + halfW);
+  const y1 = Math.round(((ty + 1) * tileWorld - camera.y) * scale + halfH);
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
 function tileBox(tile) {
   const worldSize = TILE_PX / (2 ** tile.z);
   return {
@@ -139,21 +150,19 @@ export function createTileStore(onTileReady) {
     // Try child tiles (z+1)
     if (z < 10) {
       const cz = z + 1;
+      const hw = Math.floor(dw / 2);
+      const hh = Math.floor(dh / 2);
       for (let cy = 0; cy < 2; cy++) {
+        const cdy = cy === 0 ? dy : dy + hh;
+        const cdh = cy === 0 ? hh : dh - hh;
+        if (cdh <= 0) continue;
         for (let cx = 0; cx < 2; cx++) {
+          const cdx = cx === 0 ? dx : dx + hw;
+          const cdw = cx === 0 ? hw : dw - hw;
+          if (cdw <= 0) continue;
           const child = tiles.get(tileKey(cid, cz, x * 2 + cx, y * 2 + cy));
           if (child) {
-            ctx.drawImage(
-              child.canvas,
-              0,
-              0,
-              TILE_PX,
-              TILE_PX,
-              dx + cx * dw * 0.5,
-              dy + cy * dh * 0.5,
-              dw * 0.5,
-              dh * 0.5,
-            );
+            ctx.drawImage(child.canvas, 0, 0, TILE_PX, TILE_PX, cdx, cdy, cdw, cdh);
           }
         }
       }
@@ -167,7 +176,7 @@ export function createTileStore(onTileReady) {
     tiles.clear();
   }
 
-  function drawVisible(ctx, camera, vw, vh) {
+  function drawVisible(ctx, camera, vw, vh, dpr = 1) {
     if (canvasId == null) return;
     const z = camera.tileZoom();
     const tileWorld = TILE_PX / (2 ** z);
@@ -177,23 +186,25 @@ export function createTileStore(onTileReady) {
     const x1 = Math.floor(br.x / tileWorld);
     const y0 = Math.floor(tl.y / tileWorld);
     const y1 = Math.floor(br.y / tileWorld);
-    const drawSize = tileWorld * camera.zoom;
 
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     for (let ty = y0; ty <= y1; ty++) {
-      const sy = (ty * tileWorld - camera.y) * camera.zoom + vh * 0.5;
       for (let tx = x0; tx <= x1; tx++) {
-        const sx = (tx * tileWorld - camera.x) * camera.zoom + vw * 0.5;
+        const rect = tilePixelRect(tx, ty, tileWorld, camera, vw, vh, dpr);
+        if (rect.w <= 0 || rect.h <= 0) continue;
         const key = tileKey(canvasId, z, tx, ty);
         const tile = tiles.get(key);
         if (tile) {
           touchTile(key, tile);
-          ctx.drawImage(tile.canvas, sx, sy, drawSize, drawSize);
+          ctx.drawImage(tile.canvas, rect.x, rect.y, rect.w, rect.h);
         } else {
-          drawFallbackTile(ctx, canvasId, z, tx, ty, sx, sy, drawSize, drawSize);
+          drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h);
           requestTile(canvasId, z, tx, ty);
         }
       }
     }
+    ctx.restore();
   }
 
   function applyStroke(stroke, bbox) {

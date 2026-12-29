@@ -83,7 +83,7 @@ export function createRenderer(canvasEl, camera) {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(bgCanvas, 0, 0, vw, vh);
 
-    tileStore.drawVisible(ctx, camera, vw, vh);
+    tileStore.drawVisible(ctx, camera, vw, vh, dpr);
 
     // Optimistic strokes (camera-relative)
     const now = performance.now();

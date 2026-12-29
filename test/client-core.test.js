@@ -16,6 +16,7 @@ import {
 import { BRUSHES, drawStrokeToCtx, makeRng } from '../public/shared/brushes/index.js';
 import { flattenSmoothPath, resamplePath } from '../public/shared/brushes/rng.js';
 import { fillTier, timeTier, formatCountdown } from '../public/js/notices.js';
+import { tilePixelRect } from '../public/js/tiles.js';
 
 function createStubCtx() {
   const ops = [];
@@ -214,6 +215,30 @@ test('notice urgency tiers and countdown formatting', () => {
   assert.equal(formatCountdown(2 * 3600_000), '2 h');
   assert.equal(formatCountdown(4 * 60_000), '4 min');
   assert.equal(formatCountdown(25_000), '25 s');
+});
+
+test('tilePixelRect snaps adjacent tiles to exact device pixels with no gaps or overlaps', () => {
+  const cam = createCamera();
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    for (const z of [0, 0.37, 2.71, 5.13, 8.64]) {
+      cam.setView(0.13, -0.29, z);
+      const tileWorld = 512 / (2 ** cam.tileZoom());
+      const vw = 1281;
+      const vh = 721;
+      for (let ty = -2; ty <= 1; ty++) {
+        for (let tx = -2; tx <= 1; tx++) {
+          const cur = tilePixelRect(tx, ty, tileWorld, cam, vw, vh, dpr);
+          const right = tilePixelRect(tx + 1, ty, tileWorld, cam, vw, vh, dpr);
+          const down = tilePixelRect(tx, ty + 1, tileWorld, cam, vw, vh, dpr);
+          assert.ok(Number.isInteger(cur.x) && Number.isInteger(cur.y));
+          assert.ok(Number.isInteger(cur.w) && Number.isInteger(cur.h));
+          assert.ok(cur.w > 0 && cur.h > 0);
+          assert.equal(cur.x + cur.w, right.x);
+          assert.equal(cur.y + cur.h, down.y);
+        }
+      }
+    }
+  }
 });
 
 test('no file under public/ mentions admin or theme-color', () => {
