@@ -1,7 +1,7 @@
-// Scale-aware excavation of buried drawings and subtle Depth Glint discovery HUD.
+// Scale-aware gradient shifting for buried drawings and subtle Depth Glint discovery HUD.
 
 import { drawZoomFromQ } from '../shared/codec.js';
-import { traceSmoothPath } from '../shared/brushes/rng.js';
+import { computeMacroShiftStrength, hexLightness } from './macro-shift.js';
 
 function boxesOverlap(a, b) {
   return a && b && a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
@@ -21,12 +21,12 @@ export function partitionExcavation(strokes, tileZ) {
     const dz = Math.log2(drawZoomFromQ(s.q));
     drawZs[i] = dz;
     if (dz > maxDrawZ) maxDrawZ = dz;
-    if (tileZ - dz >= 2 && s.width * scale >= 32) {
+    if (tileZ - dz > 1.0 && s.width * scale >= 16) {
       macroCandidates.push(i);
       if (dz < minMacroDz) minMacroDz = dz;
     }
   }
-  if (macroCandidates.length === 0 || maxDrawZ < minMacroDz + 2) return { hasBuried: false };
+  if (macroCandidates.length === 0 || maxDrawZ < minMacroDz + 1.0) return { hasBuried: false };
 
   // Build 8x8 spatial grid over macro candidates for O(N) overlap tests
   const tileWorld = 512 / scale;
@@ -61,28 +61,36 @@ export function partitionExcavation(strokes, tileZ) {
     }
   }
 
-  const macroSet = new Set();
+  // Track per-macro scale gap & buried drawing lightness so each covering drawing shifts proportionally
+  const macroMeta = new Map(); // mIdx -> { maxFineZ, fineLSum, fineCount, macroDz }
   const fineSet = new Set();
-  let maxDepthDelta = 0;
   let minMacroDrawZ = Infinity;
 
   for (let i = 0; i < n; i++) {
     const dz = drawZs[i];
-    if (dz < minMacroDz + 2) continue;
+    if (dz < minMacroDz + 1.0) continue;
     const b = strokes[i]._bbox;
     if (!b) continue;
     const cx = Math.max(0, Math.min(7, Math.floor(((b.minx + b.maxx) * 0.5 - baseX) / cellSize)));
     const cy = Math.max(0, Math.min(7, Math.floor(((b.miny + b.maxy) * 0.5 - baseY) / cellSize)));
     const list = grid[cy * 8 + cx];
     if (!list) continue;
+    let fineL = null;
     for (let j = list.length - 1; j >= 0; j--) {
       const mIdx = list[j];
       if (mIdx <= i) break;
       const mDz = drawZs[mIdx];
-      if (dz >= mDz + 2 && boxesOverlap(b, strokes[mIdx]._bbox)) {
+      if (dz >= mDz + 1.0 && boxesOverlap(b, strokes[mIdx]._bbox)) {
+        if (fineL === null) fineL = hexLightness(strokes[i].color);
         fineSet.add(i);
-        macroSet.add(mIdx);
-        if (tileZ - mDz > maxDepthDelta) maxDepthDelta = tileZ - mDz;
+        let meta = macroMeta.get(mIdx);
+        if (!meta) {
+          meta = { maxFineZ: dz, fineLSum: 0, fineCount: 0, macroDz: mDz };
+          macroMeta.set(mIdx, meta);
+        }
+        if (dz > meta.maxFineZ) meta.maxFineZ = dz;
+        meta.fineLSum += fineL;
+        meta.fineCount += 1;
         if (mDz < minMacroDrawZ) minMacroDrawZ = mDz;
       }
     }
@@ -91,7 +99,7 @@ export function partitionExcavation(strokes, tileZ) {
 
   // Keep finer strokes painted inside the same micro-drawing layered cleanly together
   for (let i = 0; i < n; i++) {
-    if (fineSet.has(i) || macroSet.has(i) || drawZs[i] < minMacroDrawZ + 2) continue;
+    if (fineSet.has(i) || macroMeta.has(i) || drawZs[i] < minMacroDrawZ + 1.0) continue;
     const b = strokes[i]._bbox;
     if (!b) continue;
     const cx = Math.max(0, Math.min(7, Math.floor(((b.minx + b.maxx) * 0.5 - baseX) / cellSize)));
@@ -100,7 +108,7 @@ export function partitionExcavation(strokes, tileZ) {
     if (!list) continue;
     for (let j = 0; j < list.length; j++) {
       const mIdx = list[j];
-      if (macroSet.has(mIdx) && boxesOverlap(b, strokes[mIdx]._bbox)) {
+      if (macroMeta.has(mIdx) && boxesOverlap(b, strokes[mIdx]._bbox)) {
         fineSet.add(i);
         break;
       }
@@ -108,63 +116,64 @@ export function partitionExcavation(strokes, tileZ) {
   }
 
   let firstMacroIdx = n;
-  for (const mIdx of macroSet) {
+  for (const mIdx of macroMeta.keys()) {
     if (mIdx < firstMacroIdx) firstMacroIdx = mIdx;
   }
 
   const beforeMacro = [];
   const macroLayer = [];
+  const macroGroups = [];
   const fineEmerged = [];
   const afterMacro = [];
 
+  let maxShiftStrength = 0;
+  let maxZoomDepth = 0;
+
   for (let i = 0; i < n; i++) {
     const s = strokes[i];
-    if (macroSet.has(i)) macroLayer.push(s);
-    else if (fineSet.has(i)) fineEmerged.push(s);
-    else if (i < firstMacroIdx) beforeMacro.push(s);
-    else afterMacro.push(s);
-  }
+    const meta = macroMeta.get(i);
+    if (meta) {
+      macroLayer.push(s);
+      const scaleDiff = meta.maxFineZ - meta.macroDz;
+      const zoomDepth = tileZ - meta.macroDz;
+      const strength = computeMacroShiftStrength(scaleDiff, zoomDepth);
+      const fineL = meta.fineCount > 0 ? meta.fineLSum / meta.fineCount : 0.2;
+      if (strength > maxShiftStrength) maxShiftStrength = strength;
+      if (zoomDepth > maxZoomDepth) maxZoomDepth = zoomDepth;
 
-  const carveStrength = Math.min(0.92, 0.54 + Math.max(0, maxDepthDelta - 2) * 0.2);
-  return { hasBuried: true, beforeMacro, macroLayer, fineEmerged, afterMacro, carveStrength };
-}
-
-export function drawExcavationMask(mctx, fineStrokes, decodeFn, ox, oy, scale, carveStrength) {
-  mctx.save();
-  mctx.globalCompositeOperation = 'destination-out';
-  mctx.lineCap = 'round';
-  mctx.lineJoin = 'round';
-  mctx.strokeStyle = '#000';
-  mctx.fillStyle = '#000';
-
-  const passes = [
-    { pad: 24, alpha: carveStrength * 0.45 },
-    { pad: 12, alpha: carveStrength * 0.85 },
-  ];
-
-  for (const pass of passes) {
-    mctx.globalAlpha = Math.max(0.05, Math.min(1, pass.alpha));
-    for (let i = 0; i < fineStrokes.length; i++) {
-      const s = fineStrokes[i];
-      const pts = decodeFn(s);
-      if (!pts || pts.length === 0) continue;
-      const w = Math.max(2, s.width * scale) + pass.pad;
-      if (pts.length === 1) {
-        mctx.beginPath();
-        mctx.arc((pts[0].x - ox) * scale, (pts[0].y - oy) * scale, w * 0.5, 0, Math.PI * 2);
-        mctx.fill();
+      // Batch consecutive covering strokes sharing color/shift bucket into one macro pass
+      const prev = macroGroups.length > 0 ? macroGroups[macroGroups.length - 1] : null;
+      if (prev && prev.color === s.color
+        && Math.abs(prev.strength - strength) < 0.04
+        && Math.abs(prev.fineL - fineL) < 0.1) {
+        prev.strokes.push(s);
       } else {
-        const local = new Array(pts.length);
-        for (let k = 0; k < pts.length; k++) {
-          local[k] = { x: (pts[k].x - ox) * scale, y: (pts[k].y - oy) * scale, p: pts[k].p };
-        }
-        mctx.lineWidth = w;
-        traceSmoothPath(mctx, local);
-        mctx.stroke();
+        macroGroups.push({ color: s.color, fineL, strength, scaleDiff, strokes: [s] });
       }
+    } else if (fineSet.has(i)) {
+      fineEmerged.push(s);
+    } else if (i < firstMacroIdx) {
+      beforeMacro.push(s);
+    } else {
+      afterMacro.push(s);
     }
   }
-  mctx.restore();
+
+  // Smoothly emerge buried drawings as the viewer zooms past the covering layer
+  const rawReveal = Math.max(0, Math.min(1, (maxZoomDepth - 1.0) / 1.4));
+  const fineRevealAlpha = rawReveal * rawReveal * (3 - 2 * rawReveal);
+
+  return {
+    hasBuried: true,
+    beforeMacro,
+    macroLayer,
+    macroGroups,
+    fineEmerged,
+    afterMacro,
+    shiftStrength: maxShiftStrength,
+    carveStrength: maxShiftStrength,
+    fineRevealAlpha,
+  };
 }
 
 export function computeLocalBuriedEchoes(strokes, tileZ, tileWorld) {

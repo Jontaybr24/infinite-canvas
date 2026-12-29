@@ -1,8 +1,9 @@
 // Tile geometry, HiDPI offscreen rasterization, deep multi-level fallback pyramid, and prefetch planning.
 
 import { Z_MAX, Z_MIN } from './camera.js';
-import { drawExcavationMask, partitionExcavation } from './depth-echoes.js';
-import { drawStrokeIntoRect, toWorldScratch } from './stroke-store.js';
+import { partitionExcavation } from './depth-echoes.js';
+import { applyMacroGradientShift } from './macro-shift.js';
+import { drawStrokeIntoRect } from './stroke-store.js';
 
 export const TILE_PX = 512;
 export const TILE_CLIP = Object.freeze({ minx: 0, maxx: TILE_PX, miny: 0, maxy: TILE_PX });
@@ -63,19 +64,27 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
 
   const macro = getMacroCanvas(res);
   const mctx = macro.getContext('2d');
-  mctx.setTransform(1, 0, 0, 1, 0, 0);
-  mctx.clearRect(0, 0, res, res);
-  mctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-  for (let i = 0; i < part.macroLayer.length; i++) {
-    drawStrokeIntoRect(mctx, part.macroLayer[i], ox, oy, scale, TILE_CLIP);
+  for (let gi = 0; gi < part.macroGroups.length; gi++) {
+    const grp = part.macroGroups[gi];
+    mctx.setTransform(1, 0, 0, 1, 0, 0);
+    mctx.clearRect(0, 0, res, res);
+    mctx.setTransform(resScale, 0, 0, resScale, 0, 0);
+    for (let i = 0; i < grp.strokes.length; i++) {
+      drawStrokeIntoRect(mctx, grp.strokes[i], ox, oy, scale, TILE_CLIP);
+    }
+    applyMacroGradientShift(mctx, res, grp.color, grp.fineL, ox, oy, worldSize, tile.z, grp.strength);
+    tctx.setTransform(1, 0, 0, 1, 0, 0);
+    tctx.drawImage(macro, 0, 0);
   }
-  drawExcavationMask(mctx, part.fineEmerged, toWorldScratch, ox, oy, scale, part.carveStrength);
-  tctx.setTransform(1, 0, 0, 1, 0, 0);
-  tctx.drawImage(macro, 0, 0);
   tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
 
-  for (let i = 0; i < part.fineEmerged.length; i++) {
-    drawStrokeIntoRect(tctx, part.fineEmerged[i], ox, oy, scale, TILE_CLIP);
+  if (part.fineRevealAlpha > 0.01) {
+    tctx.save();
+    if (part.fineRevealAlpha < 0.995) tctx.globalAlpha = part.fineRevealAlpha;
+    for (let i = 0; i < part.fineEmerged.length; i++) {
+      drawStrokeIntoRect(tctx, part.fineEmerged[i], ox, oy, scale, TILE_CLIP);
+    }
+    tctx.restore();
   }
   for (let i = 0; i < part.afterMacro.length; i++) {
     drawStrokeIntoRect(tctx, part.afterMacro[i], ox, oy, scale, TILE_CLIP);

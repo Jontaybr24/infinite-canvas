@@ -137,15 +137,15 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
   const screenExtent = extent != null ? extent * scale : Infinity;
 
   // Smooth LOD scale-in feathering: prevents tiny deeper-zoom drawings from popping in at 0.5 px
-  if (clipBounds && screenExtent < 3.5 && stroke.q > 0 && drawZoomFromQ(stroke.q) > scale * 1.4) {
-    const t = Math.max(0, Math.min(1, (screenExtent - 0.5) / 3.0));
-    opacity *= Math.max(0.06, t * t * (3 - 2 * t));
+  if (clipBounds && screenExtent < 5.0 && stroke.q > 0 && drawZoomFromQ(stroke.q) > scale * 1.35) {
+    const t = Math.max(0, Math.min(1, (screenExtent - 0.5) / 4.5));
+    opacity *= Math.max(0.05, t * t * (3 - 2 * t));
   }
 
   const screenWidth = stroke.width * scale;
 
-  // Tiny zoomed-out strokes (< 8 px total extent on tile): clean curved fast path (zero sub-pixel speckle)
-  if (clipBounds && screenExtent < 8) {
+  // Tiny zoomed-out strokes (< 5 px total extent on tile): clean curved fast path (matches LOD ramp)
+  if (clipBounds && screenExtent < 5.0) {
     ctx.save();
     ctx.globalAlpha = opacity * (TINY_BRUSH_ALPHA[stroke.brush] ?? 1);
     ctx.strokeStyle = stroke.color;

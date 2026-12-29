@@ -22,6 +22,12 @@ import { createRasterPool } from '../public/js/tile-pool.js';
 import { planPrefetchTargets } from '../public/js/tile-render.js';
 import { pack16BitRgb, smoothGrid } from '../public/js/bg-smooth.js';
 import { collectVisibleEchoes, partitionExcavation } from '../public/js/depth-echoes.js';
+import {
+  computeMacroShiftStrength,
+  oklchToSrgb,
+  shiftedMacroRgb,
+  srgbToOklch,
+} from '../public/js/macro-shift.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 
 function createStubCtx() {
@@ -327,12 +333,33 @@ test('partitionExcavation reveals buried finer strokes on zoom-in without affect
   const macro = { id: 20, q: 1 / (8 * 0.125), width: 120, _bbox: { minx: -200, maxx: 200, miny: -200, maxy: 200 } };
   // Still zoomed out near macro's zoom -> macro covers it normally
   assert.equal(partitionExcavation([fine, macro], -2).hasBuried, false);
-  // Zoomed in >= 2 levels past macro -> excavation window opens
+  // Zoomed in >= 2 levels past macro -> gradient shift opens cleanly
   const part = partitionExcavation([fine, macro], 1);
   assert.equal(part.hasBuried, true);
   assert.deepEqual(part.macroLayer, [macro]);
   assert.deepEqual(part.fineEmerged, [fine]);
   assert.ok(part.carveStrength > 0.5 && part.carveStrength <= 0.92);
+  assert.equal(part.macroGroups.length, 1);
+
+  // Larger scale difference produces stronger gradient shift; small scale difference stays subtle
+  const smallGap = computeMacroShiftStrength(1.5, 4);
+  const medGap = computeMacroShiftStrength(3.5, 4);
+  const hugeGap = computeMacroShiftStrength(7.0, 4);
+  assert.ok(smallGap > 0 && smallGap < 0.12, `small gap should be subtle, got ${smallGap}`);
+  assert.ok(medGap > smallGap * 3, `medium gap should shift more than small gap: ${medGap} vs ${smallGap}`);
+  assert.ok(hugeGap > medGap && hugeGap <= 0.92, `huge gap should shift strongly: ${hugeGap}`);
+
+  // OKLCH round-trip and gradient shift contrast separation (black-on-black shifts light & colorful)
+  const black = srgbToOklch(24, 24, 27);
+  const [rr, gg, bb] = oklchToSrgb(black.L, black.C, black.h);
+  assert.ok(Math.abs(rr - 24) <= 1 && Math.abs(gg - 24) <= 1 && Math.abs(bb - 27) <= 1);
+  const [sr, sg, sb] = shiftedMacroRgb(black, black.L, 120, -45, 2, hugeGap);
+  const shiftedL = srgbToOklch(sr, sg, sb).L;
+  assert.ok(shiftedL > 0.55, `black macro covering black micro should shift light, got L=${shiftedL}`);
+  // Small scale difference barely alters a colored macro stroke
+  const blue = srgbToOklch(59, 130, 246);
+  const [br2, bg2, bb2] = shiftedMacroRgb(blue, 0.2, 120, -45, 2, smallGap);
+  assert.ok(Math.hypot(br2 - 59, bg2 - 130, bb2 - 246) < 40, 'small scale gap should keep macro near original color');
 
   // collectVisibleEchoes shows glint while buried zoomed out, hides once zoomed in
   const cam = createCamera();

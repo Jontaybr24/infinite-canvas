@@ -2,6 +2,7 @@
 
 import { Z_MIN } from './camera.js';
 import { computeLocalBuriedEchoes, partitionExcavation } from './depth-echoes.js';
+import { releaseMacroGradientSurface } from './macro-shift.js';
 import { fetchTile } from './net.js';
 import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
@@ -49,6 +50,8 @@ export function createTileStore(onTileReady, opts = {}) {
   let canvasId = null;
   let macroCanvas = null;
   let lastViewZ = 0;
+  let prevRenderedZ = null;
+  let prevVisibleKeys = new Set();
   let lastViewBounds = null;
   let lastProtectedKeys = new Set();
   let lastCam = null;
@@ -59,6 +62,7 @@ export function createTileStore(onTileReady, opts = {}) {
       macroCanvas.height = 0;
       macroCanvas = null;
     }
+    releaseMacroGradientSurface();
   }
 
   function getMacroCanvas(res) {
@@ -338,12 +342,16 @@ export function createTileStore(onTileReady, opts = {}) {
     rasterPool.clear();
     releaseMacroCanvas();
     lastProtectedKeys.clear();
+    prevVisibleKeys.clear();
+    prevRenderedZ = null;
     lastCam = null;
   }
 
   function drawVisible(ctx, camera, vw, vh, dpr = 1, now = 0, isMoving = false) {
     if (canvasId == null) return false;
     const z = camera.tileZoom();
+    const zoomChanged = prevRenderedZ !== null && z !== prevRenderedZ;
+    const noFade = isReducedMotion();
     const res = pickTileResolution(dpr);
     const tileWorld = TILE_PX / (2 ** z);
     const tl = camera.screenToWorld(0, 0, vw, vh);
@@ -387,7 +395,8 @@ export function createTileStore(onTileReady, opts = {}) {
         }
 
         const readyRaster = rasterPool.get(key);
-        if ((!dataTile || (!dataTile.empty && (!readyRaster || readyRaster.fadeStart > 0))) && z > Z_MIN) {
+        const needsFallback = zoomChanged || !dataTile || (!dataTile.empty && (!readyRaster || readyRaster.fadeStart > 0));
+        if (needsFallback && z > Z_MIN) {
           protectedKeys.add(tileKey(canvasId, z - 1, Math.floor(tx / 2), Math.floor(ty / 2)));
         }
         visibleItems.push({ tx, ty, key, rect, dataTile });
@@ -403,12 +412,19 @@ export function createTileStore(onTileReady, opts = {}) {
     ctx.imageSmoothingEnabled = true;
     if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
 
+    const curVisibleKeys = new Set();
     for (let i = 0; i < visibleItems.length; i++) {
       const { tx, ty, key, rect, dataTile } = visibleItems[i];
+      curVisibleKeys.add(key);
       if (dataTile && dataTile.empty) { fallbackSeen.delete(key); continue; }
       const raster = rasterPool.get(key);
       if (raster) {
         rasterPool.touch(key);
+        // Smoothly crossfade ANY newly entered tile on a zoom-level crossing (even prefetched ones!)
+        // so newly revealed finer strokes or gradient shifts never pop in on a single frame.
+        if (zoomChanged && !noFade && now > 0 && raster.fadeStart === 0 && !prevVisibleKeys.has(key)) {
+          raster.fadeStart = now;
+        }
         if (raster.fadeStart > 0 && now > 0) {
           const rawT = (now - raster.fadeStart) / FADE_IN_MS;
           if (rawT < 1) {
@@ -430,6 +446,9 @@ export function createTileStore(onTileReady, opts = {}) {
       }
     }
     ctx.restore();
+
+    prevRenderedZ = z;
+    prevVisibleKeys = curVisibleKeys;
 
     pruneStaleQueues(z, x0, x1, y0, y1);
     if (fetchQueue.size <= 16 && rasterQueue.size <= 12) {
