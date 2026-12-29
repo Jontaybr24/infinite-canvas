@@ -1,0 +1,240 @@
+// Tile geometry, HiDPI offscreen rasterization, deep multi-level fallback pyramid, and prefetch planning.
+
+import { Z_MAX, Z_MIN } from './camera.js';
+import { drawExcavationMask, partitionExcavation } from './depth-echoes.js';
+import { drawStrokeIntoRect, toWorldScratch } from './stroke-store.js';
+
+export const TILE_PX = 512;
+
+export function boxesOverlap(a, b) {
+  return a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
+}
+
+export function tileKey(cid, z, x, y) {
+  return `${cid}:${z}:${x}:${y}`;
+}
+
+export function tileBoxCoords(z, x, y) {
+  const worldSize = TILE_PX / (2 ** z);
+  return {
+    minx: x * worldSize,
+    maxx: (x + 1) * worldSize,
+    miny: y * worldSize,
+    maxy: (y + 1) * worldSize,
+  };
+}
+
+export function tilePixelRect(tx, ty, tileWorld, camera, vw, vh, dpr = 1) {
+  const scale = camera.zoom * dpr;
+  const halfW = vw * 0.5 * dpr;
+  const halfH = vh * 0.5 * dpr;
+  const x0 = Math.round((tx * tileWorld - camera.x) * scale + halfW);
+  const y0 = Math.round((ty * tileWorld - camera.y) * scale + halfH);
+  const x1 = Math.round(((tx + 1) * tileWorld - camera.x) * scale + halfW);
+  const y1 = Math.round(((ty + 1) * tileWorld - camera.y) * scale + halfH);
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
+  const tctx = canvas.getContext('2d');
+  const resScale = res / TILE_PX;
+  tctx.setTransform(1, 0, 0, 1, 0, 0);
+  tctx.clearRect(0, 0, res, res);
+  if (tile.empty || strokes.length === 0) return;
+
+  const scale = 2 ** tile.z;
+  const worldSize = TILE_PX / scale;
+  const ox = tile.x * worldSize;
+  const oy = tile.y * worldSize;
+  tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
+
+  const part = partitionExcavation(strokes, tile.z);
+  if (!part.hasBuried) {
+    for (let i = 0; i < strokes.length; i++) {
+      drawStrokeIntoRect(tctx, strokes[i], ox, oy, scale);
+    }
+    return;
+  }
+
+  for (let i = 0; i < part.beforeMacro.length; i++) {
+    drawStrokeIntoRect(tctx, part.beforeMacro[i], ox, oy, scale);
+  }
+
+  const macro = getMacroCanvas(res);
+  const mctx = macro.getContext('2d');
+  mctx.setTransform(1, 0, 0, 1, 0, 0);
+  mctx.clearRect(0, 0, res, res);
+  mctx.setTransform(resScale, 0, 0, resScale, 0, 0);
+  for (let i = 0; i < part.macroLayer.length; i++) {
+    drawStrokeIntoRect(mctx, part.macroLayer[i], ox, oy, scale);
+  }
+  drawExcavationMask(mctx, part.fineEmerged, toWorldScratch, ox, oy, scale, part.carveStrength);
+  tctx.setTransform(1, 0, 0, 1, 0, 0);
+  tctx.drawImage(macro, 0, 0);
+  tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
+
+  for (let i = 0; i < part.fineEmerged.length; i++) {
+    drawStrokeIntoRect(tctx, part.fineEmerged[i], ox, oy, scale);
+  }
+  for (let i = 0; i < part.afterMacro.length; i++) {
+    drawStrokeIntoRect(tctx, part.afterMacro[i], ox, oy, scale);
+  }
+}
+
+export function drawFallbackTile(ctx, cid, z, x, y, dx, dy, dw, dh, dataTiles, rasterPool) {
+  let drew = false;
+  // 1. Deep ancestor search (up to 10 zoom levels down) so fast zooms never flash blank
+  const maxAnc = Math.min(10, z - Z_MIN);
+  for (let dz = 1; dz <= maxAnc; dz++) {
+    const pz = z - dz;
+    const factor = 2 ** dz;
+    const px = Math.floor(x / factor);
+    const py = Math.floor(y / factor);
+    const pKey = tileKey(cid, pz, px, py);
+    const pData = dataTiles.get(pKey);
+    if (pData && pData.empty && pData.complete) return false;
+    const parent = rasterPool.get(pKey);
+    if (parent) {
+      const subX = x - px * factor;
+      const subY = y - py * factor;
+      const sw = parent.res / factor;
+      ctx.drawImage(parent.canvas, subX * sw, subY * sw, sw, sw, dx, dy, dw, dh);
+      drew = true;
+      break;
+    }
+  }
+
+  // 2. Overlay finer cached children (z+1, or z+2 per missing quadrant)
+  if (z < Z_MAX) {
+    const cz = z + 1;
+    const hw = Math.floor(dw / 2);
+    const hh = Math.floor(dh / 2);
+    for (let cy = 0; cy < 2; cy++) {
+      const cdy = cy === 0 ? dy : dy + hh;
+      const cdh = cy === 0 ? hh : dh - hh;
+      if (cdh <= 0) continue;
+      for (let cx = 0; cx < 2; cx++) {
+        const cdx = cx === 0 ? dx : dx + hw;
+        const cdw = cx === 0 ? hw : dw - hw;
+        if (cdw <= 0) continue;
+        const ntx = x * 2 + cx;
+        const nty = y * 2 + cy;
+        const child = rasterPool.get(tileKey(cid, cz, ntx, nty));
+        if (child) {
+          ctx.drawImage(child.canvas, 0, 0, child.res, child.res, cdx, cdy, cdw, cdh);
+          drew = true;
+        } else if (cz < Z_MAX) {
+          const ghw = Math.floor(cdw / 2);
+          const ghh = Math.floor(cdh / 2);
+          for (let gy = 0; gy < 2; gy++) {
+            const gdy = gy === 0 ? cdy : cdy + ghh;
+            const gdh = gy === 0 ? ghh : cdh - ghh;
+            if (gdh <= 0) continue;
+            for (let gx = 0; gx < 2; gx++) {
+              const gdx = gx === 0 ? cdx : cdx + ghw;
+              const gdw = gx === 0 ? ghw : cdw - ghw;
+              if (gdw <= 0) continue;
+              const gc = rasterPool.get(tileKey(cid, cz + 1, ntx * 2 + gx, nty * 2 + gy));
+              if (gc) {
+                ctx.drawImage(gc.canvas, 0, 0, gc.res, gc.res, gdx, gdy, gdw, gdh);
+                drew = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return drew;
+}
+
+export function planPrefetchTargets(camera, z, x0, x1, y0, y1, vw, vh, lastCam, now) {
+  const targets = [];
+  let vz = 0;
+  let vx = 0;
+  let vy = 0;
+  if (lastCam && now > lastCam.t) {
+    const dt = Math.max(0.016, (now - lastCam.t) * 0.001);
+    vz = (camera.z - lastCam.z) / dt;
+    vx = (camera.x - lastCam.x) / dt;
+    vy = (camera.y - lastCam.y) / dt;
+  }
+
+  const frac = camera.z - z;
+  // Zoom-in lead: prefetch center viewport at z+1 before switching
+  if (z < Z_MAX && (frac > 0.1 || vz > 0.12)) {
+    const nz = z + 1;
+    const tw = TILE_PX / (2 ** nz);
+    const tl = camera.screenToWorld(vw * 0.2, vh * 0.2, vw, vh);
+    const br = camera.screenToWorld(vw * 0.8, vh * 0.8, vw, vh);
+    const cx = camera.x / tw;
+    const cy = camera.y / tw;
+    const nx0 = Math.floor(tl.x / tw);
+    const nx1 = Math.floor(br.x / tw);
+    const ny0 = Math.floor(tl.y / tw);
+    const ny1 = Math.floor(br.y / tw);
+    let count = 0;
+    for (let ty = ny0; ty <= ny1 && count < 9; ty++) {
+      for (let tx = nx0; tx <= nx1 && count < 9; tx++) {
+        targets.push({ z: nz, x: tx, y: ty, priority: 1, distSq: (tx + 0.5 - cx) ** 2 + (ty + 0.5 - cy) ** 2 });
+        count++;
+      }
+    }
+  }
+
+  // Zoom-out lead: prefetch parent tiles at z-1 before switching
+  if (z > Z_MIN && (frac < -0.15 || vz < -0.12)) {
+    const pz = z - 1;
+    const px0 = Math.floor(x0 / 2);
+    const px1 = Math.floor(x1 / 2);
+    const py0 = Math.floor(y0 / 2);
+    const py1 = Math.floor(y1 / 2);
+    const cx = (px0 + px1) * 0.5;
+    const cy = (py0 + py1) * 0.5;
+    for (let ty = py0; ty <= py1; ty++) {
+      for (let tx = px0; tx <= px1; tx++) {
+        targets.push({ z: pz, x: tx, y: ty, priority: 1, distSq: (tx - cx) ** 2 + (ty - cy) ** 2 });
+      }
+    }
+  }
+
+  // Pan lead: 1-tile leading edge in travel direction
+  const dirX = Math.abs(vx) > 1 ? Math.sign(vx) : 0;
+  const dirY = Math.abs(vy) > 1 ? Math.sign(vy) : 0;
+  const midX = (x0 + x1) * 0.5;
+  const midY = (y0 + y1) * 0.5;
+  if (dirX !== 0) {
+    const tx = dirX > 0 ? x1 + 1 : x0 - 1;
+    for (let ty = y0; ty <= y1; ty++) {
+      targets.push({ z, x: tx, y: ty, priority: 2, distSq: (tx - midX) ** 2 + (ty - midY) ** 2 });
+    }
+  }
+  if (dirY !== 0) {
+    const ty = dirY > 0 ? y1 + 1 : y0 - 1;
+    for (let tx = x0; tx <= x1; tx++) {
+      targets.push({ z, x: tx, y: ty, priority: 2, distSq: (tx - midX) ** 2 + (ty - midY) ** 2 });
+    }
+  }
+  return targets;
+}
+
+export function planViewTargets(targetX, targetY, targetZ, vw, vh) {
+  const tz = Math.max(Z_MIN, Math.min(Z_MAX, Math.floor(targetZ + 0.62)));
+  const zoom = 2 ** targetZ;
+  const tw = TILE_PX / (2 ** tz);
+  const halfW = (vw * 0.5) / zoom;
+  const halfH = (vh * 0.5) / zoom;
+  const x0 = Math.floor((targetX - halfW) / tw);
+  const x1 = Math.floor((targetX + halfW) / tw);
+  const y0 = Math.floor((targetY - halfH) / tw);
+  const y1 = Math.floor((targetY + halfH) / tw);
+  const cx = targetX / tw;
+  const cy = targetY / tw;
+  const targets = [];
+  for (let ty = y0; ty <= y1 && targets.length < 12; ty++) {
+    for (let tx = x0; tx <= x1 && targets.length < 12; tx++) {
+      targets.push({ z: tz, x: tx, y: ty, priority: 1, distSq: (tx + 0.5 - cx) ** 2 + (ty + 0.5 - cy) ** 2 });
+    }
+  }
+  return targets;
+}

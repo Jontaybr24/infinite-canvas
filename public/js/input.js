@@ -249,15 +249,27 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     if (isTrackpadPan) {
       camera.panByScreen(-e.deltaX, -e.deltaY);
-    } else {
+      renderer.scheduleDraw(true);
+      updateCursor();
+      if (opts.onCameraChange) opts.onCameraChange();
+    } else if (e.ctrlKey) {
+      // Trackpad pinch: 1:1 instant response
       const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
-      const scale = e.ctrlKey ? 0.01 : 0.0018;
-      const factor = Math.exp(-dy * scale);
-      camera.zoomAtScreen(factor, sx, sy, vw, vh);
+      camera.zoomAtScreen(Math.exp(-dy * 0.01), sx, sy, vw, vh);
+      renderer.scheduleDraw(true);
+      updateCursor();
+      if (opts.onCameraChange) opts.onCameraChange();
+    } else {
+      // Discrete mouse wheel ticks: silky smooth interpolation around cursor
+      const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      camera.smoothZoomAtScreen(Math.exp(-dy * 0.0018), sx, sy, vw, vh, {
+        onFrame() {
+          renderer.scheduleDraw(true);
+          updateCursor();
+          if (opts.onCameraChange) opts.onCameraChange();
+        },
+      });
     }
-    renderer.scheduleDraw(true);
-    updateCursor();
-    if (opts.onCameraChange) opts.onCameraChange();
   }
 
   function onKeyDown(e) {
@@ -291,16 +303,22 @@ export function createInput(canvasEl, camera, renderer, opts) {
       if (opts.onCameraChange) opts.onCameraChange();
     } else if (k === '+' || k === '=') {
       e.preventDefault();
-      camera.zoomAtScreen(1.4, vw * 0.5, vh * 0.5, vw, vh);
-      renderer.scheduleDraw(true);
-      updateCursor();
-      if (opts.onCameraChange) opts.onCameraChange();
+      camera.smoothZoomAtScreen(1.4, vw * 0.5, vh * 0.5, vw, vh, {
+        onFrame() {
+          renderer.scheduleDraw(true);
+          updateCursor();
+          if (opts.onCameraChange) opts.onCameraChange();
+        },
+      });
     } else if (k === '-') {
       e.preventDefault();
-      camera.zoomAtScreen(1 / 1.4, vw * 0.5, vh * 0.5, vw, vh);
-      renderer.scheduleDraw(true);
-      updateCursor();
-      if (opts.onCameraChange) opts.onCameraChange();
+      camera.smoothZoomAtScreen(1 / 1.4, vw * 0.5, vh * 0.5, vw, vh, {
+        onFrame() {
+          renderer.scheduleDraw(true);
+          updateCursor();
+          if (opts.onCameraChange) opts.onCameraChange();
+        },
+      });
     }
   }
 

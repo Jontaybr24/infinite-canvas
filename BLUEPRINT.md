@@ -78,8 +78,11 @@ Storing a stroke = budget check + insert + byte count + possible close, all in o
 ### Tiles and level of detail
 `GET /api/canvases/:id/tiles/:z/:x/:y` (z integer -12..10; tile = 512 screen px, 512/2^z world units).
 Returns non-removed strokes whose padded bbox meets the tile and whose `extent * 2^z >= 0.5` px, biggest 3000
-first, then sorted by id. The client renders each tile once to an offscreen canvas, keeps an LRU of ~150 tiles, and shows
-the parent/child tile scaled while a new one loads. A new stroke or a removal redraws only the tiles it touches.
+first, then sorted by id, plus buried-drawing `echoes` and a `complete` boolean when no hidden finer strokes exist.
+The client deduplicates strokes in a ref-counted compact store, pools HiDPI offscreen tile bitmaps under a strict byte
+budget (zero bitmaps for empty tiles), synthesizes `complete` child tiles with zero fetches, prefetches along zoom/pan
+velocity, time-slices rasterization, and uses a deep multi-level fallback pyramid with smooth crossfades. A new stroke
+or a removal redraws only the visible tiles it touches.
 Strokes under 1.5 px wide on screen are drawn as plain lines.
 Closed canvases: tiles get an ETag that includes a canvas `rev` (bumped on every removal/restore), so moderation shows at once.
 
@@ -137,7 +140,7 @@ Undo: visitors can remove their own strokes from the last 10 minutes while the c
 GET  /api/state                          {canvas|null, me:{ink,inkMax,refillPerSec,strokesLeft,bytesLeft}}
 GET  /api/canvases                       closed canvases
 GET  /api/canvases/:id                   one canvas
-GET  /api/canvases/:id/tiles/:z/:x/:y    {rev, strokes:[...], echoes:[...]}
+GET  /api/canvases/:id/tiles/:z/:x/:y    {rev, strokes:[...], echoes:[...], complete}
 POST /api/canvases/:id/strokes           -> 201 {stroke, me} | 400 | 409 closed | 413 | 429 {reason, retryAfter, me}
 DELETE /api/strokes/:id                  own, recent
 GET  /api/events?canvas=:id              SSE: stroke, remove, restore, status, closed, started; 25 s heartbeat

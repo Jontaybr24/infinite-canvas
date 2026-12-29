@@ -50,6 +50,7 @@ export function deleteStroke(strokeId) {
 export function connectEvents(canvasId, handlers) {
   let es = null;
   let closed = false;
+  let hasOpened = false;
   let retryMs = 1000;
   let timer = null;
 
@@ -61,7 +62,10 @@ export function connectEvents(canvasId, handlers) {
     es = new EventSource(`/api/events${qs}`);
     es.onopen = () => {
       retryMs = 1000;
+      const reconnected = hasOpened;
+      hasOpened = true;
       if (handlers.onOpen) handlers.onOpen();
+      if (reconnected && handlers.onReconnect) handlers.onReconnect();
     };
     for (const name of eventNames) {
       es.addEventListener(name, (ev) => {

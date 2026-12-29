@@ -61,12 +61,26 @@ export function buildShareUrl(baseHref, coords) {
 export function createCamera() {
   const cam = { x: 0, y: 0, zoom: 1 };
   let animRaf = 0;
+  let smoothZoom = null; // { targetZ, sx, sy, vw, vh, lastNow, onFrame }
 
   function stopAnim() {
     if (animRaf && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(animRaf);
     }
     animRaf = 0;
+    smoothZoom = null;
+  }
+
+  function applyZoomAt(factor, sx, sy, vw, vh) {
+    const nextZoom = clamp(cam.zoom * factor, ZOOM_MIN, ZOOM_MAX);
+    if (nextZoom === cam.zoom) return false;
+    const wx = cam.x + (sx - vw * 0.5) / cam.zoom;
+    const wy = cam.y + (sy - vh * 0.5) / cam.zoom;
+    cam.zoom = nextZoom;
+    cam.x = wx - (sx - vw * 0.5) / cam.zoom;
+    cam.y = wy - (sy - vh * 0.5) / cam.zoom;
+    clampCam();
+    return true;
   }
 
   function clampCam() {
@@ -155,14 +169,64 @@ export function createCamera() {
 
     zoomAtScreen(factor, sx, sy, vw, vh) {
       stopAnim();
-      const nextZoom = clamp(cam.zoom * factor, ZOOM_MIN, ZOOM_MAX);
-      if (nextZoom === cam.zoom) return false;
-      const wx = cam.x + (sx - vw * 0.5) / cam.zoom;
-      const wy = cam.y + (sy - vh * 0.5) / cam.zoom;
-      cam.zoom = nextZoom;
-      cam.x = wx - (sx - vw * 0.5) / cam.zoom;
-      cam.y = wy - (sy - vh * 0.5) / cam.zoom;
-      clampCam();
+      return applyZoomAt(factor, sx, sy, vw, vh);
+    },
+
+    smoothZoomAtScreen(factor, sx, sy, vw, vh, { onFrame } = {}) {
+      if (!(factor > 0) || !Number.isFinite(factor) || factor === 1) return false;
+      const reduceMotion = typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduceMotion || typeof requestAnimationFrame !== 'function') {
+        stopAnim();
+        const changed = applyZoomAt(factor, sx, sy, vw, vh);
+        if (changed && onFrame) onFrame();
+        return changed;
+      }
+
+      const deltaZ = Math.log2(factor);
+      const baseZ = smoothZoom ? smoothZoom.targetZ : Math.log2(cam.zoom);
+      const nextTargetZ = clamp(baseZ + deltaZ, Z_MIN, Z_MAX);
+      if (Math.abs(nextTargetZ - Math.log2(cam.zoom)) < 1e-5 && !smoothZoom) return false;
+
+      if (!smoothZoom) {
+        stopAnim();
+        smoothZoom = {
+          targetZ: nextTargetZ,
+          sx,
+          sy,
+          vw,
+          vh,
+          lastNow: performance.now(),
+          onFrame,
+        };
+        const step = (now) => {
+          if (!smoothZoom) { animRaf = 0; return; }
+          const dt = Math.min(50, Math.max(4, now - smoothZoom.lastNow));
+          smoothZoom.lastNow = now;
+          const curZ = Math.log2(cam.zoom);
+          const diff = smoothZoom.targetZ - curZ;
+          const done = Math.abs(diff) < 0.0015;
+          const stepZ = done ? diff : diff * (1 - Math.exp(-dt / 42));
+          applyZoomAt(2 ** stepZ, smoothZoom.sx, smoothZoom.sy, smoothZoom.vw, smoothZoom.vh);
+          const cb = smoothZoom.onFrame;
+          if (done) {
+            smoothZoom = null;
+            animRaf = 0;
+          } else {
+            animRaf = requestAnimationFrame(step);
+          }
+          if (cb) cb();
+        };
+        animRaf = requestAnimationFrame(step);
+      } else {
+        smoothZoom.targetZ = nextTargetZ;
+        smoothZoom.sx = sx;
+        smoothZoom.sy = sy;
+        smoothZoom.vw = vw;
+        smoothZoom.vh = vh;
+        if (onFrame) smoothZoom.onFrame = onFrame;
+      }
       return true;
     },
 
@@ -181,7 +245,7 @@ export function createCamera() {
     },
 
     tileZoom() {
-      const z = Math.round(Math.log2(cam.zoom));
+      const z = Math.floor(Math.log2(cam.zoom) + 0.62);
       return clamp(z, Z_MIN, Z_MAX);
     },
   };

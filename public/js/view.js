@@ -75,6 +75,9 @@ async function init() {
   updateContrast();
 
   stream = connectEvents(c.id, {
+    onReconnect() {
+      renderer.onReconnect();
+    },
     stroke(data) {
       if (data && data.stroke) renderer.onStroke(data.stroke, data.bbox);
     },

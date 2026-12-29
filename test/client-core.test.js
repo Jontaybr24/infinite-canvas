@@ -16,9 +16,13 @@ import {
 import { BRUSHES, drawStrokeToCtx, makeRng } from '../public/shared/brushes/index.js';
 import { flattenSmoothPath, resamplePath } from '../public/shared/brushes/rng.js';
 import { fillTier, timeTier, formatCountdown } from '../public/js/notices.js';
-import { tilePixelRect } from '../public/js/tiles.js';
+import { createTileStore, tilePixelRect } from '../public/js/tiles.js';
+import { createStrokeStore, packRelativePoints, expandRelativePoints } from '../public/js/stroke-store.js';
+import { createRasterPool } from '../public/js/tile-pool.js';
+import { planPrefetchTargets } from '../public/js/tile-render.js';
 import { pack16BitRgb, smoothGrid } from '../public/js/bg-smooth.js';
 import { collectVisibleEchoes, partitionExcavation } from '../public/js/depth-echoes.js';
+import { encodePoints, toBase64 } from '../public/shared/codec.js';
 
 function createStubCtx() {
   const ops = [];
@@ -319,6 +323,183 @@ test('partitionExcavation reveals buried finer strokes on zoom-in without affect
   cam.setView(15, 15, 1);
   const hiddenOnceOpen = collectVisibleEchoes(raw, cam, 1000, 800);
   assert.equal(hiddenOnceOpen.length, 0);
+});
+
+test('strokeStore deduplicates strokes with compact relative typed arrays and ref-counted release', () => {
+  const store = createStrokeStore();
+  const ox = 1_048_576.25;
+  const oy = -524_288.5;
+  const q = 0.125;
+  const pts = [
+    { x: ox, y: oy, p: 0.4 },
+    { x: ox + 42.5, y: oy - 18.25, p: 0.8 },
+    { x: ox + 120.75, y: oy + 64.125, p: 0.6 },
+  ];
+  const raw = {
+    id: 77,
+    brush: 'pen',
+    color: '#111111',
+    opacity: 1,
+    width: 6,
+    seed: 123,
+    ox,
+    oy,
+    q,
+    pts: toBase64(encodePoints(pts, ox, oy, q)),
+  };
+
+  const r1 = store.retain(raw);
+  const r2 = store.retain({ ...raw });
+  assert.equal(r1, r2, 'duplicate tile fetches must share one stroke record');
+  assert.equal(store.getStats().count, 1);
+  assert.ok(r1._relPts instanceof Float32Array);
+  assert.equal(r1.pts, undefined, 'base64 pts must not be retained in memory');
+
+  // Relative reconstruction preserves sub-q precision even at large world coordinates
+  const expanded = expandRelativePoints(r1._relPts, r1.ox, r1.oy);
+  assert.equal(expanded.length, 3);
+  assert.ok(Math.abs(expanded[2].x - pts[2].x) < 1e-4);
+  assert.ok(Math.abs(expanded[2].y - pts[2].y) < 1e-4);
+
+  // Huge span falls back to Float64Array so precision stays lossless
+  const hugePacked = packRelativePoints([{ x: 0, y: 0, p: 0.5 }, { x: 1e7, y: 0, p: 0.5 }], 0, 0, 0.125);
+  assert.ok(hugePacked instanceof Float64Array);
+
+  // materializeAll returns _pts for inspection without permanently bloating store record
+  const mat = store.materializeAll();
+  assert.equal(mat.length, 1);
+  assert.equal(mat[0]._pts.length, 3);
+  assert.equal(r1._pts, undefined);
+
+  store.release(77);
+  assert.equal(store.getStats().count, 1);
+  store.release(77);
+  assert.equal(store.getStats().count, 0);
+  assert.equal(store.getStats().approxBytes, 0);
+});
+
+test('rasterPool enforces byte budget, recycles canvases, protects active keys, and zeroes backing on trim', () => {
+  let created = 0;
+  const makeStubCanvas = (w, h) => {
+    created++;
+    return { width: w, height: h, _id: created, getContext: () => createStubCtx().ctx };
+  };
+  // Budget fits exactly 2 tiles of 512x512 (2 MB)
+  const tileBytes = 512 * 512 * 4;
+  const pool = createRasterPool({ maxBytes: tileBytes * 2, maxIdlePerSize: 1, makeCanvas: makeStubCanvas });
+
+  const c1 = pool.acquireCanvas(512);
+  pool.put('1:0:0:0', { key: '1:0:0:0', z: 0, x: 0, y: 0, res: 512, canvas: c1, fadeStart: 0, rev: 1 });
+  const c2 = pool.acquireCanvas(512);
+  pool.put('1:3:0:0', { key: '1:3:0:0', z: 3, x: 0, y: 0, res: 512, canvas: c2, fadeStart: 0, rev: 1 });
+  const c3 = pool.acquireCanvas(512);
+  pool.put('1:1:0:0', { key: '1:1:0:0', z: 1, x: 0, y: 0, res: 512, canvas: c3, fadeStart: 0, rev: 1 });
+
+  // Evict preferring |z - currentZ| >= 2 while protecting '1:0:0:0'
+  const evicted = pool.evictToBudget(new Set(['1:0:0:0']), 0, 0);
+  assert.equal(evicted, 1);
+  assert.equal(pool.has('1:3:0:0'), false, 'distant zoom tile should evict first');
+  assert.equal(pool.has('1:0:0:0'), true);
+  assert.equal(pool.has('1:1:0:0'), true);
+  assert.equal(pool.getStats().idleCount, 1);
+
+  // Acquiring next 512 canvas reuses recycled canvas instead of allocating a new one
+  const cReused = pool.acquireCanvas(512);
+  assert.equal(cReused, c2);
+  assert.equal(created, 3);
+
+  // Trim drops all active & idle bitmaps and zeroes canvas backing dimensions
+  pool.recycleCanvas(cReused, 512);
+  pool.trim(null);
+  assert.equal(pool.getStats().count, 0);
+  assert.equal(pool.getStats().activeBytes, 0);
+  assert.equal(pool.getStats().idleCount, 0);
+  assert.equal(c1.width, 0);
+  assert.equal(c2.width, 0);
+  assert.equal(c3.width, 0);
+});
+
+test('tileStore allocates zero bitmaps for empty tiles, synthesizes complete children with zero fetches, and supports deep fallback & memory trim', async () => {
+  const makeStubCanvas = (w, h) => ({ width: w, height: h, getContext: () => createStubCtx().ctx });
+  const strokePayload = {
+    id: 5,
+    brush: 'pen',
+    color: '#18181b',
+    opacity: 1,
+    width: 8,
+    seed: 9,
+    ox: 40,
+    oy: 40,
+    q: 0.125,
+    pts: toBase64(encodePoints([{ x: 40, y: 40, p: 0.6 }, { x: 120, y: 80, p: 0.6 }], 40, 40, 0.125)),
+  };
+
+  const fetched = [];
+  const fetchTileFn = async (_cid, z, x, y) => {
+    fetched.push(`${z}:${x}:${y}`);
+    if (z === 0 && x === 0 && y === 0) {
+      return { ok: true, data: { rev: 1, strokes: [strokePayload], echoes: [], complete: true } };
+    }
+    return { ok: true, data: { rev: 1, strokes: [], echoes: [], complete: true } };
+  };
+
+  const store = createTileStore(null, { fetchTileFn, makeCanvas: makeStubCanvas });
+  store.setCanvasId(1);
+  const cam = createCamera();
+  cam.setView(100, 100, 0);
+  const stage = createStubCtx();
+
+  // Frame 1: requests visible z=0 tiles
+  store.drawVisible(stage.ctx, cam, 500, 500, 1, 100, false);
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Frame 2: rasterizes non-empty (0,0,0), leaves empty sibling tiles with 0 raster bitmaps
+  store.drawVisible(stage.ctx, cam, 500, 500, 1, 120, false);
+  const statsZ0 = store.getMemoryStats();
+  assert.equal(statsZ0.raster.count, 1, 'only the single non-empty tile should allocate a bitmap');
+  assert.equal(statsZ0.strokes.count, 1);
+
+  // Zoom deep in to z=3 inside (0,0,0): complete parent synthesizes children with ZERO extra fetches!
+  const fetchCountBeforeZoom = fetched.length;
+  cam.setView(80, 60, 3);
+  store.drawVisible(stage.ctx, cam, 400, 400, 1, 200, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetched.length, fetchCountBeforeZoom, 'zooming into complete parent must trigger 0 network fetches');
+  assert.equal(store.getMemoryStats().strokes.count, 1, 'stroke must stay deduplicated across z=0 and z=3');
+
+  // Trim memory drops all raster bitmaps to 0 while keeping vector data so redraw needs 0 fetches
+  store.trimMemory();
+  assert.equal(store.getMemoryStats().raster.activeBytes, 0);
+  store.drawVisible(stage.ctx, cam, 400, 400, 1, 300, false);
+  assert.ok(store.getMemoryStats().raster.count >= 1, 'redraw after trim re-rasterizes from cached vector data');
+  assert.equal(fetched.length, fetchCountBeforeZoom);
+
+  // A tiny sub-pixel stroke landing inside a complete parent invalidates completeness so deeper zoom fetches it
+  const tinyStroke = {
+    id: 99,
+    brush: 'pen',
+    color: '#000000',
+    opacity: 1,
+    width: 0.05,
+    seed: 1,
+    ox: 300,
+    oy: 300,
+    q: 1 / (8 * 64),
+    pts: toBase64(encodePoints([{ x: 300, y: 300, p: 0.5 }, { x: 300.1, y: 300.1, p: 0.5 }], 300, 300, 1 / (8 * 64))),
+  };
+  store.applyStroke(tinyStroke, null);
+  cam.setView(300, 300, 5);
+  store.drawVisible(stage.ctx, cam, 300, 300, 1, 400, false);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(fetched.length > fetchCountBeforeZoom, 'invalidated parent must allow server fetch for new tiny stroke');
+
+  // Prefetch planner predicts z+1 when zooming in and z-1 when zooming out
+  cam.setView(0, 0, 0.25);
+  const inTargets = planPrefetchTargets(cam, 0, -1, 0, -1, 0, 800, 600, { x: 0, y: 0, z: 0, t: 0 }, 100);
+  assert.ok(inTargets.some((t) => t.z === 1), 'should prefetch z+1 on zoom-in');
+  cam.setView(0, 0, -0.25);
+  const outTargets = planPrefetchTargets(cam, 0, -1, 0, -1, 0, 800, 600, { x: 0, y: 0, z: 0, t: 0 }, 100);
+  assert.ok(outTargets.some((t) => t.z === -1), 'should prefetch z-1 on zoom-out');
 });
 
 test('no file under public/ mentions admin or theme-color', () => {

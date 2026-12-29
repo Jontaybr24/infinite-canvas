@@ -28,6 +28,7 @@ export function createRenderer(canvasEl, camera) {
   let rafId = 0;
   let dirty = true;
   let bgDirty = true;
+  let lastCameraMoveAt = 0;
   let onContrast = null;
 
   const tileStore = createTileStore(() => scheduleDraw());
@@ -44,16 +45,17 @@ export function createRenderer(canvasEl, camera) {
     dirty = false;
     if (vw <= 0 || vh <= 0) return;
 
+    const now = performance.now();
+    const isMoving = (now - lastCameraMoveAt) < 140;
+
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     updateBackground();
     smoothBg.draw(ctx, vw, vh, dpr);
     ctx.imageSmoothingEnabled = true;
 
-    tileStore.drawVisible(ctx, camera, vw, vh, dpr);
+    let keepAnimating = tileStore.drawVisible(ctx, camera, vw, vh, dpr, now, isMoving);
 
     // Optimistic strokes (camera-relative)
-    const now = performance.now();
-    let keepAnimating = false;
     const originX = camera.x - (vw * 0.5) / camera.zoom;
     const originY = camera.y - (vh * 0.5) / camera.zoom;
 
@@ -102,7 +104,10 @@ export function createRenderer(canvasEl, camera) {
 
   function scheduleDraw(cameraMoved = false) {
     dirty = true;
-    if (cameraMoved) bgDirty = true;
+    if (cameraMoved) {
+      bgDirty = true;
+      lastCameraMoveAt = performance.now();
+    }
     if (!rafId) rafId = requestAnimationFrame(drawFrame);
   }
 
@@ -180,12 +185,33 @@ export function createRenderer(canvasEl, camera) {
     return tileStore.getVisibleEchoes(camera, vw, vh);
   }
 
+  function prefetchView(x, y, z) {
+    tileStore.prefetchView(x, y, z, vw, vh, dpr);
+  }
+
+  function onReconnect() {
+    tileStore.invalidateCompleteness();
+    scheduleDraw();
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        tileStore.trimMemory();
+      } else {
+        scheduleDraw();
+      }
+    });
+  }
+
   resize();
 
   return {
     resize,
     setCanvasId,
     scheduleDraw,
+    prefetchView,
+    onReconnect,
     onStroke,
     onRemove,
     onRestore,
@@ -196,6 +222,7 @@ export function createRenderer(canvasEl, camera) {
     sampleLuminance,
     getLoadedStrokes,
     getVisibleEchoes,
+    getMemoryStats: () => tileStore.getMemoryStats(),
     setContrastHandler(fn) { onContrast = fn; },
     setDepthOverlay(fn) { depthOverlayDraw = fn; scheduleDraw(); },
     setOverlayDraw(fn) { overlayDraw = fn; scheduleDraw(); },

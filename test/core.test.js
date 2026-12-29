@@ -393,6 +393,12 @@ test('undo returns canvas bytes and refunds ink; master remove/restore works on 
     const tBuried = queryTile(dbCtx, canvas.id, -2, 0, 0, config.limits);
     assert.ok(tBuried.echoes.length >= 1, 'expected buried echo in covering tile');
     assert.ok(tBuried.echoes.some((e) => e.buried === true && e.targetZ >= 0));
+    // At z=-4, micro (extent ~4.8) has extent*2^-4 < 0.5 -> hidden -> tile is NOT complete
+    const tZoomedOut = queryTile(dbCtx, canvas.id, -4, 0, 0, config.limits);
+    assert.equal(tZoomedOut.complete, false);
+    // At z=0, both micro and macro are visible with zero hidden strokes -> tile IS complete
+    const tComplete = queryTile(dbCtx, canvas.id, 0, 0, 0, config.limits);
+    assert.equal(tComplete.complete, true);
     // Remove macro + micro so moderation counts below stay exact
     removeStrokes(dbCtx, { ids: [micro.stroke.id, macro.stroke.id], nowMs: now + 800, limits: config.limits });
 

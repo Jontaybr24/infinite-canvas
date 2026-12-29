@@ -296,12 +296,14 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
     minExtent,
   );
   const echoes = extractTileEchoes(rows, hiddenRows, z, tileWorld);
+  const complete = rows.length < limits.TILE_MAX_STROKES && hiddenRows.length === 0;
 
   return {
     rev: canvas.rev,
     state: canvas.state,
     strokes: rows.map(formatPublicStroke),
     echoes,
+    complete,
   };
 }
 

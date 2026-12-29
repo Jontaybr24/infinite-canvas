@@ -217,6 +217,9 @@ input = createInput(stageEl, camera, renderer, {
 function attachEvents(canvasId) {
   if (eventStream) eventStream.close();
   eventStream = connectEvents(canvasId, {
+    onReconnect() {
+      renderer.onReconnect();
+    },
     stroke(data) {
       if (data && data.stroke) renderer.onStroke(data.stroke, data.bbox);
       if (data) notices.updateProgress(data);

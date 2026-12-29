@@ -189,6 +189,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   }
 
   function warpTo(tx, ty, tz) {
+    if (renderer.prefetchView) renderer.prefetchView(tx, ty, tz);
     camera.animateTo(tx, ty, tz, {
       onFrame() {
         renderer.scheduleDraw(true);

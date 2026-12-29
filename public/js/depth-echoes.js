@@ -233,6 +233,7 @@ export function createDepthHud(containerEl, stageEl, camera, renderer, opts = {}
   containerEl.appendChild(pill);
 
   function diveTo(echo) {
+    if (renderer.prefetchView) renderer.prefetchView(echo.x, echo.y, echo.targetZ);
     camera.animateTo(echo.x, echo.y, echo.targetZ, {
       onFrame() {
         renderer.scheduleDraw(true);

@@ -112,12 +112,22 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
             res.end();
             return;
           }
-          sendJson(req, res, 200, { rev: tile.rev, strokes: tile.strokes, echoes: tile.echoes }, {
+          sendJson(req, res, 200, {
+            rev: tile.rev,
+            strokes: tile.strokes,
+            echoes: tile.echoes,
+            complete: tile.complete,
+          }, {
             ETag: etag,
             'Cache-Control': 'public, max-age=0, must-revalidate',
           });
         } else {
-          sendJson(req, res, 200, { rev: tile.rev, strokes: tile.strokes, echoes: tile.echoes }, {
+          sendJson(req, res, 200, {
+            rev: tile.rev,
+            strokes: tile.strokes,
+            echoes: tile.echoes,
+            complete: tile.complete,
+          }, {
             'Cache-Control': 'no-store',
           });
         }
