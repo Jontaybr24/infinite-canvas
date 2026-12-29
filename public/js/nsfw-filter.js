@@ -221,7 +221,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
 
     for (let i = 0; i < feats.length; i++) {
       const f = feats[i];
-      const hw = f.width * 0.6;
+      const hw = f.width * 1.15;
       if (f.minx - hw < minx) minx = f.minx - hw;
       if (f.maxx + hw > maxx) maxx = f.maxx + hw;
       if (f.miny - hw < miny) miny = f.miny - hw;
@@ -331,6 +331,11 @@ function mergeScreenRects(rects) {
           a.w = nx2 - nx;
           a.h = ny2 - ny;
           a.alpha = Math.max(a.alpha ?? 1, b.alpha ?? 1);
+          a.feather = Math.max(a.feather ?? 16, b.feather ?? 16);
+          a.clampL = Boolean(a.clampL || b.clampL);
+          a.clampR = Boolean(a.clampR || b.clampR);
+          a.clampT = Boolean(a.clampT || b.clampT);
+          a.clampB = Boolean(a.clampB || b.clampB);
           out.splice(j, 1);
           merged = true;
           break;
@@ -418,9 +423,11 @@ export function createNsfwBlurrer(opts = {}) {
   }
 
   // Paint a zoom-proof, gradient-matched frosted veil: samples the canvas's own backgroundAt() field
-  // across the screen rect and blends a subtle soft ink-tinted mist with zero stroke geometry leaked,
-  // modulated by scale-responsive `veilAlpha`.
-  function paintGradientVeil(ctx, rx, ry, rw, rh, tint, sampleBgFn, showBadge, veilAlpha = 1) {
+  // across the screen rect and blends a subtle soft ink-tinted mist with zero stroke geometry leaked.
+  // The 100% opaque core covers the entire padded drawing bbox (and extends flush to any clipped
+  // viewport edge), while the feathered fade sits strictly OUTSIDE the core so no strokes leak at edges.
+  function paintGradientVeil(ctx, rect, sampleBgFn, showBadge) {
+    const { x: rx, y: ry, w: rw, h: rh, tint, alpha: veilAlpha = 1, feather = 16 } = rect;
     if (veilAlpha <= 0.01) return;
     const vc = ensureVeilCanvas();
     const vctx = vc.getContext('2d');
@@ -462,31 +469,42 @@ export function createNsfwBlurrer(opts = {}) {
     }
 
     const avgLum = lumSum / (VEIL_GRID * VEIL_GRID);
-    const radius = Math.min(34, rw * 0.28, rh * 0.28);
-
-    // Three concentric feathered passes: outer soft melt -> mid blend -> 100% opaque interior
-    const steps = rw > 28 && rh > 28
+    const f = Math.min(feather, rw * 0.22, rh * 0.22);
+    const steps = f >= 6
       ? [
-        { inset: 0, alpha: 0.42 },
-        { inset: Math.min(8, rw * 0.08, rh * 0.08), alpha: 0.78 },
-        { inset: Math.min(14, rw * 0.14, rh * 0.14), alpha: 1.0 },
+        { k: 0, alpha: 0.38 },
+        { k: 0.5, alpha: 0.74 },
+        { k: 1.0, alpha: 1.0 },
       ]
-      : [{ inset: 0, alpha: 1.0 }];
+      : [{ k: 0, alpha: 1.0 }];
 
     for (let i = 0; i < steps.length; i++) {
       const st = steps[i];
+      const d = f * st.k;
+      const inL = rect.clampL ? 0 : d;
+      const inR = rect.clampR ? 0 : d;
+      const inT = rect.clampT ? 0 : d;
+      const inB = rect.clampB ? 0 : d;
+      const cx0 = rx + inL;
+      const cy0 = ry + inT;
+      const cw = Math.max(1, rw - inL - inR);
+      const ch = Math.max(1, rh - inT - inB);
+      // Keep corner radius small on the opaque core (<= corePad) so corners never cut into strokes
+      const rad = (rect.clampL || rect.clampR || rect.clampT || rect.clampB)
+        ? 0
+        : Math.min(st.k >= 1 ? 12 : 22, cw * 0.15, ch * 0.15);
+
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      traceRoundedRect(
-        ctx,
-        rx + st.inset,
-        ry + st.inset,
-        Math.max(1, rw - st.inset * 2),
-        Math.max(1, rh - st.inset * 2),
-        Math.max(2, radius - st.inset * 0.7),
-      );
-      ctx.clip();
+      if (rad > 0) {
+        traceRoundedRect(ctx, cx0, cy0, cw, ch, rad);
+        ctx.clip();
+      } else {
+        ctx.beginPath();
+        ctx.rect(cx0, cy0, cw, ch);
+        ctx.clip();
+      }
       ctx.globalAlpha = st.alpha * veilAlpha;
       ctx.drawImage(vc, 0, 0, VEIL_GRID, VEIL_GRID, rx, ry, rw, rh);
       ctx.restore();
@@ -533,14 +551,33 @@ export function createNsfwBlurrer(opts = {}) {
       const br = camera.worldToScreen(r.maxx, r.maxy, vw, vh);
       const rawW = br.x - tl.x;
       const rawH = br.y - tl.y;
-      const pad = Math.max(20, Math.min(64, Math.max(rawW, rawH) * 0.18));
-      const x0 = Math.max(0, tl.x - pad);
-      const y0 = Math.max(0, tl.y - pad);
-      const x1 = Math.min(vw, br.x + pad);
-      const y1 = Math.min(vh, br.y + pad);
+      const corePad = Math.max(16, Math.min(48, Math.max(rawW, rawH) * 0.08));
+      const feather = Math.max(14, Math.min(34, Math.max(rawW, rawH) * 0.08));
+      const totalPad = corePad + feather;
+
+      const ux0 = tl.x - totalPad;
+      const uy0 = tl.y - totalPad;
+      const ux1 = br.x + totalPad;
+      const uy1 = br.y + totalPad;
+      const x0 = Math.max(0, ux0);
+      const y0 = Math.max(0, uy0);
+      const x1 = Math.min(vw, ux1);
+      const y1 = Math.min(vh, uy1);
       if (x1 - x0 < 4 || y1 - y0 < 4) continue;
 
-      screenRects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, tint: r.tint, alpha });
+      screenRects.push({
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+        tint: r.tint,
+        alpha,
+        feather,
+        clampL: ux0 < 0,
+        clampR: ux1 > vw,
+        clampT: uy0 < 0,
+        clampB: uy1 > vh,
+      });
       activeRegions.push(r);
       if (r.strokeIds) {
         for (let k = 0; k < r.strokeIds.length; k++) flaggedIds.add(r.strokeIds[k]);
@@ -554,8 +591,7 @@ export function createNsfwBlurrer(opts = {}) {
       return backgroundAt(w.x, w.y, camera.zoom);
     };
     for (let i = 0; i < merged.length; i++) {
-      const m = merged[i];
-      paintGradientVeil(ctx, m.x, m.y, m.w, m.h, m.tint, sampleBg, true, m.alpha);
+      paintGradientVeil(ctx, merged[i], sampleBg, true);
     }
 
     // Preserve finer SFW drawings nested inside a coarser veiled NSFW region so zooming into
@@ -610,20 +646,37 @@ export function createNsfwBlurrer(opts = {}) {
       const rawW = x1 - x0;
       const rawH = y1 - y0;
       if (rawW < 3 && rawH < 3) continue;
-      const pad = Math.max(14, Math.min(36, Math.max(rawW, rawH) * 0.18));
-      const cx0 = Math.max(0, x0 - pad);
-      const cy0 = Math.max(0, y0 - pad);
-      const cx1 = Math.min(w, x1 + pad);
-      const cy1 = Math.min(h, y1 + pad);
+      const corePad = Math.max(10, Math.min(24, Math.max(rawW, rawH) * 0.08));
+      const feather = Math.max(8, Math.min(20, Math.max(rawW, rawH) * 0.08));
+      const totalPad = corePad + feather;
+      const ux0 = x0 - totalPad;
+      const uy0 = y0 - totalPad;
+      const ux1 = x1 + totalPad;
+      const uy1 = y1 + totalPad;
+      const cx0 = Math.max(0, ux0);
+      const cy0 = Math.max(0, uy0);
+      const cx1 = Math.min(w, ux1);
+      const cy1 = Math.min(h, uy1);
       if (cx1 - cx0 < 4 || cy1 - cy0 < 4) continue;
-      rects.push({ x: cx0, y: cy0, w: cx1 - cx0, h: cy1 - cy0, tint: r.tint });
+      rects.push({
+        x: cx0,
+        y: cy0,
+        w: cx1 - cx0,
+        h: cy1 - cy0,
+        tint: r.tint,
+        alpha: 1,
+        feather,
+        clampL: ux0 < 0,
+        clampR: ux1 > w,
+        clampT: uy0 < 0,
+        clampB: uy1 > h,
+      });
     }
     if (rects.length === 0) return 0;
     const merged = mergeScreenRects(rects);
     const whiteBg = () => [255, 255, 255];
     for (let i = 0; i < merged.length; i++) {
-      const m = merged[i];
-      paintGradientVeil(ctx, m.x, m.y, m.w, m.h, m.tint, whiteBg, false);
+      paintGradientVeil(ctx, merged[i], whiteBg, false);
     }
     return merged.length;
   }
