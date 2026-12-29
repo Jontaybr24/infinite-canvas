@@ -390,6 +390,19 @@ test('partitionExcavation reveals buried finer strokes on zoom-in without affect
   assert.deepEqual(farOriginPart.fineEmerged, [fineInTile]);
   assert.deepEqual(farOriginPart.beforeMacro, []);
 
+  // Multi-level nested macros (giant z=-9 covering medium z=-1 covering tiny z=+3):
+  // macroGroups MUST draw coarsest-to-finest so the medium stroke sits ON TOP of the giant stroke
+  // and never disappears when it becomes a macro itself!
+  const tinyNested = { id: 27, q: 1 / (8 * 8), width: 0.9, color: '#7c3aed', _bbox: { minx: 440, maxx: 452, miny: -471, maxy: -412 } };
+  const medNested = { id: 30, q: 1 / (8 * 0.56), width: 12.5, color: '#7c3aed', cover: { fineZ: 3, fineL: 0.5 }, _bbox: { minx: 350, maxx: 541, miny: -535, maxy: -360 } };
+  const giantNested = { id: 72, q: 1 / (8 * (2 ** -9)), width: 4000, color: '#18181b', cover: { fineZ: 10, fineL: 0.45 }, _bbox: { minx: -50000, maxx: 50000, miny: -50000, maxy: 50000 } };
+  const nestedPart = partitionExcavation([tinyNested, medNested, giantNested], 1, 256, -512);
+  assert.equal(nestedPart.hasBuried, true);
+  assert.equal(nestedPart.macroGroups.length, 2);
+  assert.deepEqual(nestedPart.macroGroups[0].strokes.map((s) => s.id), [72], 'giant macro must render first (deepest)');
+  assert.deepEqual(nestedPart.macroGroups[1].strokes.map((s) => s.id), [30], 'medium macro must render above giant macro');
+  assert.deepEqual(nestedPart.fineEmerged.map((s) => s.id), [27], 'finest drawing renders on top');
+
   // collectVisibleEchoes shows glint while buried zoomed out, hides once zoomed in
   const cam = createCamera();
   cam.setView(15, 15, -3);

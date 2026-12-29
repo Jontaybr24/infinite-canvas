@@ -26,7 +26,7 @@ const MAX_CONCURRENT_FETCHES = 6;
 const VISIBLE_FETCH_SLOTS = 4;
 const FADE_IN_MS = 160;
 const TRANSITION_MS = 200;
-const HOLD_MAX_MS = 140;
+const HOLD_MAX_MS = 260;
 const EMPTY_I32 = new Int32Array(0);
 
 function smoothstep(t) {
@@ -496,7 +496,9 @@ export function createTileStore(onTileReady, opts = {}) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = true;
-    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+    // Use 'medium' (bilinear, zero negative cubic ringing) when compositing adjacent tiles so
+    // tile boundaries never show faint bright/dark cubic-ringing creases during zoom scaling.
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'medium';
 
     if (transition && now > 0) {
       if (!transition.ready) {
@@ -515,12 +517,14 @@ export function createTileStore(onTileReady, opts = {}) {
           drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
           ctx.globalAlpha = Math.max(0.01, u);
           for (let i = 0; i < visibleItems.length; i++) {
-            const { key, rect, dataTile } = visibleItems[i];
+            const { tx, ty, key, rect, dataTile } = visibleItems[i];
             if (dataTile && dataTile.empty) continue;
             const r = rasterPool.get(key);
             if (r) {
               rasterPool.touch(key);
               ctx.drawImage(r.canvas, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
+            } else {
+              drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
             }
           }
           ctx.globalAlpha = 1;
@@ -533,12 +537,14 @@ export function createTileStore(onTileReady, opts = {}) {
           drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
           ctx.globalAlpha = 1;
           for (let i = 0; i < visibleItems.length; i++) {
-            const { key, rect, dataTile } = visibleItems[i];
+            const { tx, ty, key, rect, dataTile } = visibleItems[i];
             if (dataTile && dataTile.empty) continue;
             const r = rasterPool.get(key);
             if (r) {
               rasterPool.touch(key);
               ctx.drawImage(r.canvas, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
+            } else {
+              drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool);
             }
           }
           keepAnimating = true;

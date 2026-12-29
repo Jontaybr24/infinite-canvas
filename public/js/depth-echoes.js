@@ -192,14 +192,27 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
       if (strength > maxShiftStrength) maxShiftStrength = strength;
       if (zoomDepth > maxZoomDepth) maxZoomDepth = zoomDepth;
 
-      // Batch covering strokes sharing the same color/shift bucket so macroCanvas runs at most
-      // once per unique visual shift bucket even on a crowded 3,000-stroke tile.
-      const gKey = `${s.color}|${Math.round(strength * 10)}|${fineL < 0.52 ? 0 : 1}`;
+      // Batch covering strokes sharing the same scale tier, color, and shift bucket.
+      // Grouping by scale tier lets us sort coarsest->finest so medium macros (e.g. z=-1)
+      // always render ON TOP of giant screen-filling macros (e.g. z=-9) and never disappear!
+      const tierZ = Math.round(meta.macroDz);
+      const gKey = `${tierZ}|${s.color}|${Math.round(strength * 10)}|${fineL < 0.52 ? 0 : 1}`;
       let grp = macroGroupMap.get(gKey);
       if (!grp) {
-        grp = { color: s.color, fineL, strength, scaleDiff, strokes: [] };
+        grp = {
+          macroDz: meta.macroDz,
+          firstId: s.id,
+          color: s.color,
+          fineL,
+          strength,
+          scaleDiff,
+          strokes: [],
+        };
         macroGroupMap.set(gKey, grp);
         macroGroups.push(grp);
+      } else {
+        if (meta.macroDz < grp.macroDz) grp.macroDz = meta.macroDz;
+        if (s.id < grp.firstId) grp.firstId = s.id;
       }
       grp.strokes.push(s);
     } else if (fineSet.has(i)) {
@@ -210,6 +223,9 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
       afterMacro.push(s);
     }
   }
+
+  // Coarsest (most zoomed-out) covering strokes go deepest; finer covering strokes sit above them
+  macroGroups.sort((a, b) => (a.macroDz - b.macroDz) || (a.firstId - b.firstId));
 
   const rawReveal = Math.max(0, Math.min(1, (maxZoomDepth - 1.0) / 1.4));
   const fineRevealAlpha = rawReveal * rawReveal * (3 - 2 * rawReveal);

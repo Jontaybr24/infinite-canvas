@@ -6,7 +6,9 @@ const FIELD_CELL = 2400; // screen px per noise cell
 const COARSE_INTERIOR = 8;
 const COARSE_PAD = 2; // 2-cell pad guarantees exact 4-tap cubic B-spline continuity across tile edges
 const COARSE_W = COARSE_INTERIOR + COARSE_PAD * 2; // 12
-const SURF_SIZE = 96; // reusable 36 KB smooth dithered tile gradient surface
+const SURF_INTERIOR = 96;
+const SURF_PAD = 2; // 2-px surface pad eliminates Skia cubic edge-clamping Mach bands on tile borders
+const SURF_SIZE = SURF_INTERIOR + SURF_PAD * 2; // 100 (40 KB reusable surface)
 
 // Non-axis-aligned domain rotation (~36 deg) eliminates square value-noise lattice artifacts
 const ROT_C = 0.8090169943749475;
@@ -169,14 +171,14 @@ export function shiftedMacroRgb(macroOklch, fineL, wx, wy, tileZ, strength) {
   return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
 }
 
-// Precomputed 1D cubic B-spline weights for upsampling COARSE_W -> SURF_SIZE
+// Precomputed 1D cubic B-spline weights for upsampling COARSE_W -> SURF_SIZE (including 2px pad)
 const bspIdx = new Int32Array(SURF_SIZE);
 const bspW0 = new Float32Array(SURF_SIZE);
 const bspW1 = new Float32Array(SURF_SIZE);
 const bspW2 = new Float32Array(SURF_SIZE);
 const bspW3 = new Float32Array(SURF_SIZE);
 for (let p = 0; p < SURF_SIZE; p++) {
-  const u = COARSE_PAD + ((p + 0.5) / SURF_SIZE) * COARSE_INTERIOR - 0.5;
+  const u = COARSE_PAD + ((p - SURF_PAD + 0.5) / SURF_INTERIOR) * COARSE_INTERIOR - 0.5;
   const i = Math.floor(u);
   const f = u - i;
   const f2 = f * f;
@@ -270,10 +272,10 @@ export function applyMacroGradientShift(
     }
   }
 
-  // 3. Vertical cubic B-spline pass + TPDF IGN dithering (eliminates 8-bit banding completely)
+  // 3. Vertical cubic B-spline pass + continuous world-aligned TPDF IGN dithering
   const data = sharedGradImg.data;
-  const gxOff = (tileX * SURF_SIZE) & 1023;
-  const gyOff = (tileY * SURF_SIZE) & 1023;
+  const gxOff = Math.trunc(tileX * SURF_INTERIOR) - SURF_PAD;
+  const gyOff = Math.trunc(tileY * SURF_INTERIOR) - SURF_PAD;
   for (let py = 0; py < SURF_SIZE; py++) {
     const j0 = bspIdx[py] * SURF_SIZE;
     const j1 = j0 + SURF_SIZE;
@@ -287,7 +289,7 @@ export function applyMacroGradientShift(
     const gy = gyOff + py;
     for (let px = 0; px < SURF_SIZE; px++) {
       const gx = gxOff + px;
-      const d = (ign(gx, gy) + ign(gx + 17, gy + 31) - 1.0) * 0.55;
+      const d = (ign(gx, gy) + ign(gx + 17, gy + 31) - 1.0) * 0.45;
       const r = rowR[j0 + px] * w0 + rowR[j1 + px] * w1 + rowR[j2 + px] * w2 + rowR[j3 + px] * w3 + d;
       const g = rowG[j0 + px] * w0 + rowG[j1 + px] * w1 + rowG[j2 + px] * w2 + rowG[j3 + px] * w3 + d;
       const b = rowB[j0 + px] * w0 + rowB[j1 + px] * w1 + rowB[j2 + px] * w2 + rowB[j3 + px] * w3 + d;
@@ -307,6 +309,6 @@ export function applyMacroGradientShift(
   mctx.globalAlpha = 1;
   mctx.imageSmoothingEnabled = true;
   if ('imageSmoothingQuality' in mctx) mctx.imageSmoothingQuality = 'high';
-  mctx.drawImage(surface, 0, 0, SURF_SIZE, SURF_SIZE, 0, 0, res, res);
+  mctx.drawImage(surface, SURF_PAD, SURF_PAD, SURF_INTERIOR, SURF_INTERIOR, 0, 0, res, res);
   mctx.restore();
 }
