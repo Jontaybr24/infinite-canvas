@@ -19,10 +19,13 @@ src/strokes.js            validate, store, tile query, remove, restore
 src/budget.js             session + IP limits
 src/auth.js               master login, cookies, origin check
 src/events.js             SSE hub
-src/routes.js             routing, static files, security headers, gzip
+src/routes.js             public routing, static files, dispatch to admin routes
+src/admin-routes.js       master /admin* routes and auth gates
+src/http-utils.js         security headers, gzip, body parsing, safe static serving
 public/index.html         live canvas          public/gallery.html   list of past canvases
 public/view.html          one past canvas      (same app modules, read-only)
-public/js/camera.js       pan/zoom math        public/js/renderer.js tiles, LRU cache, background
+public/js/camera.js       pan/zoom & 3D coords public/js/renderer.js stage + background
+public/js/tiles.js        tile LRU cache       public/js/coords-hud.js 3D HUD, warp, share link
 public/js/input.js        pointer/touch/keys   public/js/toolbar.js  brush UI
 public/js/net.js          API + SSE            public/js/notices.js  closing/complete/new notices
 public/js/main.js         wiring               public/js/gallery.js
@@ -39,8 +42,9 @@ Dockerfile                adapted from the Gallery project; keep its COPY lines 
 - `backgroundAt(x, y, zoom)` gives the color of a world point at the current zoom. Per frame, sample it
   on a coarse grid (one sample per ~48 screen px), write it to a small offscreen canvas and draw that scaled up
   with smoothing on. Strokes go on top. Redraw only when the camera moves.
-- Every load of `/` and of a gallery canvas starts at world (0,0), zoom 1. Never save or restore the
-  camera, never put it in the URL.
+- Every bare load of `/` and of a gallery canvas starts at world (0,0), zoom 1 (3D coordinates 0, 0, 0). Never persist
+  the camera or rewrite the URL while panning/zooming; only open a shared `?x=...&y=...&z=...` coordinate link directly
+  at that exact spot (where `z = log2(zoom)`).
 - Never hint at the effect: nothing in UI text, page title, meta tags, tooltips, the gallery or the API.
   Before a page draws, its CSS background is #fff. No theme-color meta tag.
 - Toolbar and notices sample the background beneath them and switch between dark and light text,
@@ -160,7 +164,7 @@ Default: pen, near-black, 6 px. Without a pen device, pressure comes from speed.
 
 ## 9. Look and controls
 
-White, quiet, almost nothing on screen: one slim toolbar at the bottom center, small Gallery link top right. No splash, no tour, no cards, no gradients.
+Futuristic hyperspace glass HUD over the live canvas (pure white home canvas stays untouched; chrome adapts smoothly on dark backgrounds), with full dark hyperspace styling on Gallery, Sign-in, and Admin Mission Control. Slim bottom-center toolbar, top-left 3D `(X, Y, Z)` coordinate readout with one-click share link and coordinate warp popover, top-right Gallery link.
 Mouse: drag draws, wheel zooms at the cursor, space/middle/right drag pans. Touch: one finger draws, two fingers pan and pinch
 (a second finger cancels the started stroke). Trackpad: scroll pans, pinch (ctrl+wheel) zooms; pick by wheel delta style.
 Keys: B brushes, [ ] size, Ctrl+Z undo, H hand, 0 home, +/- zoom. Works at 360 px wide; 44 px touch targets; aria-labels; respects reduced motion.

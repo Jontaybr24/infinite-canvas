@@ -1,20 +1,24 @@
 // Main live canvas wiring: camera, renderer, input, toolbar, SSE.
 
-import { createCamera } from './camera.js';
+import { createCamera, parseCoordsFromSearch } from './camera.js';
 import { createRenderer } from './renderer.js';
 import { createInput } from './input.js';
 import { createToolbar } from './toolbar.js';
 import { createNotices } from './notices.js';
+import { createCoordsHud } from './coords-hud.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
 const toolbarWrap = document.getElementById('toolbar-wrap');
 const noticesWrap = document.getElementById('notices-wrap');
+const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const zoomHintEl = document.getElementById('zoom-hint');
 const galleryLink = document.getElementById('gallery-link');
 
 const camera = createCamera();
+const initialCoords = parseCoordsFromSearch(window.location.search);
+if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
@@ -39,8 +43,16 @@ const notices = createNotices(noticesWrap, {
     camera.home();
     applyCanvas(nextCanvas);
     attachEvents(nextCanvas.id);
+    if (coordsHud) coordsHud.sync();
   },
 });
+
+const coordsHud = coordsWrap
+  ? createCoordsHud(coordsWrap, camera, renderer, {
+    onCameraChange: () => updateZoomHint(),
+    onCopied: (msg) => showToast(msg, 2400),
+  })
+  : null;
 
 function showToast(text, durationMs = 4500) {
   notices.showToast(text, durationMs);
@@ -107,14 +119,17 @@ function updateZoomHint() {
 function updateAdaptiveContrast() {
   const { vw, vh } = renderer.size;
   const bottomLum = renderer.sampleLuminance(vw * 0.5, Math.max(0, vh - 40));
+  const topLeftLum = renderer.sampleLuminance(90, 30);
   const topMidLum = renderer.sampleLuminance(vw * 0.5, 32);
   const topRightLum = renderer.sampleLuminance(Math.max(0, vw - 50), 30);
   const darkBottom = bottomLum < 0.45;
+  const darkTopLeft = topLeftLum < 0.45;
   const darkTop = topMidLum < 0.45;
   const darkTopRight = topRightLum < 0.45;
   toolbar.updateContrast(darkBottom);
   zoomHintEl.classList.toggle('on-dark', darkBottom);
   notices.updateContrast(darkTop);
+  if (coordsHud) coordsHud.updateContrast(darkTopLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
 }
 
@@ -180,7 +195,10 @@ input = createInput(stageEl, camera, renderer, {
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onStepSize: (dir) => toolbar.stepSize(dir),
   onHandChange: (active) => toolbar.setHandActive(active),
-  onCameraChange: updateZoomHint,
+  onCameraChange() {
+    updateZoomHint();
+    if (coordsHud) coordsHud.sync();
+  },
 });
 
 function attachEvents(canvasId) {

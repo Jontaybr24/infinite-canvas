@@ -1,12 +1,14 @@
-// Read-only viewer for one completed canvas (/gallery/:id). Starts at (0,0), zoom 1.
+// Read-only viewer for one completed canvas (/gallery/:id). Starts at (0,0,0) unless ?x=&y=&z= is given.
 
-import { createCamera } from './camera.js';
+import { createCamera, parseCoordsFromSearch } from './camera.js';
 import { createRenderer } from './renderer.js';
 import { createInput } from './input.js';
+import { createCoordsHud } from './coords-hud.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
 const stageEl = document.getElementById('stage');
 const titleEl = document.getElementById('viewer-title');
+const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const galleryLink = document.getElementById('gallery-link');
 const liveLink = document.getElementById('live-link');
@@ -15,13 +17,18 @@ const match = window.location.pathname.match(/\/(\d+)$/);
 const canvasId = match ? Number(match[1]) : null;
 
 const camera = createCamera();
+const initialCoords = parseCoordsFromSearch(window.location.search);
+if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
+
+const coordsHud = coordsWrap ? createCoordsHud(coordsWrap, camera, renderer) : null;
 
 function updateContrast() {
   const { vw } = renderer.size;
   const darkLeft = renderer.sampleLuminance(80, 30) < 0.45;
   const darkRight = renderer.sampleLuminance(Math.max(0, vw - 60), 30) < 0.45;
   if (titleEl) titleEl.classList.toggle('on-dark', darkLeft);
+  if (coordsHud) coordsHud.updateContrast(darkLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkRight);
   if (liveLink) liveLink.classList.toggle('on-dark', darkRight);
 }
@@ -30,6 +37,9 @@ renderer.setContrastHandler(updateContrast);
 
 createInput(stageEl, camera, renderer, {
   readOnly: true,
+  onCameraChange() {
+    if (coordsHud) coordsHud.sync();
+  },
 });
 
 let stream = null;

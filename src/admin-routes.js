@@ -74,7 +74,7 @@ export function createAdminHandler({ dbCtx, config, auth, events, nowFn, adminDi
           const msg = result.status === 429
             ? `Too many attempts. Try again in ${result.retryAfter} s.`
             : 'Wrong password.';
-          const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/css/style.css"></head><body class="gallery-page"><main class="gallery-main"><h1>Sign in</h1><p>${msg}</p><p><a href="/admin/login">Back</a></p></main></body></html>`;
+          const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/css/style.css"></head><body class="portal-page"><main class="portal-card"><p class="portal-kicker">Infinite Canvas // Control Deck</p><h1>Sign in</h1><p class="portal-msg">${msg}</p><a class="portal-btn" href="/admin/login">Try again</a></main></body></html>`;
           sendBody(req, res, result.status, 'text/html; charset=utf-8', Buffer.from(html, 'utf8'), hdrs, false);
           return;
         }

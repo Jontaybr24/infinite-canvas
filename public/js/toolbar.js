@@ -26,6 +26,24 @@ function renderBrushSample(canvas, brush, color) {
   brush.draw(ctx, pts, { color, opacity: 0.95, width: 5.5 }, makeRng(1337));
 }
 
+function makeIcon(pathD) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '15');
+  svg.setAttribute('height', '15');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', pathD);
+  svg.appendChild(p);
+  return svg;
+}
+
 export function createToolbar(containerEl, opts) {
   const state = {
     brush: 'pen',
@@ -70,14 +88,14 @@ export function createToolbar(containerEl, opts) {
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
   undoBtn.className = 'tb-btn';
-  undoBtn.textContent = 'Undo';
+  undoBtn.append(makeIcon('M7 7L3.5 10.5 7 14M4 10.5h7.5a4 4 0 010 8H9'), document.createTextNode('Undo'));
   undoBtn.disabled = true;
   undoBtn.setAttribute('aria-label', 'Undo last stroke');
 
   const handBtn = document.createElement('button');
   handBtn.type = 'button';
   handBtn.className = 'tb-btn';
-  handBtn.textContent = 'Hand';
+  handBtn.append(makeIcon('M10 3v8M7 5v6M13 5.5V11M15.5 8.5V12a5 5 0 01-5 5H9a4.5 4.5 0 01-4.5-4.5V9'), document.createTextNode('Hand'));
   handBtn.setAttribute('aria-label', 'Hand tool');
 
   const inkMeter = document.createElement('div');

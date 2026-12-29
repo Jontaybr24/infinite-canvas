@@ -2,7 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCamera, WORLD_MAX, ZOOM_MIN, ZOOM_MAX } from '../public/js/camera.js';
+import {
+  buildShareUrl,
+  createCamera,
+  formatCoordsQuery,
+  parseCoordsFromSearch,
+  WORLD_MAX,
+  Z_MAX,
+  Z_MIN,
+  ZOOM_MAX,
+  ZOOM_MIN,
+} from '../public/js/camera.js';
 import { BRUSHES, drawStrokeToCtx, makeRng } from '../public/shared/brushes/index.js';
 import { flattenSmoothPath, resamplePath } from '../public/shared/brushes/rng.js';
 import { fillTier, timeTier, formatCountdown } from '../public/js/notices.js';
@@ -88,6 +98,40 @@ test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and r
   assert.equal(cam.x, 0);
   assert.equal(cam.y, 0);
   assert.equal(cam.zoom, 1);
+  assert.equal(cam.z, 0);
+});
+
+test('3D (x, y, z) coordinate share links round-trip cleanly and bare URLs return null', () => {
+  assert.equal(parseCoordsFromSearch(''), null);
+  assert.equal(parseCoordsFromSearch('?foo=bar'), null);
+  assert.equal(parseCoordsFromSearch('?x=NaN&y=0&z=0'), null);
+  assert.equal(parseCoordsFromSearch('?x=Infinity&y=0&z=0'), null);
+
+  // Origin round-trip
+  const cam = createCamera();
+  const originUrl = buildShareUrl('http://localhost:3001/', cam.getCoords());
+  assert.equal(originUrl, 'http://localhost:3001/?x=0&y=0&z=0');
+  assert.deepEqual(parseCoordsFromSearch(new URL(originUrl).search), { x: 0, y: 0, z: 0 });
+
+  // Deep zoomed spot on a gallery canvas preserves sub-pixel precision and path
+  cam.setView(1245.6789, -892.3456, 8.25);
+  assert.ok(Math.abs(cam.z - 8.25) < 1e-9);
+  const deepUrl = buildShareUrl('http://localhost:3001/gallery/7', cam.getCoords());
+  const parsedUrl = new URL(deepUrl);
+  assert.equal(parsedUrl.pathname, '/gallery/7');
+  const back = parseCoordsFromSearch(parsedUrl.search);
+  assert.ok(Math.abs(back.x - 1245.6789) < 0.001);
+  assert.ok(Math.abs(back.y - (-892.3456)) < 0.001);
+  assert.ok(Math.abs(back.z - 8.25) < 0.001);
+
+  // Out-of-range coordinates clamp safely
+  const clamped = parseCoordsFromSearch(`?x=${WORLD_MAX * 5}&y=${-WORLD_MAX * 5}&z=99`);
+  assert.equal(clamped.x, WORLD_MAX);
+  assert.equal(clamped.y, -WORLD_MAX);
+  assert.equal(clamped.z, Z_MAX);
+  const minZ = parseCoordsFromSearch('?z=-99');
+  assert.equal(minZ.z, Z_MIN);
+  assert.equal(formatCoordsQuery({ x: -0, y: -0, z: -0 }), '?x=0&y=0&z=0');
 });
 
 test('all 22 brushes are distinct, draw without throwing, and are deterministic per seed', () => {

@@ -8,17 +8,14 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/style.css">
 </head>
-<body class="gallery-page">
-  <main class="gallery-main">
+<body class="portal-page">
+  <main class="portal-card">
+    <p class="portal-kicker">Infinite Canvas // Control Deck</p>
     <h1>Sign in</h1>
     <form method="post" action="/admin/login">
-      <p>
-        <label for="pw">Password</label><br>
-        <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
-      </p>
-      <p>
-        <button type="submit">Sign in</button>
-      </p>
+      <label class="portal-label" for="pw">Access password</label>
+      <input id="pw" class="portal-input" name="password" type="password" autocomplete="current-password" required autofocus>
+      <button class="portal-btn" type="submit">Enter Control Deck</button>
     </form>
   </main>
 </body>

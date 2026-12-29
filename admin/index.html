@@ -11,7 +11,10 @@
 <body class="admin-page">
   <main class="admin-main">
     <header class="admin-head">
-      <h1>Canvas Control</h1>
+      <div>
+        <p class="admin-kicker">Infinite Canvas // Mission Control</p>
+        <h1>Canvas Control</h1>
+      </div>
       <div class="admin-actions">
         <a class="admin-btn secondary" href="/">Live</a>
         <a class="admin-btn secondary" href="/gallery">Gallery</a>
@@ -19,65 +22,112 @@
       </div>
     </header>
 
-    <p id="status-msg" class="admin-msg" role="status"></p>
+    <div id="status-banner" class="status-banner hidden" role="status">
+      <span id="status-msg"></span>
+      <a id="status-open-link" class="admin-btn sm hidden" href="/">Open Live Canvas</a>
+    </div>
 
-    <section class="admin-section">
-      <h2>Current canvas</h2>
-      <div class="stat-row">
-        <div>
-          <div class="stat-label">Active</div>
-          <div id="active-title" class="stat-val">None</div>
+    <div id="deck-stack" class="deck-stack">
+      <section id="active-section" class="admin-card">
+        <div class="card-head">
+          <h2>Active Canvas</h2>
+          <span id="live-badge" class="state-badge standby">Standby</span>
         </div>
-        <div>
-          <div class="stat-label">Fill</div>
-          <div id="active-fill" class="stat-val">0%</div>
-        </div>
-        <div>
-          <div class="stat-label">Marks today</div>
-          <div id="marks-today" class="stat-val">0</div>
-        </div>
-      </div>
-      <div class="fill-bar"><div id="fill-bar-inner" class="fill-bar-inner"></div></div>
 
-      <div id="open-controls" class="hidden">
-        <form id="schedule-form" class="form-row">
-          <label for="sched-input">Close at:</label>
-          <input id="sched-input" class="admin-input" type="datetime-local">
-          <button class="admin-btn secondary" type="submit">Set schedule</button>
-          <button id="clear-sched-btn" class="admin-btn secondary" type="button">Clear</button>
+        <div class="stat-grid">
+          <div class="stat-box">
+            <div class="stat-label">Canvas</div>
+            <div id="active-title" class="stat-val">None</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Capacity</div>
+            <div id="active-fill" class="stat-val mono">0%</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Marks Today</div>
+            <div id="marks-today" class="stat-val mono">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Auto-Close</div>
+            <div id="active-timer" class="stat-val mono">—</div>
+          </div>
+        </div>
+
+        <div class="fill-bar"><div id="fill-bar-inner" class="fill-bar-inner"></div></div>
+
+        <div id="open-controls" class="hidden">
+          <div class="form-row primary-actions">
+            <a class="admin-btn primary" href="/">Open Live Canvas</a>
+            <button id="copy-live-btn" class="admin-btn secondary" type="button">Copy Live Link</button>
+            <a id="moderate-open-link" class="admin-btn secondary" href="#">Moderate</a>
+            <button id="close-now-btn" class="admin-btn danger" type="button">Close Now</button>
+          </div>
+          <form id="schedule-form" class="schedule-row">
+            <label class="field-lbl" for="sched-input">Reschedule close</label>
+            <div class="form-row">
+              <input id="sched-input" class="admin-input" type="datetime-local">
+              <button class="admin-btn secondary sm" type="submit">Save time</button>
+              <button id="clear-sched-btn" class="admin-btn secondary sm" type="button">Remove timer</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section id="deploy-section" class="admin-card deploy-card">
+        <div class="card-head">
+          <h2 id="deploy-heading">Deploy New Canvas</h2>
+          <span class="card-hint">Instant launch to /</span>
+        </div>
+        <p id="deploy-warn" class="deploy-warn hidden"></p>
+        <form id="start-form" class="deploy-form">
+          <div class="field-group">
+            <label class="field-lbl" for="new-title">Canvas Title</label>
+            <input id="new-title" class="admin-input full" type="text" maxlength="120" placeholder="e.g. Sector 01" required>
+          </div>
+
+          <div class="field-group">
+            <span class="field-lbl">Duration</span>
+            <div id="duration-presets" class="preset-row" role="group" aria-label="Closing schedule preset">
+              <button type="button" class="preset-btn active" data-dur="none">Until Full</button>
+              <button type="button" class="preset-btn" data-dur="3600000">1 hour</button>
+              <button type="button" class="preset-btn" data-dur="86400000">24 hours</button>
+              <button type="button" class="preset-btn" data-dur="604800000">7 days</button>
+              <button type="button" class="preset-btn" data-dur="custom">Custom</button>
+            </div>
+            <div id="custom-close-wrap" class="custom-close-wrap hidden">
+              <input id="new-closes" class="admin-input" type="datetime-local" aria-label="Custom closing time">
+            </div>
+          </div>
+
+          <div class="form-row">
+            <button id="deploy-open-btn" class="admin-btn primary" type="submit" data-open="1">Deploy &amp; Open Live</button>
+            <button id="deploy-stay-btn" class="admin-btn secondary" type="submit" data-open="0">Deploy &amp; Stay</button>
+          </div>
         </form>
-        <div class="form-row">
-          <a id="moderate-open-link" class="admin-btn secondary" href="#">Moderate</a>
-          <button id="close-now-btn" class="admin-btn danger" type="button">Close now</button>
+      </section>
+
+      <section class="admin-card">
+        <div class="card-head">
+          <h2>All Canvases</h2>
+          <span id="canvas-count" class="card-hint mono">0 total</span>
         </div>
-      </div>
-    </section>
-
-    <section class="admin-section">
-      <h2>Start new canvas</h2>
-      <form id="start-form" class="form-row">
-        <input id="new-title" class="admin-input" type="text" maxlength="120" placeholder="Title" required>
-        <input id="new-closes" class="admin-input" type="datetime-local" aria-label="Optional closing time">
-        <button class="admin-btn" type="submit">Start canvas</button>
-      </form>
-    </section>
-
-    <section class="admin-section">
-      <h2>All canvases</h2>
-      <table class="admin-table">
-        <thead>
-          <tr>
-            <th>Title</th>
-            <th>State</th>
-            <th>Marks</th>
-            <th>Fill</th>
-            <th>Started</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="canvas-rows"></tbody>
-      </table>
-    </section>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>State</th>
+                <th>Marks</th>
+                <th>Fill</th>
+                <th>Started</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="canvas-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </main>
   <script type="module" src="/admin/admin.js"></script>
 </body>
