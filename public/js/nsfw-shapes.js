@@ -181,6 +181,7 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
   // Collect ONLY strokes that lie inside the local perpendicular shaft corridor of the twin lobes
   // so surrounding scene/body/arm/leg strokes never break detection.
   const proj = [];
+  const matchedIdx = [];
   const maxCorridorV = twinSpan * 0.56;
   const maxCorridorU = avgExt * 5.2;
 
@@ -217,13 +218,14 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
     if (sVSpan > twinSpan * 0.76) continue;
     if (sVMin < -maxCorridorV * 1.25 || sVMax > maxCorridorV * 1.25) continue;
 
+    matchedIdx.push(k);
     for (let i = 0; i < n; i++) {
       const dx = f.pts[i].x - mx;
       const dy = f.pts[i].y - my;
       proj.push({ u: dx * px + dy * py, v: dx * ax + dy * ay });
     }
   }
-  if (proj.length < 8) return 0;
+  if (proj.length < 8) return { score: 0, coreIndices: null };
 
   let uMin = Infinity;
   let uMax = -Infinity;
@@ -231,7 +233,7 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
     if (proj[i].u < uMin) uMin = proj[i].u;
     if (proj[i].u > uMax) uMax = proj[i].u;
   }
-  if (uMax < avgExt * 1.15 || uMin > avgExt * 0.75 || uMin < -avgExt * 0.82) return 0;
+  if (uMax < avgExt * 1.15 || uMin > avgExt * 0.75 || uMin < -avgExt * 0.82) return { score: 0, coreIndices: null };
 
   // Evaluate 4 slices along the shaft body [0.28..0.88] * uMax to confirm an elongated 2D cylinder
   let vMinBody = Infinity;
@@ -256,24 +258,24 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
       if (v > sliceMax[si]) sliceMax[si] = v;
     }
   }
-  if (bodyCount < 4) return 0;
+  if (bodyCount < 4) return { score: 0, coreIndices: null };
   const shaftW = vMaxBody - vMinBody;
   const meanV = vSumBody / bodyCount;
 
-  if (shaftW < avgExt * 0.24) return 0;
-  if (shaftW > twinSpan * 0.74) return 0;
-  if (shaftW > uMax * 0.72) return 0;
-  if ((uMax - Math.max(0, uMin)) / Math.max(shaftW, 1e-6) < 1.45) return 0;
-  if (Math.abs(meanV) > avgExt * 0.5) return 0;
-  if (!(vMinBody < meanV - avgExt * 0.08 && vMaxBody > meanV + avgExt * 0.08)) return 0;
+  if (shaftW < avgExt * 0.24) return { score: 0, coreIndices: null };
+  if (shaftW > twinSpan * 0.74) return { score: 0, coreIndices: null };
+  if (shaftW > uMax * 0.72) return { score: 0, coreIndices: null };
+  if ((uMax - Math.max(0, uMin)) / Math.max(shaftW, 1e-6) < 1.45) return { score: 0, coreIndices: null };
+  if (Math.abs(meanV) > avgExt * 0.5) return { score: 0, coreIndices: null };
+  if (!(vMinBody < meanV - avgExt * 0.08 && vMaxBody > meanV + avgExt * 0.08)) return { score: 0, coreIndices: null };
 
   let filledSlices = 0;
   for (let si = 0; si < 4; si++) {
     if (sliceMax[si] - sliceMin[si] >= avgExt * 0.16) filledSlices++;
   }
-  if (filledSlices < 3) return 0;
+  if (filledSlices < 3) return { score: 0, coreIndices: null };
 
-  return 0.84;
+  return { score: 0.84, coreIndices: [skipA, skipB, ...matchedIdx] };
 }
 
 function detectMultiStrokePhallic(feats, boost) {
@@ -281,9 +283,10 @@ function detectMultiStrokePhallic(feats, boost) {
   for (let i = 0; i < feats.length; i++) {
     if (feats[i].isCurvedLobe) lobes.push(i);
   }
-  if (lobes.length < 2 || lobes.length > 14) return 0;
+  if (lobes.length < 2 || lobes.length > 14) return { score: 0, coreIndices: null };
 
   let best = 0;
+  let bestCore = null;
   for (let ai = 0; ai < lobes.length; ai++) {
     for (let bi = ai + 1; bi < lobes.length; bi++) {
       const a = feats[lobes[ai]];
@@ -302,16 +305,19 @@ function detectMultiStrokePhallic(feats, boost) {
       const my = (a.cy + b.cy) * 0.5;
       const twinSpan = dist + avgExt;
 
-      const sPos = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, px, py, avgExt, twinSpan);
-      const sNeg = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, -px, -py, avgExt, twinSpan);
-      const raw = Math.max(sPos, sNeg);
-      if (raw > 0) {
-        const score = Math.min(0.98, raw + boost);
-        if (score > best) best = score;
+      const rPos = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, px, py, avgExt, twinSpan);
+      const rNeg = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, -px, -py, avgExt, twinSpan);
+      const pick = rPos.score >= rNeg.score ? rPos : rNeg;
+      if (pick.score > 0) {
+        const score = Math.min(0.98, pick.score + boost);
+        if (score > best) {
+          best = score;
+          bestCore = pick.coreIndices;
+        }
       }
     }
   }
-  return best;
+  return { score: best, coreIndices: bestCore };
 }
 
 function detectSilhouettePhallic(feats, boost) {
@@ -450,7 +456,10 @@ function detectSilhouettePhallic(feats, boost) {
 
 export function detectPhallicCluster(feats) {
   const boost = colorBoost(feats);
-  return Math.max(detectMultiStrokePhallic(feats, boost), detectSilhouettePhallic(feats, boost));
+  const multi = detectMultiStrokePhallic(feats, boost);
+  const sil = detectSilhouettePhallic(feats, boost);
+  if (multi.score >= sil) return multi;
+  return { score: sil, coreIndices: null };
 }
 
 export function detectAnatomicalPairCluster(feats) {

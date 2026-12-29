@@ -240,20 +240,62 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
 
     let bestScore = 0;
     let bestReason = null;
+    let coreIndices = null;
 
     if (feats.length <= 60) {
-      const sPhallic = detectPhallicCluster(feats);
-      if (sPhallic > bestScore) { bestScore = sPhallic; bestReason = 'shape'; }
+      const phallic = detectPhallicCluster(feats);
+      if (phallic.score > bestScore) {
+        bestScore = phallic.score;
+        bestReason = 'shape';
+        coreIndices = phallic.coreIndices;
+      }
 
       const sPair = detectAnatomicalPairCluster(feats);
-      if (sPair > bestScore) { bestScore = sPair; bestReason = 'anatomy'; }
+      if (sPair > bestScore) { bestScore = sPair; bestReason = 'anatomy'; coreIndices = null; }
 
       const sSwas = detectSwastikaCluster(feats);
-      if (sSwas > bestScore) { bestScore = sSwas; bestReason = 'symbol'; }
+      if (sSwas > bestScore) { bestScore = sSwas; bestReason = 'symbol'; coreIndices = null; }
     }
 
     if (bestScore >= threshold) {
       regions.push({ minx, maxx, miny, maxy, score: bestScore, reason: bestReason, drawZ, strokeIds, tint });
+
+      // When explicit anatomy is embedded inside a much larger figure, also emit a tighter
+      // core region so zooming in on the explicit sub-area keeps it veiled until you zoom
+      // past the core itself (while still letting nested finer SFW art shine through!).
+      if (coreIndices && coreIndices.length >= 2 && coreIndices.length < feats.length) {
+        let cMinX = Infinity;
+        let cMaxX = -Infinity;
+        let cMinY = Infinity;
+        let cMaxY = -Infinity;
+        let cZSum = 0;
+        const coreIds = [];
+        for (let k = 0; k < coreIndices.length; k++) {
+          const cf = feats[coreIndices[k]];
+          const hw = cf.width * 1.15;
+          if (cf.minx - hw < cMinX) cMinX = cf.minx - hw;
+          if (cf.maxx + hw > cMaxX) cMaxX = cf.maxx + hw;
+          if (cf.miny - hw < cMinY) cMinY = cf.miny - hw;
+          if (cf.maxy + hw > cMaxY) cMaxY = cf.maxy + hw;
+          cZSum += cf.drawZ;
+          coreIds.push(cf.id);
+        }
+        const clusterExt = Math.max(maxx - minx, maxy - miny, 1e-6);
+        const coreExt = Math.max(cMaxX - cMinX, cMaxY - cMinY);
+        if (coreExt < clusterExt * 0.72) {
+          regions.push({
+            minx: cMinX,
+            maxx: cMaxX,
+            miny: cMinY,
+            maxy: cMaxY,
+            score: bestScore,
+            reason: bestReason,
+            drawZ: cZSum / coreIndices.length,
+            strokeIds: coreIds,
+            tint,
+          });
+        }
+      }
       continue;
     }
 
