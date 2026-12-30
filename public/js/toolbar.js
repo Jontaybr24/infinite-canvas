@@ -151,7 +151,7 @@ export function createToolbar(containerEl, opts) {
 
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
-  undoBtn.className = 'tb-btn';
+  undoBtn.className = 'tb-btn tb-icon-btn';
   undoBtn.append(makeIcon('M7 7L3.5 10.5 7 14M4 10.5h7.5a4 4 0 010 8H9'), document.createTextNode('Undo'));
   undoBtn.disabled = true;
   undoBtn.setAttribute('aria-label', 'Undo last stroke');
@@ -164,7 +164,7 @@ export function createToolbar(containerEl, opts) {
 
   const eraserBtn = document.createElement('button');
   eraserBtn.type = 'button';
-  eraserBtn.className = 'tb-btn';
+  eraserBtn.className = 'tb-btn tb-icon-btn';
   eraserBtn.append(makeIcon('M12.5 4.5l4 4-6.5 6.5H6l-2.5-2.5 9-8zM8 15h8.5'), document.createTextNode('Erase'));
   eraserBtn.setAttribute('aria-label', 'Erase your own recent marks');
   eraserBtn.setAttribute('aria-pressed', 'false');
@@ -172,7 +172,7 @@ export function createToolbar(containerEl, opts) {
 
   const handBtn = document.createElement('button');
   handBtn.type = 'button';
-  handBtn.className = 'tb-btn';
+  handBtn.className = 'tb-btn tb-icon-btn';
   handBtn.append(makeIcon('M10 3v8M7 5v6M13 5.5V11M15.5 8.5V12a5 5 0 01-5 5H9a4.5 4.5 0 01-4.5-4.5V9'), document.createTextNode('Hand'));
   handBtn.setAttribute('aria-label', 'Hand tool');
   handBtn.setAttribute('aria-pressed', 'false');

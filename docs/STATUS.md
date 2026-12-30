@@ -62,6 +62,8 @@
 
 - v0.1.2.6 (Lifted faces match the flat view, by Claude Opus 5.6): a lifted face used to get only its 220 biggest strokes as plain lines on a 384 px picture, so words, buildings and faces vanished on lifting. The face you came from now gets up to 3,000 strokes on a 1024 px picture and the others up to 700 on 320-512 px, with the same brushes as the flat view (`face-textures.js`, `FACE_SNAP_SIZES` in `strokes.js`). Faces are painted off screen in 7 ms slices: lifting and turning cube and icosahedron run at median 17 ms, worst 33 ms, no freezes (headless, no GPU). Art flagged or removed while a face is loading no longer slips through, and is hidden in the next frame. Faces zoomed in past about 7 no longer reuse a neighbor's answer. Tests: `test/face-textures.test.js`.
 
+- v0.1.2.7 (Smaller phone toolbar, by Claude Opus 5.6): the drawing bar is two rows on phones instead of three (Erase, Undo and Hand show icons only up to 860 px wide), and from 541 to 700 px the ink meter and shape button are no longer cut off. Checked at 360, 541, 600, 800, 900 and 1024 px, flat and in free roam: nothing cut off, nothing overlapping, phone buttons at least 44 px.
+
 ## Remaining
 - All blueprint milestones (`BLUEPRINT.md` 1–7, `BLUEPRINT-3D.md` 1–6) and owner features are complete.
 

@@ -1829,6 +1829,27 @@ body.matrix-blue {
   transform: translateY(-1px);
 }
 
+/* Icons only on narrow screens (the names stay as labels for screen readers): the bar then fits
+   one row on tablets and two rows down to 360 px. */
+@media (max-width: 860px) {
+  .tb-btn.tb-icon-btn {
+    font-size: 0;
+    gap: 0;
+  }
+}
+
+@media (max-width: 700px) {
+  .toolbar-wrap {
+    width: max-content;
+    max-width: calc(100vw - 12px);
+  }
+  .toolbar {
+    flex-wrap: wrap;
+    justify-content: center;
+    overflow: visible;
+  }
+}
+
 @media (max-width: 540px) {
   .solid-handle {
     right: 8px;
@@ -1874,13 +1895,16 @@ body.matrix-blue {
     border-radius: 22px;
     overflow: visible;
     padding: 4px 6px;
-    gap: 2px 4px;
+    gap: 2px;
   }
   .tb-btn {
     padding: 0 9px;
     font-size: 12px;
     min-width: 44px;
     min-height: 44px;
+  }
+  .z-axis-btn {
+    padding: 0 6px;
   }
   .size-wrap {
     padding: 0 4px;
@@ -1890,12 +1914,12 @@ body.matrix-blue {
     width: 58px;
   }
   .ink-meter {
-    padding: 0 8px;
-    gap: 5px;
+    padding: 0 2px;
+    gap: 3px;
     border-left: none;
   }
   .ink-track {
-    width: 34px;
+    width: 28px;
   }
   .ink-pct {
     min-width: 32px;
