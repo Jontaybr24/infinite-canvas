@@ -1,4 +1,4 @@
-// Fresh-visit 18+ age verification prompt, Master fresh-visit announcements modal, and What's New unread indicator.
+// 18+ question (asked only when somebody turns Safe Mode off), master announcements, and What's New unread mark.
 
 export const AGE_STORAGE_KEY = 'ic_age_verified';
 export const VISIT_POST_SEEN_KEY = 'ic_visit_post_seen';
@@ -39,10 +39,16 @@ function renderLines(parent, text) {
 
 export function createVisitGate({ onAgeChoice, onToast, whatsNewLinkEl = null, showVisitPosts = true } = {}) {
   let activeModal = null;
-  let pendingPostCheck = false;
+
+  function onEscape(e) {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    closeModal();
+  }
 
   function closeModal() {
     if (activeModal) { activeModal.remove(); activeModal = null; }
+    window.removeEventListener('keydown', onEscape, true);
   }
 
   function showAgePrompt(afterOver18 = null) {
@@ -56,12 +62,13 @@ export function createVisitGate({ onAgeChoice, onToast, whatsNewLinkEl = null, s
     const card = document.createElement('div');
     card.className = 'gate-card';
     card.innerHTML = `
-      <p class="gate-kicker">Infinite Canvas // Welcome</p>
+      <p class="gate-kicker">Infinite Canvas // Safe Mode</p>
       <h2 id="age-gate-title">Are you 18 or older?</h2>
-      <p class="gate-copy">Infinite Canvas is a live public art space with Safe Mode enabled by default. Visitors 18+ may choose to toggle Safe Mode off at any time.</p>
+      <p class="gate-copy">Safe Mode hides drawings that are not safe for work. You must be 18 or older to turn it off.</p>
       <div class="gate-actions">
         <button type="button" class="gate-btn primary" data-choice="over18">Yes, I am 18+</button>
         <button type="button" class="gate-btn secondary" data-choice="under18">No, under 18</button>
+        <button type="button" class="gate-btn secondary" data-choice="cancel">Cancel</button>
       </div>
     `;
     backdrop.appendChild(card);
@@ -74,10 +81,13 @@ export function createVisitGate({ onAgeChoice, onToast, whatsNewLinkEl = null, s
       if (onAgeChoice) onAgeChoice(val);
       if (val === 'over18' && afterOver18) afterOver18();
       if (val === 'under18' && onToast) onToast('Safe Mode is locked on for visitors under 18.', 3200);
-      if (pendingPostCheck) { pendingPostCheck = false; checkVisitPosts(); }
     };
     card.querySelector('[data-choice="over18"]').addEventListener('click', () => choose('over18'));
     card.querySelector('[data-choice="under18"]').addEventListener('click', () => choose('under18'));
+    card.querySelector('[data-choice="cancel"]').addEventListener('click', closeModal);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+    window.addEventListener('keydown', onEscape, true);
+    card.querySelector('[data-choice="over18"]').focus();
   }
 
   function showAnnouncementModal(posts, latestVisitId) {
@@ -153,13 +163,10 @@ export function createVisitGate({ onAgeChoice, onToast, whatsNewLinkEl = null, s
   }
 
   function start() {
+    // Nobody is asked anything on arrival. Without a saved "18 or older", Safe Mode simply stays on.
     const age = getAgeStatus();
-    if (!age) {
-      pendingPostCheck = true;
-      showAgePrompt();
-    } else {
-      checkVisitPosts();
-    }
+    if (age !== 'over18' && onAgeChoice) onAgeChoice(age || 'unknown');
+    checkVisitPosts();
   }
 
   function guardSafeModeDisable(onAllow) {

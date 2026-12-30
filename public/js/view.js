@@ -149,7 +149,7 @@ const visitGate = nsfwToggle
   ? createVisitGate({
     showVisitPosts: false,
     onAgeChoice(choice) {
-      if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
+      if (choice !== 'over18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
     },
   })
   : null;
@@ -367,6 +367,7 @@ async function init() {
   stream = connectEvents(c.id, {
     onReconnect() {
       renderer.onReconnect();
+      if (solidCtrl) solidCtrl.onReconnect();
     },
     sheet(data) {
       if (!data || !data.face || !Number.isInteger(data.id)) return;
@@ -376,18 +377,22 @@ async function init() {
     },
     stroke(data) {
       if (data && data.stroke && solidState.isForActiveSheet(data.canvasId)) renderer.onStroke(data.stroke, data.bbox);
+      else if (data && data.canvasId) renderer.onOtherSheet(data.canvasId, [data.bbox]);
       if (solidCtrl && data && data.stroke && data.canvasId) solidCtrl.onLiveEvent('stroke', data.canvasId, data);
     },
     remove(data) {
       if (data && Array.isArray(data.ids) && solidState.isForActiveSheet(data.canvasId)) renderer.onRemove(data.ids, data.bboxes);
+      else if (data && data.canvasId) renderer.onOtherSheet(data.canvasId, data.bboxes);
       if (solidCtrl && data && Array.isArray(data.ids) && data.canvasId) solidCtrl.onLiveEvent('remove', data.canvasId, data);
     },
     restore(data) {
       if (data && Array.isArray(data.strokes) && solidState.isForActiveSheet(data.canvasId)) renderer.onRestore(data.strokes, data.bboxes);
+      else if (data && data.canvasId) renderer.onOtherSheet(data.canvasId, data.bboxes);
       if (solidCtrl && data && Array.isArray(data.strokes) && data.canvasId) solidCtrl.onLiveEvent('restore', data.canvasId, data);
     },
     flags(data) {
       if (data && Array.isArray(data.updates) && solidState.isForActiveSheet(data.canvasId)) renderer.onFlags(data.updates, data.bboxes);
+      else if (data && data.canvasId) renderer.onOtherSheet(data.canvasId, data.bboxes);
       if (solidCtrl && data && Array.isArray(data.updates) && data.canvasId) solidCtrl.onLiveEvent('flags', data.canvasId, data);
     },
   });

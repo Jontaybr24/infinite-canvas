@@ -42,7 +42,7 @@ public/js/solid-state.js  per-face cameras & state   public/js/solid-picker.js S
 public/js/solid-controller.js lazy 3D turning wiring public/js/solid-view.js   orthographic turning solid + gestures
 public/js/face-textures.js bounded <=38 MB face cache public/js/solid-handle.js bottom-right turning solid handle
 public/js/contributors-panel.js Gallery Contributors drawer   public/js/whats-new.js What's New feed & unread badges
-public/js/visit-gate.js   18+ prompt & Master fresh-visit announcements   public/js/pwa.js SW registration & install prompt
+public/js/visit-gate.js   18+ prompt (only when turning Safe Mode off) & Master fresh-visit announcements   public/js/pwa.js SW registration & install prompt
 public/js/account-hud.js  corner Account, artwork credit toggle & Bookmarks HUD
 public/js/ascii-infinity.js continuous flowing ASCII infinity symbol (used on all sign-in screens)
 public/js/camera.js       pan/zoom & 3D coords public/js/renderer.js stage + background + glints
@@ -51,9 +51,9 @@ public/js/tiles.js        tile streaming LRU   public/js/tile-draw.js progressiv
 public/js/tile-pool.js    byte-budgeted pool   public/js/tile-render.js dual SFW/NSFW layers + fallback pyramid
 public/js/tile-mutations.js live stroke/remove/restore/flags mutations
 public/js/stroke-store.js compact ref-counted typed-array stroke store
-public/js/depth-echoes.js multi-tier depth excavation (up to 8 stacked macro layers)
+public/js/depth-echoes.js decides per stroke (never per tile) which large strokes sink under finer art
 public/js/depth-glints.js breathing depth glints + HUD jump pill
-public/js/macro-shift.js  world-continuous OKLCH gradient shift on covering macro strokes
+public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
 public/js/nsfw-filter.js  Safe Mode toggle + cluster orchestration
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
@@ -67,6 +67,8 @@ public/js/color-picker.js inline HSV color picker + swatches + recent colors
 public/js/toolbar.js      brush UI, eraser, eyedropper, ink meter, hand toggle
 public/js/coords-hud.js   3D HUD, warp popover, share link
 public/js/time-bar.js     Gallery 4th-dimension scrollable Time Scrubber
+public/js/stroke-outbox.js sends strokes in order, retries, and can take back unsent ones
+public/js/live-journal.js recent live changes, replayed onto tiles that were still loading
 public/js/net.js          API + SSE            public/js/notices.js  closing/complete/new notices
 public/js/main.js         live canvas wiring   public/js/gallery.js  gallery previews
 public/js/view.js         past canvas wiring (with Time Scrubber & Safe Mode)

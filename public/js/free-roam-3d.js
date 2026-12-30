@@ -34,6 +34,8 @@ function easeOutCubic(t) {
 
 export function createFreeRoamView({ stageEl, camera, renderer, solidState, onExit, onLandAt }) {
   let active = false;
+  let roamSolid = null;
+  let roamRoot = null;
   let roamCam = null;
   let shapeObj = null;
   let meshObj = null;
@@ -850,6 +852,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
   function enter() {
     if (active) return;
     ensureHud();
+    roamSolid = solidState.solid;
+    roamRoot = solidState.rootId;
     shapeObj = getFreeRoamShape(solidState.solid);
     meshObj = getUnifiedMesh(solidState.solid);
     roamCam = createFreeRoamCamera(solidState.solid, solidState.faceIndex);
@@ -902,8 +906,16 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       if (volumeInflight) lateEvents.push([type, sid, p]);
       applyLiveEvent(type, sid, p);
     },
+    // The canvas gained a face or came back online: load again, but leave the camera where it is.
     syncSolid() {
       if (!active) return;
+      if (roamSolid === solidState.solid && roamRoot === solidState.rootId) {
+        lastFetchKey = '';
+        renderer.scheduleDraw();
+        return;
+      }
+      roamSolid = solidState.solid;
+      roamRoot = solidState.rootId;
       shapeObj = getFreeRoamShape(solidState.solid);
       meshObj = getUnifiedMesh(solidState.solid);
       roamCam = createFreeRoamCamera(solidState.solid, solidState.faceIndex);

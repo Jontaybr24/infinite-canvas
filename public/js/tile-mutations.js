@@ -1,6 +1,6 @@
 // Live stroke/remove/restore/flags mutations and server-flag echo/layer helpers for TileStore.
 
-import { computeLocalBuriedEchoes, partitionExcavation } from './depth-echoes.js';
+import { computeLocalBuriedEchoes, sinksAtZoom } from './depth-echoes.js';
 import { hexLightness } from './macro-shift.js';
 import { decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { TILE_CLIP, TILE_PX, boxesOverlap, tileBoxCoords, tileKey } from './tile-render.js';
@@ -101,7 +101,7 @@ export function applyStrokeToTiles(ctx, stroke, bbox) {
         && raster.canvas
         && !raster.nsfwCanvas
         && inOrder
-        && !partitionExcavation(strokes, tile.z, tile.x * worldSize, tile.y * worldSize).hasBuried
+        && !sinksAtZoom(rec, tile.z) // otherwise the newest stroke simply goes on top
       ) {
         const tctx = raster.canvas.getContext('2d');
         const resScale = raster.res / TILE_PX;

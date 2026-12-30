@@ -66,6 +66,8 @@
 
 - v0.1.2.8 Safe Mode now finds a rude word even when a picture in other colors was drawn over it (`findWords` in `nsfw-filter.js`; 25 more words found on Canvas #3), and stops hiding "noodle", bees and some pine trees (`nsfw-phallic.js`); `CURRENT_SAFETY_VERSION` 3 rechecks all old drawings once at the next start (about 30 s on the live DB). Gallery previews show the drawings again (tiles became binary in 0.1.2.x but `gallery.js` still read text), and the dark gallery background fills the whole window.
 
+- v0.1.2.9 (drawings that did not load when zooming in): each tile used to decide on its own which large strokes sink under finer art and how they are tinted, and the server sent the facts for only 10 strokes per request, which left blank blocks with square edges. The decision is now per stroke, the same in every tile, and the server sends the facts for all. Failed tile requests are tried again; strokes that arrive while a tile loads, during a lost connection, or on another face are no longer missed. New `stroke-outbox.js`: fast drawing never loses marks to the rate limit, a stroke is never saved twice, Undo is instant. The 18+ question is asked only when someone turns Safe Mode off. Z-axis strokes step down in finer slices. Checked in a browser: 18 spots glided into versus loaded fresh, no missing strokes.
+
 ## Remaining
 - All blueprint milestones (`BLUEPRINT.md` 1–7, `BLUEPRINT-3D.md` 1–6) and owner features are complete.
 

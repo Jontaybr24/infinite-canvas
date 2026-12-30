@@ -1,7 +1,6 @@
 // Progressive time-sliced tile rasterizer and smooth multi-zoom viewport compositor.
 
-import { partitionExcavation } from './depth-echoes.js';
-import { applyMacroGradientShift } from './macro-shift.js';
+import { paintOrder } from './depth-echoes.js';
 import { drawStrokeIntoRect } from './stroke-store.js';
 import {
   TILE_CLIP,
@@ -13,7 +12,7 @@ import {
   tilePixelRect,
 } from './tile-render.js';
 
-const RASTER_SLICE_STROKES = 160;
+const RASTER_SLICE_STROKES = 24; // strokes between two looks at the clock
 const PROGRESSIVE_MIN_STROKES = 220;
 const FADE_IN_MS = 160;
 const TRANSITION_MS = 200;
@@ -23,127 +22,48 @@ function smoothstep(t) {
   return c * c * (3 - 2 * c);
 }
 
-export function createRasterJob(tile, res, strokes, canvas, getMacroCanvas) {
+export function createRasterJob(tile, res, strokes, canvas) {
+  // Normal tiles are painted in one go.
+  if (tile.empty || strokes.length <= PROGRESSIVE_MIN_STROKES) {
+    renderTileToCanvas(canvas, res, tile, strokes);
+    return { done: true, canvas };
+  }
+
   const scale = 2 ** tile.z;
   const worldSize = TILE_PX / scale;
   const ox = tile.x * worldSize;
   const oy = tile.y * worldSize;
-  const tBox = { minx: ox, maxx: ox + worldSize, miny: oy, maxy: oy + worldSize };
-
-  // Fast path for normal tiles (<= 260 strokes): render synchronously in one pass.
-  if (tile.empty || strokes.length <= PROGRESSIVE_MIN_STROKES) {
-    renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas);
-    return { done: true, canvas };
-  }
-
   const tctx = canvas.getContext('2d');
-  const resScale = res / TILE_PX;
   tctx.setTransform(1, 0, 0, 1, 0, 0);
   tctx.clearRect(0, 0, res, res);
-  const part = partitionExcavation(strokes, tile.z, ox, oy);
-
   return {
     done: false,
     canvas,
     tctx,
-    res,
-    resScale,
-    tile,
+    resScale: res / TILE_PX,
     scale,
-    worldSize,
     ox,
     oy,
-    tBox,
-    strokes,
-    part,
-    getMacroCanvas,
-    phase: part.hasBuried ? 'before' : 'flat',
+    tBox: { minx: ox, maxx: ox + worldSize, miny: oy, maxy: oy + worldSize },
+    strokes: paintOrder(strokes, tile.z),
     cursor: 0,
-    macroIdx: 0,
   };
-}
-
-function drawSlice(tctx, list, cursor, count, tBox, ox, oy, scale) {
-  const end = Math.min(list.length, cursor + count);
-  for (let i = cursor; i < end; i++) {
-    const s = list[i];
-    if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
-    drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
-  }
-  return end;
 }
 
 export function stepRasterJob(job, deadlineMs) {
   if (job.done) return true;
-  const { tctx, res, resScale, tile, scale, worldSize, ox, oy, tBox, part } = job;
+  const { tctx, resScale, scale, ox, oy, tBox, strokes } = job;
   const nowFn = typeof performance !== 'undefined' ? () => performance.now() : () => 0;
-
+  tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
   while (!job.done) {
-    tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-
-    if (job.phase === 'flat') {
-      job.cursor = drawSlice(tctx, job.strokes, job.cursor, RASTER_SLICE_STROKES, tBox, ox, oy, scale);
-      if (job.cursor >= job.strokes.length) {
-        job.done = true;
-        break;
-      }
-    } else if (job.phase === 'before') {
-      job.cursor = drawSlice(tctx, part.beforeMacro, job.cursor, RASTER_SLICE_STROKES, tBox, ox, oy, scale);
-      if (job.cursor >= part.beforeMacro.length) {
-        job.phase = 'macro';
-        job.macroIdx = 0;
-        job.cursor = 0;
-      }
-    } else if (job.phase === 'macro') {
-      if (job.macroIdx >= part.macroGroups.length) {
-        job.phase = 'fine';
-        job.cursor = 0;
-      } else {
-        const grp = part.macroGroups[job.macroIdx++];
-        const macro = job.getMacroCanvas(res);
-        const mctx = macro.getContext('2d');
-        mctx.setTransform(1, 0, 0, 1, 0, 0);
-        mctx.clearRect(0, 0, res, res);
-        mctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-        let anyMacro = false;
-        for (let i = 0; i < grp.strokes.length; i++) {
-          const s = grp.strokes[i];
-          if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
-          if (drawStrokeIntoRect(mctx, s, ox, oy, scale, TILE_CLIP)) anyMacro = true;
-        }
-        if (anyMacro) {
-          applyMacroGradientShift(
-            mctx, res, grp.color, grp.fineL, ox, oy, worldSize, tile.z, grp.strength, tile.x, tile.y,
-          );
-          tctx.setTransform(1, 0, 0, 1, 0, 0);
-          tctx.drawImage(macro, 0, 0);
-        }
-      }
-    } else if (job.phase === 'fine') {
-      if (part.fineRevealAlpha <= 0.01 || job.cursor >= part.fineEmerged.length) {
-        job.phase = 'after';
-        job.cursor = 0;
-      } else {
-        tctx.save();
-        if (part.fineRevealAlpha < 0.995) tctx.globalAlpha = part.fineRevealAlpha;
-        job.cursor = drawSlice(tctx, part.fineEmerged, job.cursor, RASTER_SLICE_STROKES, tBox, ox, oy, scale);
-        tctx.restore();
-        if (job.cursor >= part.fineEmerged.length) {
-          job.phase = 'after';
-          job.cursor = 0;
-        }
-      }
-    } else {
-      job.cursor = drawSlice(tctx, part.afterMacro, job.cursor, RASTER_SLICE_STROKES, tBox, ox, oy, scale);
-      if (job.cursor >= part.afterMacro.length) {
-        job.done = true;
-        break;
-      }
+    const end = Math.min(strokes.length, job.cursor + RASTER_SLICE_STROKES);
+    for (; job.cursor < end; job.cursor++) {
+      const s = strokes[job.cursor];
+      if (!s._bbox || boxesOverlap(s._bbox, tBox)) drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
     }
-
-    if (deadlineMs > 0 && nowFn() >= deadlineMs) break;
+    if (job.cursor >= strokes.length) job.done = true;
+    else if (deadlineMs > 0 && nowFn() >= deadlineMs) break;
   }
-
   return job.done;
 }
 

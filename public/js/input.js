@@ -6,7 +6,7 @@ import { brushCursorDiameter } from './brush-cursor.js';
 const MAX_POINTS = 2000;
 const MAX_STROKE_BYTES = 8 * 1024 - 64; // stay safely under 8 KB server limit + row overhead
 const MAX_DURATION_MS = 60_000;
-export const Z_SLICE_OCTAVES = 0.34; // ~21% scale drop per Z-axis slice (visually seamless & under 4/s rate limit)
+export const Z_SLICE_OCTAVES = 0.18; // smallest width step between Z-axis slices (~12%)
 export const Z_SLICE_MIN_MS = 260;
 const Z_DIVE_RATE_OCTAVES_PER_SEC = 1.1;
 

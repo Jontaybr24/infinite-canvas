@@ -80,6 +80,14 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
   const limits = config.limits;
   const safetyMgr = safety || createSafetyManager(dbCtx, limits);
 
+  // Answers to recent strokes: a page that lost the answer sends the stroke again with the same key.
+  const recentPosts = new Map();
+  function rememberPost(repeatKey, answer) {
+    if (!repeatKey) return;
+    recentPosts.set(repeatKey, answer);
+    if (recentPosts.size > 4000) recentPosts.delete(recentPosts.keys().next().value);
+  }
+
   function maybeCheckSchedule() {
     const closed = checkScheduledClose(dbCtx, nowFn(), limits);
     if (closed) events.emit(closed.id, 'closed', { canvas: closed });
@@ -541,6 +549,9 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         const wantSign = user && (body?.signArt !== undefined ? Boolean(body.signArt) : Boolean(user.signArt));
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
+        const repeatKey = typeof body?.key === 'string' && /^[a-z0-9-]{8,40}$/.test(body.key) ? `${sessionId}|${cid}|${body.key}` : null;
+        const already = repeatKey ? recentPosts.get(repeatKey) : null;
+        if (already) { sendJson(req, res, 201, already); return; }
         const result = addStroke(dbCtx, {
           canvasId: cid,
           sessionId,
@@ -601,13 +612,15 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         if (result.canvas.closingSoon) {
           events.emit(result.rootId, 'status', { canvas: result.canvas });
         }
-        sendJson(req, res, 201, {
+        const answer = {
           stroke: result.stroke,
           canvasId: sheetId,
           face: result.face,
           me: result.me,
           ...(flagRes.updates.length > 0 ? { flagUpdates: flagRes.updates } : {}),
-        });
+        };
+        rememberPost(repeatKey, answer);
+        sendJson(req, res, 201, answer);
         return;
       }
 

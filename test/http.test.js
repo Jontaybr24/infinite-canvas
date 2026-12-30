@@ -871,3 +871,34 @@ test('moderator login cannot reset master login lockout, and /mod is disabled wh
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a stroke sent twice with the same key is saved once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-repeat-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'pw' }, dataDir: dir });
+  const addr = await app.listen(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const { canvas } = await (await fetch(`${base}/api/state`)).json();
+    const cid = canvas ? canvas.id : Number(app.dbCtx.db.prepare(`INSERT INTO canvases (title, state, started_at, max_bytes) VALUES ('T', 'open', ?, 1000000)`).run(Date.now()).lastInsertRowid);
+    const send = (key, cookie) => fetch(`${base}/api/canvases/${cid}/strokes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base, ...(cookie ? { Cookie: cookie } : {}) },
+      body: JSON.stringify({
+        key, brush: 'pen', color: '#18181b', opacity: 1, width: 6, seed: 1, ox: 0, oy: 0, q: 0.125,
+        pts: toBase64(encodePoints([{ x: 0, y: 0, p: 0.5 }, { x: 30, y: 20, p: 0.5 }], 0, 0, 0.125)),
+      }),
+    });
+    const first = await send('abc-123456');
+    assert.equal(first.status, 201);
+    const cookie = first.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    const a = await first.json();
+    const again = await (await send('abc-123456', cookie)).json();
+    assert.equal(again.stroke.id, a.stroke.id);
+    const other = await (await send('abc-999999', cookie)).json();
+    assert.notEqual(other.stroke.id, a.stroke.id);
+    assert.equal(app.dbCtx.db.prepare('SELECT COUNT(*) AS n FROM strokes').get().n, 2);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

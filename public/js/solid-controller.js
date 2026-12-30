@@ -176,6 +176,10 @@ export function createSolidController({
       if (view) view.onLiveEvent(type, sheetId, payload);
       if (roamView) roamView.onLiveEvent(type, sheetId, payload);
     },
+    onReconnect() {
+      if (sharedTextures) sharedTextures.markStale();
+      if (roamView) roamView.syncSolid();
+    },
     updateContrast(isDark) {
       lastDark = Boolean(isDark);
       if (handle) handle.updateContrast(lastDark);

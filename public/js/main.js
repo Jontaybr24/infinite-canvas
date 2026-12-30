@@ -12,6 +12,7 @@ import { initHudLayout } from './hud-layout.js';
 import { createBrushCursor } from './brush-cursor.js';
 import { createSolidState, parseSolidFromSearch } from './solid-state.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
+import { createStrokeOutbox } from './stroke-outbox.js';
 
 let findEraserHitsFn = null;
 let eraserModPromise = null;
@@ -90,20 +91,27 @@ const renderer = createRenderer(stageEl, camera);
 initHudLayout();
 let nsfwCtl = null;
 let visitGate = null;
+let markGateReady = null;
+const gateReady = new Promise((resolve) => { markGateReady = resolve; });
 let accountHud = null;
 
 nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
   if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
 }, {
-  beforeDisable: (allow) => (visitGate ? visitGate.guardSafeModeDisable(allow) : true),
+  beforeDisable(allow) {
+    if (visitGate) return visitGate.guardSafeModeDisable(allow);
+    gateReady.then(() => { if (visitGate.guardSafeModeDisable(allow)) allow(); });
+    return false;
+  },
 });
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
 let currentCanvas = null;
 let eventStream = null;
 let localSeq = 1;
-const ownStrokes = []; // { id, at }
+const outbox = createStrokeOutbox({ post: postStroke, remove: deleteStroke });
+const ownStrokes = []; // { id (null until saved), at, sheetId, face, zGroupId, localId, sending }
 const ownStrokeIds = new Set();
 const erasingInFlight = new Set();
 let eraserCursor = null; // { sx, sy, r } | null
@@ -328,9 +336,17 @@ async function handleStrokeComplete(payload) {
   const localId = `local-${localSeq++}`;
   renderer.addOptimistic(localId, { id: -localSeq, ...wirePayload });
 
-  const res = await postStroke(rootId, body);
-  if (res.data && res.data.me) updateMe(res.data.me);
-  if (res.ok && res.data && res.data.stroke) {
+  const own = { id: null, at: Date.now(), sheetId: null, face, zGroupId: zGroupId || 0, localId };
+  own.sending = outbox.submit(rootId, body);
+  ownStrokes.push(own);
+  if (ownStrokes.length > 100) ownStrokeIds.delete(ownStrokes.shift().id);
+  pruneOwnStrokes();
+
+  const { status, res } = await own.sending.done;
+  own.sending = null;
+  if (res && res.data && res.data.me) updateMe(res.data.me);
+  if (status === 'cancelled') return;
+  if (status === 'saved') {
     const sheetId = res.data.canvasId || rootId;
     if (face && sheetId) {
       solidState.registerSheet(face, sheetId);
@@ -344,17 +360,17 @@ async function handleStrokeComplete(payload) {
         renderer.onFlags(res.data.flagUpdates, null);
       }
     }
-    ownStrokes.push({ id: res.data.stroke.id, at: Date.now(), sheetId, face, zGroupId: zGroupId || 0 });
-    ownStrokeIds.add(res.data.stroke.id);
-    if (ownStrokes.length > 100) {
-      const oldest = ownStrokes.shift();
-      ownStrokeIds.delete(oldest.id);
-    }
-    pruneOwnStrokes();
+    own.id = res.data.stroke.id;
+    own.at = Date.now();
+    own.sheetId = sheetId;
+    if (ownStrokes.includes(own)) ownStrokeIds.add(own.id);
   } else {
+    const idx = ownStrokes.indexOf(own);
+    if (idx >= 0) ownStrokes.splice(idx, 1);
+    pruneOwnStrokes();
     renderer.rejectOptimistic(localId);
-    showToast(formatRefusal(res));
-    if (res.status === 409 && currentCanvas && currentCanvas.id === rootId) {
+    showToast(res ? formatRefusal(res) : 'No connection. That mark could not be saved.');
+    if (res && res.status === 409 && currentCanvas && currentCanvas.id === rootId) {
       toolbar.syncZoom(camera.zoom);
       loadInitialState();
     }
@@ -376,24 +392,31 @@ async function handleUndo() {
     }
   }
   pruneOwnStrokes();
-  let otherFaceCount = 0;
-  for (const entry of batch) {
-    const res = await deleteStroke(entry.id);
-    if (res.ok) {
-      const undoneSheetId = (res.data && res.data.canvasId) || entry.sheetId;
-      if (solidState.isForActiveSheet(undoneSheetId)) {
-        renderer.onRemove([entry.id], null);
-      } else {
-        otherFaceCount++;
-      }
-      if (solidCtrl && undoneSheetId) solidCtrl.onLiveEvent('remove', undoneSheetId, { ids: [entry.id], bboxes: null });
-      if (res.data && res.data.me) updateMe(res.data.me);
-    } else if (res.data && res.data.error) {
-      showToast(res.data.error);
-      break;
+  // The marks vanish at once; the server is told in the background.
+  let failure = null;
+  await Promise.all(batch.map(async (entry) => {
+    if (entry.sending) {
+      outbox.cancel(entry.sending);
+      renderer.dropOptimistic(entry.localId);
+      return;
     }
+    if (solidState.isForActiveSheet(entry.sheetId)) renderer.onRemove([entry.id], null);
+    else renderer.onOtherSheet(entry.sheetId, null);
+    if (solidCtrl && entry.sheetId) solidCtrl.onLiveEvent('remove', entry.sheetId, { ids: [entry.id], bboxes: null });
+    const res = await deleteStroke(entry.id).catch(() => null);
+    if (res && res.ok) {
+      if (res.data && res.data.me) updateMe(res.data.me);
+    } else {
+      failure = (res && res.data && res.data.error) || 'No connection. Undo did not go through.';
+    }
+  }));
+  if (failure) {
+    showToast(failure);
+    renderer.onReconnect(); // load the true picture again
+    if (solidCtrl) solidCtrl.onReconnect();
+  } else if (batch.some((entry) => entry.face !== solidState.activeFaceKey())) {
+    showToast('Undone on another face', 2600);
   }
-  if (otherFaceCount > 0) showToast('Undone on another face', 2600);
 }
 
 renderer.setOverlayDraw((ctx) => {
@@ -555,6 +578,8 @@ function attachEvents(canvasId) {
   eventStream = connectEvents(canvasId, {
     onReconnect() {
       renderer.onReconnect();
+      if (solidCtrl) solidCtrl.onReconnect();
+      refreshCanvas();
     },
     sheet(data) {
       if (!data || !data.face || !Number.isInteger(data.id)) return;
@@ -567,6 +592,8 @@ function attachEvents(canvasId) {
     stroke(data) {
       if (data && data.stroke && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onStroke(data.stroke, data.bbox);
+      } else if (data && data.canvasId) {
+        renderer.onOtherSheet(data.canvasId, [data.bbox]);
       }
       if (solidCtrl && data && data.stroke && data.canvasId) solidCtrl.onLiveEvent('stroke', data.canvasId, data);
       if (data) notices.updateProgress(data);
@@ -574,6 +601,8 @@ function attachEvents(canvasId) {
     remove(data) {
       if (data && Array.isArray(data.ids) && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onRemove(data.ids, data.bboxes);
+      } else if (data && data.canvasId) {
+        renderer.onOtherSheet(data.canvasId, data.bboxes);
       }
       if (solidCtrl && data && Array.isArray(data.ids) && data.canvasId) solidCtrl.onLiveEvent('remove', data.canvasId, data);
       if (data) notices.updateProgress(data);
@@ -581,6 +610,8 @@ function attachEvents(canvasId) {
     restore(data) {
       if (data && Array.isArray(data.strokes) && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onRestore(data.strokes, data.bboxes);
+      } else if (data && data.canvasId) {
+        renderer.onOtherSheet(data.canvasId, data.bboxes);
       }
       if (solidCtrl && data && Array.isArray(data.strokes) && data.canvasId) solidCtrl.onLiveEvent('restore', data.canvasId, data);
       if (data) notices.updateProgress(data);
@@ -588,6 +619,8 @@ function attachEvents(canvasId) {
     flags(data) {
       if (data && Array.isArray(data.updates) && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onFlags(data.updates, data.bboxes);
+      } else if (data && data.canvasId) {
+        renderer.onOtherSheet(data.canvasId, data.bboxes);
       }
       if (solidCtrl && data && Array.isArray(data.updates) && data.canvasId) solidCtrl.onLiveEvent('flags', data.canvasId, data);
     },
@@ -614,6 +647,15 @@ function attachEvents(canvasId) {
   });
 }
 
+// The canvas may have closed or gained faces while the connection was down.
+async function refreshCanvas() {
+  const res = await fetchState().catch(() => null);
+  const canvas = res && res.ok && res.data ? res.data.canvas : null;
+  if (!canvas || !currentCanvas) return;
+  if (canvas.id === currentCanvas.id) applyCanvas(canvas);
+  else notices.showNewStarted(canvas);
+}
+
 async function loadInitialState() {
   const res = await fetchState();
   if (!res.ok || !res.data) return;
@@ -638,9 +680,10 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
       showVisitPosts: true,
       onToast: (msg, dur) => showToast(msg, dur),
       onAgeChoice(choice) {
-        if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
+        if (choice !== 'over18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
       },
     });
+    markGateReady();
     initPwa();
     accountHud = createAccountHud(topNav, {
       onToast: (msg, dur) => showToast(msg, dur),

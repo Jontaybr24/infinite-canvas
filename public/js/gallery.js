@@ -21,7 +21,7 @@ const visitGate = createVisitGate({
   whatsNewLinkEl: whatsNewLink,
   showVisitPosts: false,
   onAgeChoice(choice) {
-    if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
+    if (choice !== 'over18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
   },
 });
 

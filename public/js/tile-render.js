@@ -1,8 +1,7 @@
 // Tile geometry, HiDPI offscreen rasterization, deep multi-level fallback pyramid, and prefetch planning.
 
 import { Z_MAX, Z_MIN } from './camera.js';
-import { partitionExcavation } from './depth-echoes.js';
-import { applyMacroGradientShift } from './macro-shift.js';
+import { paintOrder } from './depth-echoes.js';
 import { drawStrokeIntoRect } from './stroke-store.js';
 
 export const TILE_PX = 512;
@@ -55,7 +54,7 @@ export function mergeSfwAndNsfwLayers(sfwStrokes, nsfwStrokes) {
   return out;
 }
 
-export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
+export function renderTileToCanvas(canvas, res, tile, strokes) {
   const tctx = canvas.getContext('2d');
   const resScale = res / TILE_PX;
   tctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -68,57 +67,7 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   const oy = tile.y * worldSize;
   const tBox = { minx: ox, maxx: ox + worldSize, miny: oy, maxy: oy + worldSize };
   tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-
-  const part = partitionExcavation(strokes, tile.z, ox, oy);
-  if (!part.hasBuried) {
-    for (let i = 0; i < strokes.length; i++) {
-      const s = strokes[i];
-      if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
-      drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
-    }
-    return;
-  }
-
-  for (let i = 0; i < part.beforeMacro.length; i++) {
-    const s = part.beforeMacro[i];
-    if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
-    drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
-  }
-
-  const macro = getMacroCanvas(res);
-  const mctx = macro.getContext('2d');
-  for (let gi = 0; gi < part.macroGroups.length; gi++) {
-    const grp = part.macroGroups[gi];
-    mctx.setTransform(1, 0, 0, 1, 0, 0);
-    mctx.clearRect(0, 0, res, res);
-    mctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-    let anyMacro = false;
-    for (let i = 0; i < grp.strokes.length; i++) {
-      const s = grp.strokes[i];
-      if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
-      if (drawStrokeIntoRect(mctx, s, ox, oy, scale, TILE_CLIP)) anyMacro = true;
-    }
-    if (!anyMacro) continue;
-    applyMacroGradientShift(
-      mctx, res, grp.color, grp.fineL, ox, oy, worldSize, tile.z, grp.strength, tile.x, tile.y,
-    );
-    tctx.setTransform(1, 0, 0, 1, 0, 0);
-    tctx.drawImage(macro, 0, 0);
-  }
-  tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-
-  if (part.fineRevealAlpha > 0.01) {
-    tctx.save();
-    if (part.fineRevealAlpha < 0.995) tctx.globalAlpha = part.fineRevealAlpha;
-    for (let i = 0; i < part.fineEmerged.length; i++) {
-      const s = part.fineEmerged[i];
-      if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
-      drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
-    }
-    tctx.restore();
-  }
-  for (let i = 0; i < part.afterMacro.length; i++) {
-    const s = part.afterMacro[i];
+  for (const s of paintOrder(strokes, tile.z)) {
     if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
     drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
   }

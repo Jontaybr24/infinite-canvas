@@ -360,9 +360,10 @@ export function createStrokeStore() {
         rec._packedBytes = full._packedBytes;
         rec._bbox = full._bbox;
         rec._bytes = full._bytes;
+        rec._shifted = null;
         version++;
       }
-      if (rawStroke.f !== undefined) rec.f = rawStroke.f || 0;
+      rec.f = rawStroke.f || 0; // both tile formats leave the field out when it is 0
       if (rawStroke.cover && (!rec.cover || rawStroke.cover.fineZ > rec.cover.fineZ)) {
         rec.cover = rawStroke.cover;
       }

@@ -12,6 +12,7 @@ const MAX_PAYLOAD_CACHE = 220_000;
 const PK_CHUNK_SIZE = 500;
 const GRID_MIN_STROKES = 2048;
 const PREWARM_CHUNK_SIZE = 2000;
+const MAX_COVER_CACHE = 300_000;
 
 // Cached stroke payload; its reduced copies are built on first use.
 function makePayloadEntry(raw, pub = null) {
@@ -374,7 +375,7 @@ export function createSpatialManager(db, stmts) {
     idx.strokeCount = updatedCanvas.strokeCount;
     idx.rev = updatedCanvas.rev ?? idx.rev;
     idx.removedIds.delete(stroke.id);
-    idx.coverCache.clear();
+    // Covers stay valid: they describe older strokes underneath, and a new stroke is the newest of all.
     if (stroke.q < idx.minQ) idx.minQ = stroke.q;
     idx.pending.push({
       id: stroke.id,
@@ -437,8 +438,11 @@ export function createSpatialManager(db, stmts) {
     if (Number.isInteger(newRev)) idx.rev = newRev;
   }
 
+  // The finest art hidden under stroke `m`. Sent with every stroke that has any, at every zoom: the
+  // page needs it to treat that stroke alike in all tiles, also in tiles it cuts out of larger ones.
   function getMacroCoverMeta(idx, m) {
-    if (idx.coverCache.has(m.id)) return idx.coverCache.get(m.id);
+    const known = idx.coverCache.get(m.id);
+    if (known !== undefined) return known;
     const maxFineQ = m.q * 0.5;
     if (maxFineQ < idx.minQ) {
       idx.coverCache.set(m.id, null);
@@ -494,7 +498,7 @@ export function createSpatialManager(db, stmts) {
         fineL: Number(((lumaSum / count) / 255).toFixed(3)),
       }
       : null;
-    if (idx.coverCache.size > 4096) idx.coverCache.clear();
+    if (idx.coverCache.size > MAX_COVER_CACHE) idx.coverCache.clear();
     idx.coverCache.set(m.id, result);
     return result;
   }
@@ -509,7 +513,6 @@ export function createSpatialManager(db, stmts) {
     const n = ids.length;
     const hasRemoved = removedIds.size > 0;
     const scale = 2 ** tileZ;
-    const macroQMin = 1 / (8 * (2 ** (tileZ - 1.0)));
     const effHiddenLimit = skipEchoes ? 0 : hiddenLimit;
 
     const visibleIdx = [];
@@ -621,40 +624,33 @@ export function createSpatialManager(db, stmts) {
     }
 
     const coverById = new Map();
-    let macroChecked = 0;
     const visLen = visibleIds.length;
     let minVisQ = Infinity;
     let maxVisQ = 0;
     const visExtents = (binary || compact) ? new Float32Array(visLen) : null;
     for (let i = 0; i < visLen; i++) {
-      let mq, mw, mId, bx0, bx1, by0, by1, mExt;
+      let mq, mId, bx0, bx1, by0, by1, mExt;
       if (visiblePending) {
         const item = visiblePending[i];
         if (item.p) {
-          mq = item.p.q; mw = item.p.width; mId = item.p.id; mExt = item.p.extent;
+          mq = item.p.q; mId = item.p.id; mExt = item.p.extent;
           bx0 = item.p.minx; bx1 = item.p.maxx; by0 = item.p.miny; by1 = item.p.maxy;
         } else {
           const k = item.idx;
-          mq = q[k]; mw = width[k]; mId = ids[k]; mExt = extent[k];
+          mq = q[k]; mId = ids[k]; mExt = extent[k];
           bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
         }
       } else {
         const k = visibleIdx[i];
-        mq = q[k]; mw = width[k]; mId = ids[k]; mExt = extent[k];
+        mq = q[k]; mId = ids[k]; mExt = extent[k];
         bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
       }
       if (visExtents) visExtents[i] = mExt;
       if (mq < minVisQ) minVisQ = mq;
       if (mq > maxVisQ) maxVisQ = mq;
-      if (!skipCover && mq > macroQMin && mw * scale >= 16) {
-        const cachedCov = idx.coverCache.get(mId);
-        if (cachedCov !== undefined) {
-          if (cachedCov) coverById.set(mId, cachedCov);
-        } else if (macroChecked < 8) {
-          macroChecked++;
-          const cov = getMacroCoverMeta(idx, { id: mId, q: mq, minx: bx0, maxx: bx1, miny: by0, maxy: by1 });
-          if (cov) coverById.set(mId, cov);
-        }
+      if (!skipCover) {
+        const cov = getMacroCoverMeta(idx, { id: mId, q: mq, minx: bx0, maxx: bx1, miny: by0, maxy: by1 });
+        if (cov) coverById.set(mId, cov);
       }
     }
 
@@ -885,7 +881,6 @@ export function createSpatialManager(db, stmts) {
     const idx = getIndex(canvas);
     const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending, grid } = idx;
     const hasRemoved = removedIds.size > 0;
-    const macroQMin = 1 / (8 * (2 ** (z - 1.0)));
     const HIDDEN_CAP = 32;
 
     if (grid) {
@@ -1115,21 +1110,11 @@ export function createSpatialManager(db, stmts) {
     const sharedMeta = [];
     const sharedIdxById = new Map();
     const reducedIdx = new Set();
-    let macroChecked = 0;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const entry = hitByIndex[i] || (fetchedById ? fetchedById.get(it.id) : null);
       if (!entry) continue;
-      let cov = null;
-      if (it.q > macroQMin && it.width * scale >= 16) {
-        const cachedCov = idx.coverCache.get(it.id);
-        if (cachedCov !== undefined) {
-          cov = cachedCov;
-        } else if (macroChecked < 10) {
-          macroChecked++;
-          cov = getMacroCoverMeta(idx, it);
-        }
-      }
+      const cov = getMacroCoverMeta(idx, it);
       const tiny = it.extent < tinyThreshold ? tinyRawOf(entry) : null;
       const baseObj = tiny || entry.raw;
       const sIdx = sharedStrokes.length;

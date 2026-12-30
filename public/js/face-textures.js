@@ -57,6 +57,8 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
   let freeTimer = 0;
   let epoch = 1;
   let nextReqKey = 1;
+  let failStreak = 0;
+  let retryTimer = 0;
   let nsfwFlag = Boolean(getNsfwEnabled && getNsfwEnabled());
   let maxTimeVal = getMaxTime ? getMaxTime() : null;
   let sharedBgCanvas = null;
@@ -149,6 +151,13 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     }
   }
 
+  function noteFetchFailure(batchMeta) {
+    for (const meta of batchMeta.values()) inflightKeys.delete(meta.sk);
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => { retryTimer = 0; if (onDirty) onDirty(); }, Math.min(8000, 400 * (2 ** failStreak++)));
+    if (retryTimer.unref) retryTimer.unref();
+  }
+
   function cancelScheduledFree() {
     if (freeTimer) { clearTimeout(freeTimer); freeTimer = 0; }
   }
@@ -213,7 +222,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       }
 
       const cachedSnap = sk ? snapCache.get(sk) : null;
-      if (sk && !cachedSnap && !inflightKeys.has(sk)) {
+      if (sk && (!cachedSnap || cachedSnap.stale) && !inflightKeys.has(sk) && !retryTimer) {
         inflightKeys.add(sk);
         const key = (nextReqKey++) >>> 0;
         batchItems.push({ cid: sid, x: camSrc.x, y: camSrc.y, span: spanW, key, hero });
@@ -244,6 +253,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       batchFetcher(batchItems).then((res) => {
         const ts = typeof performance !== 'undefined' ? performance.now() : Date.now();
         if (res && res.ok && Array.isArray(res.data)) {
+          failStreak = 0;
           const updatedSnaps = new Set();
           for (let i = 0; i < res.data.length; i++) {
             const item = res.data[i];
@@ -268,11 +278,9 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
           }
           if (anyDirty && onDirty) onDirty();
         } else {
-          for (const meta of batchMeta.values()) inflightKeys.delete(meta.sk);
+          noteFetchFailure(batchMeta);
         }
-      }).catch(() => {
-        for (const meta of batchMeta.values()) inflightKeys.delete(meta.sk);
-      });
+      }).catch(() => noteFetchFailure(batchMeta));
     }
 
     if (totalBytes > MAX_BYTES) {
@@ -369,6 +377,10 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     applyLiveEvent(type, sid, p) {
       if (inflightKeys.size > 0) lateEvents.push([type, sid, p]);
       applyToCache(type, sid, p);
+    },
+    // Live events were missed: keep the pictures, but load every face again when it is next seen.
+    markStale() {
+      for (const entry of snapCache.values()) entry.stale = true;
     },
     hasInflight: () => inflightKeys.size > 0,
     freeAll,

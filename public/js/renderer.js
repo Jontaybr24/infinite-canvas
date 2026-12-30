@@ -68,13 +68,13 @@ export function createRenderer(canvasEl, camera) {
     const originX = camera.x - (vw * 0.5) / camera.zoom;
     const originY = camera.y - (vh * 0.5) / camera.zoom;
 
-    for (let i = optimistic.length - 1; i >= 0; i--) {
+    for (let i = 0; i < optimistic.length; i++) { // oldest first, so newer marks lie on top
       const item = optimistic[i];
       let alphaMul = 1;
       if (item.fadeStart != null) {
         const t = (now - item.fadeStart) / FADE_MS;
         if (t >= 1) {
-          optimistic.splice(i, 1);
+          optimistic.splice(i--, 1);
           continue;
         }
         alphaMul = 1 - t;
@@ -174,6 +174,10 @@ export function createRenderer(canvasEl, camera) {
     if (tileStore.applyFlags(updates, bboxes)) scheduleDraw();
   }
 
+  function onOtherSheet(sheetId, bboxes) {
+    tileStore.noteOtherSheet(sheetId, bboxes);
+  }
+
   function addOptimistic(localId, stroke) {
     decodeStrokePoints(stroke);
     optimistic.push({ localId, stroke, serverId: null, fadeStart: null });
@@ -199,6 +203,12 @@ export function createRenderer(canvasEl, camera) {
     }
   }
 
+  function dropOptimistic(localId) {
+    const idx = optimistic.findIndex((o) => o.localId === localId);
+    if (idx >= 0) optimistic.splice(idx, 1);
+    scheduleDraw();
+  }
+
   function sampleLuminance(sx, sy) {
     const w = camera.screenToWorld(sx, sy, vw, vh);
     const [r, g, b] = backgroundAt(w.x, w.y, camera.zoom);
@@ -218,7 +228,7 @@ export function createRenderer(canvasEl, camera) {
   }
 
   function onReconnect() {
-    tileStore.invalidateCompleteness();
+    tileStore.markStale();
     scheduleDraw();
   }
 
@@ -245,10 +255,12 @@ export function createRenderer(canvasEl, camera) {
     onRemove,
     onRestore,
     onFlags,
+    onOtherSheet,
     setLiveStroke(s) { liveStroke = s; scheduleDraw(); },
     addOptimistic,
     confirmOptimistic,
     rejectOptimistic,
+    dropOptimistic,
     sampleLuminance,
     getLoadedStrokes,
     getVisibleEchoes,
