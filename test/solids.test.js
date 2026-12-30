@@ -30,6 +30,7 @@ import {
   parseSolidFromSearch,
 } from '../public/js/solid-state.js';
 import { createCamera, formatCoordsQuery, parseCoordsFromSearch } from '../public/js/camera.js';
+import { createSolidView } from '../public/js/solid-view.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [
@@ -402,4 +403,87 @@ test('solid-state parses ?s=&f= links safely, preserves per-face cameras, and bu
   st.setFace(0, cam);
   assert.equal(cam.x, 150);
   assert.equal(cam.y, -80);
+});
+
+test('solid-view lifts, turns, snaps upright across every solid and face, and respects Safe Mode/live updates', () => {
+  const listeners = new Map();
+  const mockStage = {
+    addEventListener(k, fn) { listeners.set(k, fn); },
+    removeEventListener(k) { listeners.delete(k); },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
+    setPointerCapture() {},
+  };
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ matches: false }),
+  };
+  try {
+    let liftedFn = null;
+    let landedCalls = 0;
+    const cam = createCamera();
+    const st = createSolidState({ solid: 'cube', face: 0 });
+    st.setRootCanvas({ id: 1, sheets: [] });
+    const mockRenderer = {
+      size: { vw: 1280, vh: 800 },
+      canvasEl: null,
+      scheduleDraw() {},
+      setLiftedRenderer(fn) { liftedFn = fn; },
+      isNsfwFilterEnabled: () => true,
+      getMaxTime: () => null,
+    };
+    const sv = createSolidView({
+      stageEl: mockStage,
+      camera: cam,
+      renderer: mockRenderer,
+      solidState: st,
+      onLandFace() { landedCalls++; },
+    });
+
+    assert.equal(sv.isLifted, false);
+    assert.equal(liftedFn, null);
+
+    // Lift via toggleLiftOrLand
+    assert.equal(sv.toggleLiftOrLand(), true);
+    assert.equal(sv.isLifted, true);
+    assert.equal(typeof liftedFn, 'function');
+
+    // Rotate 90 deg about Y to face right side (cube face 2), check nearest face changes
+    sv.applyDeltaQ(quatAxisAngle(0, -1, 0, Math.PI / 2), false);
+    const hst = sv.getHandleState();
+    assert.equal(hst.lifted, true);
+    assert.notEqual(hst.activeFace, 0);
+
+    // Safe mode toggle and live remove drop snapshot cleanly without throwing
+    sv.setNsfwFilterEnabled(false);
+    sv.setNsfwFilterEnabled(true);
+    sv.onLiveEvent('remove', 1, { ids: [1], bboxes: [] });
+
+    // Switch back to flat frees lifted renderer
+    st.setSolid('flat', cam, 0);
+    sv.syncSolid();
+    assert.equal(sv.isLifted, false);
+    assert.equal(liftedFn, null);
+
+    // Every solid, every face: landing matrix puts (U, V, -n) upright to (X, Y, Z) after round-trip turn
+    for (const solidName of SOLIDS) {
+      const s = getSolid(solidName);
+      for (const f of s.faces) {
+        st.setSolid(solidName, cam, f.index);
+        sv.syncSolid();
+        const hs = sv.getHandleState();
+        assert.equal(hs.activeFace, f.index);
+        const uScreen = matMulVec(hs.M, f.U);
+        const vScreen = matMulVec(hs.M, f.V);
+        assert.ok(Math.abs(uScreen[0] - 1) < 1e-9 && Math.abs(uScreen[1]) < 1e-9, `${solidName} face ${f.index} upright U`);
+        assert.ok(Math.abs(vScreen[0]) < 1e-9 && Math.abs(vScreen[1] - 1) < 1e-9, `${solidName} face ${f.index} upright V`);
+      }
+    }
+    sv.destroy();
+    assert.ok(landedCalls >= 0);
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  }
 });

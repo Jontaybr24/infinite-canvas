@@ -12,6 +12,7 @@ import { findEraserHits } from './eraser.js';
 import { createBrushCursor } from './brush-cursor.js';
 import { createEyedropperLoupe, sampleCanvasColor } from './eyedropper.js';
 import { createSolidState, parseSolidFromSearch } from './solid-state.js';
+import { createSolidController } from './solid-controller.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -32,6 +33,7 @@ const renderer = createRenderer(stageEl, camera);
 
 bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
+  if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
 });
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
@@ -49,6 +51,7 @@ let lastOwnOnlyToastAt = 0;
 let meState = { ink: 1_500_000, inkMax: 1_500_000, refillPerSec: 1_500_000 / 3600, at: Date.now() };
 
 let input = null;
+let solidCtrl = null;
 const toolbar = createToolbar(toolbarWrap, {
   onToggleHand() {
     if (input) input.setHandMode(!input.handMode);
@@ -73,13 +76,33 @@ const toolbar = createToolbar(toolbarWrap, {
     if (input && input.refreshCursor) input.refreshCursor();
   },
   onSelectSolid(nextSolid) {
-    solidState.setSolid(nextSolid, camera, 0);
-    syncActiveSheet(true);
+    if (solidCtrl) solidCtrl.selectSolid(nextSolid, 0);
   },
   onSelectFace(nextFace) {
-    if (solidState.setFace(nextFace, camera)) {
-      syncActiveSheet(true);
-    }
+    if (solidCtrl) solidCtrl.snapToFace(nextFace);
+  },
+  onTurnSolid() {
+    if (solidCtrl) solidCtrl.toggleLiftOrLand();
+  },
+});
+
+solidCtrl = createSolidController({
+  stageEl,
+  camera,
+  renderer,
+  solidState,
+  onBeforeLift() {
+    if (input) input.finishBeforeLift();
+    brushCursor.hide();
+  },
+  onLiftedChange(isLifted) {
+    toolbar.setLifted(isLifted);
+    if (isLifted) brushCursor.hide();
+    if (input && input.refreshCursor) input.refreshCursor();
+    if (coordsHud) coordsHud.sync();
+  },
+  onLandFace(_faceIdx, announce) {
+    syncActiveSheet(announce);
   },
 });
 
@@ -113,7 +136,7 @@ const coordsHud = coordsWrap
       face: solidState.faceIndex,
       label: solidState.getFaceLabel(),
       shareSolid: solidState.getShareSolid(),
-      shareFace: solidState.getShareFace(),
+      shareFace: solidCtrl ? solidCtrl.getShareFace() : solidState.getShareFace(),
     }),
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
@@ -216,6 +239,7 @@ function updateAdaptiveContrast() {
   if (depthHud) depthHud.updateContrast(darkTopLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
+  if (solidCtrl) solidCtrl.updateContrast(darkBottom);
 }
 
 renderer.setContrastHandler(updateAdaptiveContrast);
@@ -224,6 +248,7 @@ function applyCanvas(canvas) {
   const switched = !currentCanvas || !canvas || currentCanvas.id !== canvas.id;
   currentCanvas = canvas;
   solidState.setRootCanvas(canvas);
+  if (solidCtrl) solidCtrl.syncRootCanvas();
   if (switched) {
     ownStrokes.length = 0;
     ownStrokeIds.clear();
@@ -298,6 +323,7 @@ async function handleUndo() {
     } else {
       showToast('Undone on another face', 2600);
     }
+    if (solidCtrl && undoneSheetId) solidCtrl.onLiveEvent('remove', undoneSheetId, { ids: [entry.id], bboxes: null });
     if (res.data && res.data.me) updateMe(res.data.me);
   } else if (res.data && res.data.error) {
     showToast(res.data.error);
@@ -370,6 +396,7 @@ function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
 
 input = createInput(stageEl, camera, renderer, {
   readOnly: true,
+  isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   getToolState: () => toolbar.getState(),
   onStrokeComplete: handleStrokeComplete,
@@ -377,6 +404,7 @@ input = createInput(stageEl, camera, renderer, {
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onToggleTurn: () => {
     if (solidState.solid === 'flat') toolbar.toggleShapePicker();
+    else if (solidCtrl) solidCtrl.toggleLiftOrLand();
   },
   onStepSize: (dir) => {
     toolbar.stepSize(dir);
@@ -457,29 +485,34 @@ function attachEvents(canvasId) {
       if (solidState.activeFaceKey() === data.face) {
         renderer.attachCreatedSheetId(data.id);
       }
+      if (solidCtrl) solidCtrl.syncRootCanvas();
     },
     stroke(data) {
       if (data && data.stroke && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onStroke(data.stroke, data.bbox);
       }
+      if (solidCtrl && data && data.stroke && data.canvasId) solidCtrl.onLiveEvent('stroke', data.canvasId, data);
       if (data) notices.updateProgress(data);
     },
     remove(data) {
       if (data && Array.isArray(data.ids) && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onRemove(data.ids, data.bboxes);
       }
+      if (solidCtrl && data && Array.isArray(data.ids) && data.canvasId) solidCtrl.onLiveEvent('remove', data.canvasId, data);
       if (data) notices.updateProgress(data);
     },
     restore(data) {
       if (data && Array.isArray(data.strokes) && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onRestore(data.strokes, data.bboxes);
       }
+      if (solidCtrl && data && Array.isArray(data.strokes) && data.canvasId) solidCtrl.onLiveEvent('restore', data.canvasId, data);
       if (data) notices.updateProgress(data);
     },
     flags(data) {
       if (data && Array.isArray(data.updates) && solidState.isForActiveSheet(data.canvasId)) {
         renderer.onFlags(data.updates, data.bboxes);
       }
+      if (solidCtrl && data && Array.isArray(data.updates) && data.canvasId) solidCtrl.onLiveEvent('flags', data.canvasId, data);
     },
     status(data) {
       if (data && data.canvas && currentCanvas && data.canvas.id === currentCanvas.id) {
