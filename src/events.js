@@ -1,9 +1,11 @@
 // Server-Sent Events (SSE) hub with per-IP and global connection limits + heartbeat.
 
-export function createEventHub(limits) {
+export function createEventHub(limits, resolveRootId = null) {
   const clients = new Set();
-  const byCanvas = new Map(); // canvasId -> Set<client>
+  const byCanvas = new Map(); // rootCanvasId -> Set<client>
   const byIp = new Map(); // ipKey -> number
+
+  const toRootId = (cid) => (cid != null && typeof resolveRootId === 'function' ? resolveRootId(cid) : cid);
 
   const heartbeat = setInterval(() => {
     for (const c of clients) {
@@ -50,14 +52,15 @@ export function createEventHub(limits) {
     });
     res.write(': connected\n\n');
 
-    const client = { res, canvasId, ipKey };
+    const rootId = toRootId(canvasId);
+    const client = { res, canvasId: rootId, ipKey };
     clients.add(client);
     byIp.set(ipKey, ipCount + 1);
-    if (canvasId != null) {
-      let set = byCanvas.get(canvasId);
+    if (rootId != null) {
+      let set = byCanvas.get(rootId);
       if (!set) {
         set = new Set();
-        byCanvas.set(canvasId, set);
+        byCanvas.set(rootId, set);
       }
       set.add(client);
     }
@@ -77,10 +80,14 @@ export function createEventHub(limits) {
     }
   }
 
-  function emit(canvasId, event, data) {
-    const set = byCanvas.get(canvasId);
+  function emit(sheetId, event, data) {
+    const rootId = toRootId(sheetId);
+    const set = byCanvas.get(rootId);
     if (!set || set.size === 0) return;
-    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const payload = data && typeof data === 'object' && !Array.isArray(data)
+      ? { canvasId: sheetId, ...data }
+      : data;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const c of Array.from(set)) sendFrame(c, frame);
   }
 

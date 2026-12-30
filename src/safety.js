@@ -3,6 +3,7 @@
 import { createStrokeStore } from '../public/js/stroke-store.js';
 import { analyzeStrokesForNsfw } from '../public/js/nsfw-filter.js';
 import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
+import { resolveRootId } from './canvases.js';
 
 export const CURRENT_SAFETY_VERSION = '2';
 
@@ -310,7 +311,7 @@ export function createSafetyManager(dbCtx) {
   function backfillAllIfNeeded() {
     const ver = dbCtx.stmts.getMeta.get('safety_version')?.value;
     if (ver === CURRENT_SAFETY_VERSION) return false;
-    const canvases = dbCtx.stmts.listAllCanvases.all();
+    const canvases = dbCtx.stmts.listAllCanvasRows.all();
     for (let i = 0; i < canvases.length; i++) {
       backfillCanvas(canvases[i].id);
     }
@@ -330,48 +331,65 @@ export function createSafetyManager(dbCtx) {
       err.status = 400;
       throw err;
     }
+    const targetRootId = resolveRootId(dbCtx, cid);
 
-    const effectiveChanges = [];
     const safeIds = [];
-    const newRev = dbCtx.tx(() => {
+    const perSheet = new Map(); // sheetId -> { changes: [], rev: 0 }
+    dbCtx.tx(() => {
       const seen = new Set();
       for (const rawId of ids) {
         const id = Number(rawId);
         if (!Number.isInteger(id) || seen.has(id)) continue;
         seen.add(id);
         const row = dbCtx.stmts.getStrokeWithBbox.get(id);
-        if (!row || row.canvas_id !== cid || row.removed_at != null) continue;
+        if (!row || row.removed_at != null) continue;
+        if (row.canvas_id !== cid && resolveRootId(dbCtx, row.canvas_id) !== targetRootId) continue;
+        const sid = row.canvas_id;
         const prevEff = flagCodeFromRow(row);
-        dbCtx.stmts.setStrokeFlagOverride.run('safe', id, cid);
+        dbCtx.stmts.setStrokeFlagOverride.run('safe', id, sid);
         const cached = rowCache.get(id);
         if (cached) cached.row.flag_override = 'safe';
         safeIds.push(id);
         if (prevEff !== 0) {
-          effectiveChanges.push({
+          let g = perSheet.get(sid);
+          if (!g) { g = { changes: [], rev: 0 }; perSheet.set(sid, g); }
+          g.changes.push({
             id,
             f: 0,
             bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
           });
         }
       }
-      if (effectiveChanges.length > 0) {
-        dbCtx.stmts.bumpCanvasRev.run(cid);
+      for (const [sid, g] of perSheet) {
+        if (g.changes.length > 0) dbCtx.stmts.bumpCanvasRev.run(sid);
+        const c = dbCtx.stmts.getCanvasById.get(sid);
+        g.rev = c ? c.rev : 0;
       }
-      const c = dbCtx.stmts.getCanvasById.get(cid);
-      return c ? c.rev : 0;
     });
 
-    if (effectiveChanges.length > 0 && dbCtx.spatial) {
-      dbCtx.spatial.onFlagsUpdated(cid, effectiveChanges, newRev);
+    const bySheet = [];
+    const allUpdates = [];
+    const allBboxes = [];
+    for (const [sid, g] of perSheet) {
+      if (g.changes.length > 0 && dbCtx.spatial) {
+        dbCtx.spatial.onFlagsUpdated(sid, g.changes, g.rev);
+      }
+      const updates = g.changes.map((c) => ({ id: c.id, f: c.f }));
+      const bboxes = g.changes.map((c) => c.bbox);
+      bySheet.push({ canvasId: sid, updates, bboxes, rev: g.rev });
+      allUpdates.push(...updates);
+      allBboxes.push(...bboxes);
     }
+    const primaryRev = perSheet.get(cid)?.rev ?? (dbCtx.stmts.getCanvasById.get(cid)?.rev || 0);
 
     return {
       ok: true,
       canvasId: cid,
       safeIds,
-      updates: effectiveChanges.map((c) => ({ id: c.id, f: c.f })),
-      bboxes: effectiveChanges.map((c) => c.bbox),
-      rev: newRev,
+      updates: allUpdates,
+      bboxes: allBboxes,
+      rev: primaryRev,
+      bySheet,
     };
   }
 

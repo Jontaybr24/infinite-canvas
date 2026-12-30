@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseConfig } from './src/config.js';
 import { openDb } from './src/db.js';
 import { createRateLimiter } from './src/budget.js';
-import { checkScheduledClose } from './src/canvases.js';
+import { checkScheduledClose, resolveRootId } from './src/canvases.js';
 import { createAuth } from './src/auth.js';
 import { createEventHub } from './src/events.js';
 import { createSafetyManager } from './src/safety.js';
@@ -23,7 +23,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
 
   const dbCtx = openDb(config.dataDir);
   const auth = createAuth(config, nowFn);
-  const events = createEventHub(config.limits);
+  const events = createEventHub(config.limits, (cid) => resolveRootId(dbCtx, cid));
   const rateLimiter = createRateLimiter(config.limits);
   const safety = createSafetyManager(dbCtx, config.limits);
 

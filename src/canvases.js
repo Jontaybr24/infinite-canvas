@@ -1,8 +1,11 @@
 // Canvas lifecycle: start, schedule, close, fill, status.
 
-export function formatCanvas(row, nowMs, limits) {
+export function formatCanvas(row, nowMs, limits, sheets = null) {
   if (!row) return null;
-  const fillRatio = row.max_bytes > 0 ? Math.min(1, row.bytes / row.max_bytes) : 0;
+  const isRoot = row.parent_id == null;
+  const bytes = isRoot && row.total_bytes != null ? row.total_bytes : row.bytes;
+  const strokeCount = isRoot && row.total_strokes != null ? row.total_strokes : row.stroke_count;
+  const fillRatio = row.max_bytes > 0 ? Math.min(1, bytes / row.max_bytes) : 0;
   let closingSoon = null;
   if (row.state === 'open') {
     const byFill = fillRatio >= limits.CLOSING_SOON_RATIO;
@@ -13,7 +16,7 @@ export function formatCanvas(row, nowMs, limits) {
       closingSoon = { byFill, byTime, pctLeft, msLeft };
     }
   }
-  return {
+  const out = {
     id: row.id,
     title: row.title,
     state: row.state,
@@ -22,12 +25,33 @@ export function formatCanvas(row, nowMs, limits) {
     closedAt: row.closed_at,
     closeReason: row.close_reason,
     maxBytes: row.max_bytes,
-    bytes: row.bytes,
-    strokeCount: row.stroke_count,
+    bytes,
+    strokeCount,
     rev: row.rev,
     fillRatio,
     closingSoon,
   };
+  if (sheets != null) out.sheets = sheets;
+  return out;
+}
+
+export function getSheetsForRoot(dbCtx, rootId) {
+  return dbCtx.stmts.listChildSheets.all(rootId).map((r) => ({
+    face: r.face,
+    id: r.id,
+    strokeCount: r.stroke_count,
+  }));
+}
+
+export function formatRootCanvas(dbCtx, row, nowMs, limits) {
+  if (!row) return null;
+  return formatCanvas(row, nowMs, limits, getSheetsForRoot(dbCtx, row.id));
+}
+
+export function resolveRootId(dbCtx, canvasId) {
+  const row = dbCtx.stmts.getCanvasById.get(canvasId);
+  if (!row) return canvasId;
+  return row.parent_id != null ? row.parent_id : row.id;
 }
 
 export function getOpenCanvas(dbCtx) {
@@ -42,12 +66,17 @@ export function getCanvasById(dbCtx, id) {
   return dbCtx.stmts.getCanvasById.get(id) || null;
 }
 
+export function getRootCanvasById(dbCtx, id) {
+  const row = dbCtx.stmts.getCanvasById.get(id);
+  return row && row.parent_id == null ? row : null;
+}
+
 export function listClosedCanvases(dbCtx, nowMs, limits) {
-  return dbCtx.stmts.listClosedCanvases.all().map((r) => formatCanvas(r, nowMs, limits));
+  return dbCtx.stmts.listClosedCanvases.all().map((r) => formatRootCanvas(dbCtx, r, nowMs, limits));
 }
 
 export function listAllCanvases(dbCtx, nowMs, limits) {
-  return dbCtx.stmts.listAllCanvases.all().map((r) => formatCanvas(r, nowMs, limits));
+  return dbCtx.stmts.listAllCanvases.all().map((r) => formatRootCanvas(dbCtx, r, nowMs, limits));
 }
 
 function validateTitle(title, limits) {
@@ -84,7 +113,7 @@ export function startCanvas(dbCtx, { title, closesAt }, nowMs, config) {
     let closedRow = null;
     const existing = dbCtx.stmts.getOpenCanvas.get();
     if (existing) {
-      dbCtx.stmts.closeCanvas.run(nowMs, 'master', existing.id);
+      dbCtx.stmts.closeCanvas.run(nowMs, 'master', existing.id, existing.id);
       closedRow = dbCtx.stmts.getCanvasById.get(existing.id);
     }
     const res = dbCtx.stmts.insertCanvas.run(
@@ -95,8 +124,8 @@ export function startCanvas(dbCtx, { title, closesAt }, nowMs, config) {
     );
     const createdRow = dbCtx.stmts.getCanvasById.get(Number(res.lastInsertRowid));
     return {
-      canvas: formatCanvas(createdRow, nowMs, config.limits),
-      closedCanvas: closedRow ? formatCanvas(closedRow, nowMs, config.limits) : null,
+      canvas: formatRootCanvas(dbCtx, createdRow, nowMs, config.limits),
+      closedCanvas: closedRow ? formatRootCanvas(dbCtx, closedRow, nowMs, config.limits) : null,
     };
   });
 }
@@ -114,13 +143,13 @@ export function updateCanvas(dbCtx, id, patch, nowMs, limits) {
 
   return dbCtx.tx(() => {
     const row = dbCtx.stmts.getCanvasById.get(id);
-    if (!row) {
+    if (!row || row.parent_id != null) {
       const err = new Error('Canvas not found');
       err.status = 404;
       throw err;
     }
     if (hasTitle) {
-      dbCtx.stmts.updateCanvasTitle.run(cleanTitle, id);
+      dbCtx.stmts.updateCanvasTitle.run(cleanTitle, id, id);
     }
     if (hasClosesAt) {
       if (row.state !== 'open') {
@@ -128,39 +157,39 @@ export function updateCanvas(dbCtx, id, patch, nowMs, limits) {
         err.status = 409;
         throw err;
       }
-      dbCtx.stmts.updateCanvasSchedule.run(cleanClosesAt, id);
+      dbCtx.stmts.updateCanvasSchedule.run(cleanClosesAt, id, id);
     }
     const updated = dbCtx.stmts.getCanvasById.get(id);
-    return formatCanvas(updated, nowMs, limits);
+    return formatRootCanvas(dbCtx, updated, nowMs, limits);
   });
 }
 
 export function closeCanvas(dbCtx, id, reason, nowMs, limits) {
   return dbCtx.tx(() => {
     const row = dbCtx.stmts.getCanvasById.get(id);
-    if (!row) {
+    if (!row || row.parent_id != null) {
       const err = new Error('Canvas not found');
       err.status = 404;
       throw err;
     }
     if (row.state !== 'open') {
-      return { alreadyClosed: true, canvas: formatCanvas(row, nowMs, limits) };
+      return { alreadyClosed: true, canvas: formatRootCanvas(dbCtx, row, nowMs, limits) };
     }
-    dbCtx.stmts.closeCanvas.run(nowMs, reason, id);
+    dbCtx.stmts.closeCanvas.run(nowMs, reason, id, id);
     const updated = dbCtx.stmts.getCanvasById.get(id);
-    return { alreadyClosed: false, canvas: formatCanvas(updated, nowMs, limits) };
+    return { alreadyClosed: false, canvas: formatRootCanvas(dbCtx, updated, nowMs, limits) };
   });
 }
 
-// Closes the currently open canvas if its scheduled closing time has passed.
+// Closes the currently open canvas (and all its child sheets) if its scheduled closing time has passed.
 export function checkScheduledClose(dbCtx, nowMs, limits) {
   const open = dbCtx.stmts.getOpenCanvas.get();
   if (!open || open.closes_at == null || open.closes_at > nowMs) return null;
   return dbCtx.tx(() => {
     const cur = dbCtx.stmts.getOpenCanvas.get();
     if (!cur || cur.closes_at == null || cur.closes_at > nowMs) return null;
-    dbCtx.stmts.closeCanvas.run(cur.closes_at, 'scheduled', cur.id);
+    dbCtx.stmts.closeCanvas.run(cur.closes_at, 'scheduled', cur.id, cur.id);
     const updated = dbCtx.stmts.getCanvasById.get(cur.id);
-    return formatCanvas(updated, nowMs, limits);
+    return formatRootCanvas(dbCtx, updated, nowMs, limits);
   });
 }

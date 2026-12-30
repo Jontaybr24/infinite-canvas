@@ -5,9 +5,9 @@ import zlib from 'node:zlib';
 import { getBudgetSnapshot } from './budget.js';
 import {
   checkScheduledClose,
-  formatCanvas,
-  getCanvasById,
+  formatRootCanvas,
   getLatestCanvas,
+  getRootCanvasById,
   listClosedCanvases,
 } from './canvases.js';
 import {
@@ -104,7 +104,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
         const row = getLatestCanvas(dbCtx);
-        const canvas = formatCanvas(row, nowMs, limits);
+        const canvas = formatRootCanvas(dbCtx, row, nowMs, limits);
         const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, limits);
         sendJson(req, res, 200, { canvas, me }, { 'Cache-Control': 'no-store' });
         return;
@@ -120,10 +120,10 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
       let m = pathname.match(/^\/api\/canvases\/(\d+)$/);
       if (m && method === 'GET') {
         maybeCheckSchedule();
-        const row = getCanvasById(dbCtx, Number(m[1]));
+        const row = getRootCanvasById(dbCtx, Number(m[1]));
         if (!row) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
-        const bounds = dbCtx.stmts.getCanvasTimeBounds.get(row.id);
-        const canvas = formatCanvas(row, nowFn(), limits);
+        const bounds = dbCtx.stmts.getCanvasTimeBounds.get(row.id, row.id);
+        const canvas = formatRootCanvas(dbCtx, row, nowFn(), limits);
         canvas.timeRange = bounds && bounds.minAt != null
           ? { minAt: bounds.minAt, maxAt: bounds.maxAt }
           : null;
@@ -229,9 +229,9 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           }, hdrs);
           return;
         }
-        // Evaluate local safety neighborhood immediately so Safe Mode stays 100% server-authoritative
-        // (allowClear: false ensures adding nearby ink can never un-hide an already-flagged drawing)
-        const flagRes = safetyMgr.evaluateNeighborhood(cid, [{ ...result.bbox, q: result.stroke.q }], { allowClear: false });
+        // Evaluate local safety neighborhood on the target SHEET id (Trap #6)
+        const sheetId = result.canvasId;
+        const flagRes = safetyMgr.evaluateNeighborhood(sheetId, [{ ...result.bbox, q: result.stroke.q }], { allowClear: false });
         if (flagRes.updates.length > 0) {
           for (let i = 0; i < flagRes.updates.length; i++) {
             if (flagRes.updates[i].id === result.stroke.id && flagRes.updates[i].f > 0) {
@@ -239,25 +239,31 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
             }
           }
         }
-        events.emit(cid, 'stroke', {
+        if (result.createdSheet) {
+          events.emit(result.rootId, 'sheet', result.createdSheet);
+        }
+        events.emit(sheetId, 'stroke', {
           stroke: result.stroke,
           bbox: result.bbox,
+          face: result.face,
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
           fillRatio: result.canvas.fillRatio,
         });
         if (flagRes.updates.length > 0) {
-          events.emit(cid, 'flags', {
+          events.emit(sheetId, 'flags', {
             updates: flagRes.updates,
             bboxes: flagRes.bboxes,
             rev: flagRes.rev,
           });
         }
         if (result.canvas.closingSoon) {
-          events.emit(cid, 'status', { canvas: result.canvas });
+          events.emit(result.rootId, 'status', { canvas: result.canvas });
         }
         sendJson(req, res, 201, {
           stroke: result.stroke,
+          canvasId: sheetId,
+          face: result.face,
           me: result.me,
           ...(flagRes.updates.length > 0 ? { flagUpdates: flagRes.updates } : {}),
         });
@@ -285,7 +291,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         events.emit(result.canvasId, 'remove', {
           ids: [result.id],
           bboxes: [result.bbox],
-          rev: result.canvas.rev,
+          rev: result.sheetRev,
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
         });
@@ -297,7 +303,13 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
             rev: flagRes.rev,
           });
         }
-        sendJson(req, res, 200, { ok: true, id: result.id, me: result.me });
+        sendJson(req, res, 200, {
+          ok: true,
+          id: result.id,
+          canvasId: result.canvasId,
+          face: result.face,
+          me: result.me,
+        });
         return;
       }
 

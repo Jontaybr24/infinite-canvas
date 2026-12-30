@@ -1,8 +1,9 @@
 // Server-side Flagged & Hate Symbols review feed backed directly by saved server flags.
 
 import { decodePoints, drawZoomFromQ } from '../public/shared/codec.js';
+import { parseFaceKey } from '../public/shared/solids.js';
 
-const MAX_CACHED_CANVASES = 6;
+const MAX_CACHED_SHEETS = 64;
 const MAX_PREVIEW_STROKES = 36;
 const MAX_PREVIEW_PTS_PER_STROKE = 28;
 
@@ -106,24 +107,19 @@ function groupFlaggedRows(rows) {
 }
 
 export function createFlaggedScanner(dbCtx, limits) {
-  const cache = new Map(); // canvasId -> { rev, strokeCount, payload }
+  const sheetCache = new Map(); // sheetId -> { rev, strokeCount, items, hateCount, nsfwCount }
 
-  function scanCanvas(canvasId) {
-    const canvas = dbCtx.stmts.getCanvasById.get(canvasId);
-    if (!canvas) {
-      const err = new Error('Canvas not found');
-      err.status = 404;
-      throw err;
+  function scanSheet(sheet) {
+    const cached = sheetCache.get(sheet.id);
+    if (cached && cached.rev === sheet.rev && cached.strokeCount === sheet.stroke_count) {
+      sheetCache.delete(sheet.id);
+      sheetCache.set(sheet.id, cached);
+      return cached;
     }
 
-    const cached = cache.get(canvas.id);
-    if (cached && cached.rev === canvas.rev && cached.strokeCount === canvas.stroke_count) {
-      cache.delete(canvas.id);
-      cache.set(canvas.id, cached);
-      return cached.payload;
-    }
-
-    const flaggedRows = dbCtx.stmts.loadFlaggedStrokes.all(canvas.id);
+    const faceKeyStr = sheet.face || null;
+    const parsedFace = faceKeyStr ? parseFaceKey(faceKeyStr) : null;
+    const flaggedRows = dbCtx.stmts.loadFlaggedStrokes.all(sheet.id);
     const groups = groupFlaggedRows(flaggedRows);
     const items = [];
     let hateCount = 0;
@@ -181,9 +177,17 @@ export function createFlaggedScanner(dbCtx, limits) {
       const cx = Number(((minx + maxx) * 0.5).toFixed(2));
       const cy = Number(((miny + maxy) * 0.5).toFixed(2));
       const z = computeViewZoom(minx, maxx, miny, maxy, limits);
+      const linkQuery = parsedFace
+        ? `?s=${parsedFace.solid}&f=${parsedFace.face}&x=${cx}&y=${cy}&z=${z}`
+        : `?x=${cx}&y=${cy}&z=${z}`;
 
       items.push({
-        key: `${canvas.id}:${strokeIds[0]}:${reason}`,
+        key: `${sheet.id}:${strokeIds[0]}:${reason}`,
+        canvasId: sheet.id,
+        face: faceKeyStr,
+        solid: parsedFace ? parsedFace.solid : null,
+        faceIndex: parsedFace ? parsedFace.face : 0,
+        linkQuery,
         category,
         reason,
         score: Number((maxScore || 0.85).toFixed(2)),
@@ -202,34 +206,55 @@ export function createFlaggedScanner(dbCtx, limits) {
       });
     }
 
+    const entry = { rev: sheet.rev, strokeCount: sheet.stroke_count, items, hateCount, nsfwCount };
+    sheetCache.delete(sheet.id);
+    sheetCache.set(sheet.id, entry);
+    while (sheetCache.size > MAX_CACHED_SHEETS) {
+      const oldest = sheetCache.keys().next().value;
+      sheetCache.delete(oldest);
+    }
+    return entry;
+  }
+
+  function scanCanvas(canvasId) {
+    const root = dbCtx.stmts.getCanvasById.get(canvasId);
+    if (!root || root.parent_id != null) {
+      const err = new Error('Canvas not found');
+      err.status = 404;
+      throw err;
+    }
+
+    const sheets = [root, ...dbCtx.stmts.listChildSheets.all(root.id)];
+    const items = [];
+    let hateCount = 0;
+    let nsfwCount = 0;
+    for (let i = 0; i < sheets.length; i++) {
+      const res = scanSheet(sheets[i]);
+      hateCount += res.hateCount;
+      nsfwCount += res.nsfwCount;
+      for (let k = 0; k < res.items.length; k++) items.push(res.items[k]);
+    }
+
     items.sort((a, b) => {
       const ca = a.category === 'hate' ? 0 : 1;
       const cb = b.category === 'hate' ? 0 : 1;
       return (ca - cb) || (b.score - a.score) || (b.strokeIds[0] - a.strokeIds[0]);
     });
 
-    const payload = {
-      canvasId: canvas.id,
-      canvasTitle: canvas.title,
-      rev: canvas.rev,
-      strokeCount: canvas.stroke_count,
+    return {
+      canvasId: root.id,
+      canvasTitle: root.title,
+      rev: root.rev,
+      strokeCount: root.total_strokes != null ? root.total_strokes : root.stroke_count,
       hateCount,
       nsfwCount,
       totalCount: items.length,
       items,
     };
-
-    cache.delete(canvas.id);
-    cache.set(canvas.id, { rev: canvas.rev, strokeCount: canvas.stroke_count, payload });
-    while (cache.size > MAX_CACHED_CANVASES) {
-      const oldest = cache.keys().next().value;
-      cache.delete(oldest);
-    }
-    return payload;
   }
 
   function clear() {
-    cache.clear();
+    sheetCache.clear();
   }
 
   return { scanCanvas, clear };

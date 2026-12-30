@@ -371,21 +371,23 @@ export function createModHandler({
         if (!list) { list = []; seedsByCanvas.set(r.canvasId, list); }
         list.push({ ...r.bbox, q: r.q });
       }
-      for (const c of resRem.canvases) {
-        const g = byCanvas.get(c.id);
+      const rootMap = new Map(resRem.canvases.map((c) => [c.id, c]));
+      for (const sh of resRem.sheets) {
+        const g = byCanvas.get(sh.id);
+        const rootC = rootMap.get(sh.rootId);
         if (g) {
-          events.emit(c.id, 'remove', {
+          events.emit(sh.id, 'remove', {
             ids: g.ids,
             bboxes: g.bboxes,
-            rev: c.rev,
-            bytes: c.bytes,
-            strokeCount: c.strokeCount,
+            rev: sh.rev,
+            bytes: rootC ? rootC.bytes : sh.bytes,
+            strokeCount: rootC ? rootC.strokeCount : sh.strokeCount,
           });
         }
-        if (safety && seedsByCanvas.has(c.id)) {
-          const flagRes = safety.evaluateNeighborhood(c.id, seedsByCanvas.get(c.id));
+        if (safety && seedsByCanvas.has(sh.id)) {
+          const flagRes = safety.evaluateNeighborhood(sh.id, seedsByCanvas.get(sh.id));
           if (flagRes.updates.length > 0) {
-            events.emit(c.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
+            events.emit(sh.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
           }
         }
       }
@@ -403,21 +405,23 @@ export function createModHandler({
         if (!list) { list = []; seedsByCanvas.set(r.canvasId, list); }
         list.push({ ...r.bbox, q: r.q });
       }
-      for (const c of resRest.canvases) {
-        const g = byCanvas.get(c.id);
+      const rootMap = new Map(resRest.canvases.map((c) => [c.id, c]));
+      for (const sh of resRest.sheets) {
+        const g = byCanvas.get(sh.id);
+        const rootC = rootMap.get(sh.rootId);
         if (g) {
-          events.emit(c.id, 'restore', {
+          events.emit(sh.id, 'restore', {
             strokes: g.strokes,
             bboxes: g.bboxes,
-            rev: c.rev,
-            bytes: c.bytes,
-            strokeCount: c.strokeCount,
+            rev: sh.rev,
+            bytes: rootC ? rootC.bytes : sh.bytes,
+            strokeCount: rootC ? rootC.strokeCount : sh.strokeCount,
           });
         }
-        if (safety && seedsByCanvas.has(c.id)) {
-          const flagRes = safety.evaluateNeighborhood(c.id, seedsByCanvas.get(c.id));
+        if (safety && seedsByCanvas.has(sh.id)) {
+          const flagRes = safety.evaluateNeighborhood(sh.id, seedsByCanvas.get(sh.id));
           if (flagRes.updates.length > 0) {
-            events.emit(c.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
+            events.emit(sh.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
           }
         }
       }
@@ -431,12 +435,14 @@ export function createModHandler({
     if (pathname === '/mod/api/strokes/mark-safe' && method === 'POST') {
       const body = await readJsonBody(req, limits.ADMIN_BODY_MAX_BYTES);
       const safeRes = safety.markStrokesSafe(body.canvasId, body.ids);
-      if (safeRes.updates.length > 0) {
-        events.emit(safeRes.canvasId, 'flags', {
-          updates: safeRes.updates,
-          bboxes: safeRes.bboxes,
-          rev: safeRes.rev,
-        });
+      for (const sh of safeRes.bySheet) {
+        if (sh.updates.length > 0) {
+          events.emit(sh.canvasId, 'flags', {
+            updates: sh.updates,
+            bboxes: sh.bboxes,
+            rev: sh.rev,
+          });
+        }
       }
       sendJson(req, res, 200, { ok: true, safeIds: safeRes.safeIds, rev: safeRes.rev });
       return;

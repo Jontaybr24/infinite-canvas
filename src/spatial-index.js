@@ -3,7 +3,8 @@
 import { flagCodeFromRow } from './safety.js';
 import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-grid.js';
 
-const MAX_INDEXED_CANVASES = 2;
+const MAX_INDEXED_STROKES = 400_000;
+const MAX_INDEXED_SHEETS = 64;
 const PENDING_MERGE_THRESHOLD = 256;
 const MAX_RESP_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_PAYLOAD_CACHE = 32000;
@@ -63,6 +64,16 @@ export function createSpatialManager(db, stmts) {
   const respCache = new Map();
   const payloadCache = new Map();
   let respBytes = 0;
+  let indexedStrokes = 0;
+  let totalBuilds = 0;
+  const buildsByCanvas = new Map();
+
+  function dropIndex(cid) {
+    const existing = indices.get(cid);
+    if (!existing) return;
+    indices.delete(cid);
+    indexedStrokes = Math.max(0, indexedStrokes - existing.ids.length);
+  }
 
   function cachePayload(pub) {
     if (payloadCache.has(pub.id)) payloadCache.delete(pub.id);
@@ -127,11 +138,15 @@ export function createSpatialManager(db, stmts) {
       removedIds: new Set(),
       coverCache: new Map(),
     };
-    indices.delete(canvas.id);
+    totalBuilds += 1;
+    buildsByCanvas.set(canvas.id, (buildsByCanvas.get(canvas.id) || 0) + 1);
+    dropIndex(canvas.id);
     indices.set(canvas.id, idx);
-    while (indices.size > MAX_INDEXED_CANVASES) {
+    indexedStrokes += n;
+    while (indices.size > 1 && (indexedStrokes > MAX_INDEXED_STROKES || indices.size > MAX_INDEXED_SHEETS)) {
       const oldest = indices.keys().next().value;
-      indices.delete(oldest);
+      if (oldest === canvas.id) break;
+      dropIndex(oldest);
     }
     return idx;
   }
@@ -176,7 +191,7 @@ export function createSpatialManager(db, stmts) {
       luma: colorLightnessByte(stroke.color),
       flag: stroke.f || 0,
     });
-    if (idx.pending.length >= PENDING_MERGE_THRESHOLD) indices.delete(canvasId);
+    if (idx.pending.length >= PENDING_MERGE_THRESHOLD) dropIndex(canvasId);
   }
 
   function onRemoveStrokes(canvasId, ids, bboxes, updatedCanvas) {
@@ -202,7 +217,7 @@ export function createSpatialManager(db, stmts) {
 
   function onRestoreStrokes(canvasId, restoredItems, updatedCanvas) {
     for (const item of restoredItems) invalidateRespForBox(canvasId, item.bbox);
-    indices.delete(canvasId);
+    dropIndex(canvasId);
     if (updatedCanvas) invalidateRespForBox(canvasId, null);
   }
 
@@ -553,6 +568,16 @@ export function createSpatialManager(db, stmts) {
     respCache.clear();
     payloadCache.clear();
     respBytes = 0;
+    indexedStrokes = 0;
+  }
+
+  function getStats() {
+    return {
+      totalBuilds,
+      indexedSheets: indices.size,
+      indexedStrokes,
+      buildsFor: (cid) => buildsByCanvas.get(cid) || 0,
+    };
   }
 
   return {
@@ -564,6 +589,7 @@ export function createSpatialManager(db, stmts) {
     onFlagsUpdated,
     getCachedResponse,
     putCachedResponse,
+    getStats,
     clear,
   };
 }

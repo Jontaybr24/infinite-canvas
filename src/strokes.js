@@ -1,10 +1,13 @@
 // Stroke validation, storage, tile queries, undo, and moderation remove/restore.
 
 import { toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
+import { parseFaceKey } from '../public/shared/solids.js';
 import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
-import { checkScheduledClose, formatCanvas } from './canvases.js';
+import { checkScheduledClose, formatRootCanvas, resolveRootId } from './canvases.js';
 import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
+
+const MAX_CHILD_SHEETS_PER_ROOT = 45;
 
 export { extractTileEchoes };
 
@@ -49,6 +52,15 @@ export function addStroke(dbCtx, opts) {
     }
   }
 
+  let faceKeyStr = null;
+  if (payload && payload.face !== undefined && payload.face !== null && payload.face !== '') {
+    const parsedFace = parseFaceKey(payload.face);
+    if (!parsedFace) {
+      return { ok: false, status: 400, error: 'Invalid face key' };
+    }
+    faceKeyStr = parsedFace.key;
+  }
+
   let parsed;
   try {
     parsed = validateAndDecodeStroke(payload, limits);
@@ -70,16 +82,16 @@ export function addStroke(dbCtx, opts) {
   const scheduledClosed = checkScheduledClose(dbCtx, nowMs, limits);
 
   const txResult = dbCtx.tx(() => {
-    const canvas = dbCtx.stmts.getCanvasById.get(canvasId);
-    if (!canvas) {
+    const root = dbCtx.stmts.getCanvasById.get(canvasId);
+    if (!root || root.parent_id != null) {
       return { ok: false, status: 404, error: 'Canvas not found' };
     }
 
-    let allowed = canvas.state === 'open';
-    if (!allowed && canvas.state === 'closed' && canvas.close_reason === 'scheduled'
-      && canvas.closes_at != null && startedAt != null
-      && startedAt < canvas.closes_at
-      && nowMs <= canvas.closes_at + limits.SCHEDULE_GRACE_MS) {
+    let allowed = root.state === 'open';
+    if (!allowed && root.state === 'closed' && root.close_reason === 'scheduled'
+      && root.closes_at != null && startedAt != null
+      && startedAt < root.closes_at
+      && nowMs <= root.closes_at + limits.SCHEDULE_GRACE_MS) {
       const otherOpen = dbCtx.stmts.getOpenCanvas.get();
       if (!otherOpen) allowed = true;
     }
@@ -119,11 +131,12 @@ export function addStroke(dbCtx, opts) {
       budgetPlan = evalRes;
     }
 
-    if (canvas.bytes + parsed.bytes > canvas.max_bytes) {
+    const curTotalBytes = root.total_bytes != null ? root.total_bytes : root.bytes;
+    if (curTotalBytes + parsed.bytes > root.max_bytes) {
       let fullClosed = null;
-      if (canvas.state === 'open') {
-        dbCtx.stmts.closeCanvas.run(nowMs, 'full', canvas.id);
-        fullClosed = formatCanvas(dbCtx.stmts.getCanvasById.get(canvas.id), nowMs, limits);
+      if (root.state === 'open') {
+        dbCtx.stmts.closeCanvas.run(nowMs, 'full', root.id, root.id);
+        fullClosed = formatRootCanvas(dbCtx, dbCtx.stmts.getCanvasById.get(root.id), nowMs, limits);
       }
       return {
         ok: false,
@@ -135,10 +148,35 @@ export function addStroke(dbCtx, opts) {
       };
     }
 
+    let sheet = root;
+    let createdSheet = null;
+    if (faceKeyStr) {
+      sheet = dbCtx.stmts.getChildSheet.get(root.id, faceKeyStr);
+      if (!sheet) {
+        const childCnt = Number(dbCtx.stmts.countChildSheets.get(root.id)?.cnt || 0);
+        if (childCnt >= MAX_CHILD_SHEETS_PER_ROOT) {
+          return { ok: false, status: 409, error: 'Maximum face sheets reached', scheduledClosed };
+        }
+        const insSheet = dbCtx.stmts.insertChildSheet.run(
+          root.title,
+          root.state,
+          root.started_at,
+          root.closes_at,
+          root.closed_at,
+          root.close_reason,
+          root.max_bytes,
+          root.id,
+          faceKeyStr,
+        );
+        sheet = dbCtx.stmts.getCanvasById.get(Number(insSheet.lastInsertRowid));
+        createdSheet = { face: faceKeyStr, id: sheet.id };
+      }
+    }
+
     if (budgetPlan) commitBudget(dbCtx, budgetPlan);
 
     const ins = dbCtx.stmts.insertStroke.run(
-      canvas.id,
+      sheet.id,
       sessionId,
       ipKey,
       parsed.brush,
@@ -162,17 +200,24 @@ export function addStroke(dbCtx, opts) {
       parsed.maxx,
       parsed.miny,
       parsed.maxy,
-      canvas.id,
+      sheet.id,
     );
-    dbCtx.stmts.addCanvasBytes.run(parsed.bytes, canvas.id);
+    dbCtx.stmts.addCanvasBytes.run(parsed.bytes, sheet.id);
+    dbCtx.stmts.addRootTotals.run(parsed.bytes, 1, root.id);
 
-    const updatedCanvasRow = dbCtx.stmts.getCanvasById.get(canvas.id);
-    const updatedCanvas = formatCanvas(updatedCanvasRow, nowMs, limits);
+    const updatedSheetRow = dbCtx.stmts.getCanvasById.get(sheet.id);
+    const updatedRootRow = dbCtx.stmts.getCanvasById.get(root.id);
+    const updatedCanvas = formatRootCanvas(dbCtx, updatedRootRow, nowMs, limits);
     const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, limits);
 
     return {
       ok: true,
       status: 201,
+      canvasId: sheet.id,
+      rootId: root.id,
+      face: faceKeyStr,
+      createdSheet,
+      sheetMeta: { strokeCount: updatedSheetRow.stroke_count, rev: updatedSheetRow.rev },
       stroke: {
         id: strokeId,
         seq: strokeId,
@@ -195,7 +240,7 @@ export function addStroke(dbCtx, opts) {
   });
 
   if (txResult.ok && dbCtx.spatial) {
-    dbCtx.spatial.onAddStroke(canvasId, txResult.stroke, txResult.bbox, txResult.canvas);
+    dbCtx.spatial.onAddStroke(txResult.canvasId, txResult.stroke, txResult.bbox, txResult.sheetMeta);
   }
   return txResult;
 }
@@ -269,22 +314,31 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, lim
     if (nowMs - row.created_at > limits.UNDO_WINDOW_MS) {
       return { ok: false, status: 403, error: 'Undo window expired', scheduledClosed };
     }
-    const canvas = dbCtx.stmts.getCanvasById.get(row.canvas_id);
-    if (!canvas || canvas.state !== 'open') {
+    const sheet = dbCtx.stmts.getCanvasById.get(row.canvas_id);
+    const rootId = sheet && sheet.parent_id != null ? sheet.parent_id : row.canvas_id;
+    const root = dbCtx.stmts.getCanvasById.get(rootId);
+    if (!sheet || !root || root.state !== 'open') {
       return { ok: false, status: 409, reason: 'closed', error: 'Canvas is closed', scheduledClosed };
     }
     const chg = dbCtx.stmts.markStrokeRemoved.run(nowMs, 'self', row.id);
     if (chg.changes === 0) {
       return { ok: false, status: 404, error: 'Stroke already removed', scheduledClosed };
     }
-    dbCtx.stmts.subCanvasBytes.run(row.bytes, 1, row.canvas_id);
+    dbCtx.stmts.subCanvasBytes.run(row.bytes, 1, sheet.id);
+    dbCtx.stmts.subRootTotals.run(row.bytes, 1, rootId);
     refundBudgetInk(dbCtx, row.session_id, row.ip_key, row.ink, nowMs, limits);
-    const updatedCanvas = formatCanvas(dbCtx.stmts.getCanvasById.get(row.canvas_id), nowMs, limits);
+    const updatedSheet = dbCtx.stmts.getCanvasById.get(sheet.id);
+    const updatedRoot = dbCtx.stmts.getCanvasById.get(rootId);
+    const updatedCanvas = formatRootCanvas(dbCtx, updatedRoot, nowMs, limits);
     const me = getBudgetSnapshot(dbCtx, row.session_id, row.ip_key, nowMs, isMaster, limits);
     return {
       ok: true,
       id: row.id,
-      canvasId: row.canvas_id,
+      canvasId: sheet.id,
+      rootId,
+      face: updatedSheet.face || null,
+      sheetRev: updatedSheet.rev,
+      sheetMeta: { strokeCount: updatedSheet.stroke_count, rev: updatedSheet.rev },
       q: row.q,
       bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
       canvas: updatedCanvas,
@@ -297,7 +351,7 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, lim
 export function undoStroke(dbCtx, opts) {
   const res = undoStrokeTx(dbCtx, opts);
   if (res.ok && dbCtx.spatial) {
-    dbCtx.spatial.onRemoveStrokes(res.canvasId, [res.id], [res.bbox], res.canvas);
+    dbCtx.spatial.onRemoveStrokes(res.canvasId, [res.id], [res.bbox], res.sheetMeta);
   }
   return res;
 }
@@ -307,9 +361,11 @@ function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
     let targets = [];
     if (bySessionOf != null) {
       const seedRow = dbCtx.stmts.getStrokeById.get(Number(bySessionOf));
-      if (!seedRow) return { ok: true, removed: [], canvases: [] };
-      const targetCanvasId = canvasId != null ? Number(canvasId) : seedRow.canvas_id;
-      targets = dbCtx.stmts.getStrokesBySession.all(targetCanvasId, seedRow.session_id);
+      if (!seedRow) return { ok: true, removed: [], sheets: [], canvases: [] };
+      const targetRootId = canvasId != null
+        ? resolveRootId(dbCtx, Number(canvasId))
+        : resolveRootId(dbCtx, seedRow.canvas_id);
+      targets = dbCtx.stmts.getStrokesBySessionInTree.all(targetRootId, targetRootId, seedRow.session_id);
     } else if (Array.isArray(ids)) {
       const seen = new Set();
       for (const rawId of ids) {
@@ -325,7 +381,7 @@ function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
       throw err;
     }
 
-    const byCanvas = new Map();
+    const bySheet = new Map();
     const removed = [];
     for (const row of targets) {
       const chg = dbCtx.stmts.markStrokeRemoved.run(nowMs, 'master', row.id);
@@ -336,36 +392,54 @@ function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
           q: row.q,
           bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
         });
-        const agg = byCanvas.get(row.canvas_id) || { bytes: 0, count: 0 };
+        const agg = bySheet.get(row.canvas_id) || { bytes: 0, count: 0 };
         agg.bytes += row.bytes;
         agg.count += 1;
-        byCanvas.set(row.canvas_id, agg);
+        bySheet.set(row.canvas_id, agg);
       }
     }
 
-    const canvases = [];
-    for (const [cid, agg] of byCanvas) {
-      dbCtx.stmts.subCanvasBytes.run(agg.bytes, agg.count, cid);
-      canvases.push(formatCanvas(dbCtx.stmts.getCanvasById.get(cid), nowMs, limits));
+    const sheets = [];
+    const affectedRoots = new Set();
+    for (const [sid, agg] of bySheet) {
+      dbCtx.stmts.subCanvasBytes.run(agg.bytes, agg.count, sid);
+      const sheetRow = dbCtx.stmts.getCanvasById.get(sid);
+      const rootId = sheetRow.parent_id != null ? sheetRow.parent_id : sheetRow.id;
+      dbCtx.stmts.subRootTotals.run(agg.bytes, agg.count, rootId);
+      affectedRoots.add(rootId);
+      sheets.push({
+        id: sid,
+        rootId,
+        face: sheetRow.face || null,
+        rev: sheetRow.rev,
+        strokeCount: sheetRow.stroke_count,
+        bytes: sheetRow.bytes,
+      });
     }
 
-    return { ok: true, removed, canvases };
+    const canvases = [];
+    for (const rid of affectedRoots) {
+      canvases.push(formatRootCanvas(dbCtx, dbCtx.stmts.getCanvasById.get(rid), nowMs, limits));
+    }
+
+    return { ok: true, removed, sheets, canvases };
   });
 }
 
 export function removeStrokes(dbCtx, opts) {
   const res = removeStrokesTx(dbCtx, opts);
   if (res.ok && res.removed.length > 0 && dbCtx.spatial) {
-    const byCanvas = new Map();
+    const bySheet = new Map();
     for (const r of res.removed) {
-      let g = byCanvas.get(r.canvasId);
-      if (!g) { g = { ids: [], bboxes: [] }; byCanvas.set(r.canvasId, g); }
+      let g = bySheet.get(r.canvasId);
+      if (!g) { g = { ids: [], bboxes: [] }; bySheet.set(r.canvasId, g); }
       g.ids.push(r.id);
       g.bboxes.push(r.bbox);
     }
-    const cMap = new Map(res.canvases.map((c) => [c.id, c]));
-    for (const [cid, g] of byCanvas) {
-      dbCtx.spatial.onRemoveStrokes(cid, g.ids, g.bboxes, cMap.get(cid));
+    const sMap = new Map(res.sheets.map((s) => [s.id, s]));
+    for (const [sid, g] of bySheet) {
+      const sh = sMap.get(sid);
+      dbCtx.spatial.onRemoveStrokes(sid, g.ids, g.bboxes, sh ? { strokeCount: sh.strokeCount, rev: sh.rev } : null);
     }
   }
   return res;
@@ -379,7 +453,7 @@ function restoreStrokesTx(dbCtx, { ids, nowMs, limits }) {
   }
   return dbCtx.tx(() => {
     const seen = new Set();
-    const byCanvas = new Map();
+    const bySheet = new Map();
     const restored = [];
     for (const rawId of ids) {
       const id = Number(rawId);
@@ -395,35 +469,53 @@ function restoreStrokesTx(dbCtx, { ids, nowMs, limits }) {
           stroke: formatPublicStroke(row),
           bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
         });
-        const agg = byCanvas.get(row.canvas_id) || { bytes: 0, count: 0 };
+        const agg = bySheet.get(row.canvas_id) || { bytes: 0, count: 0 };
         agg.bytes += row.bytes;
         agg.count += 1;
-        byCanvas.set(row.canvas_id, agg);
+        bySheet.set(row.canvas_id, agg);
       }
     }
 
-    const canvases = [];
-    for (const [cid, agg] of byCanvas) {
-      dbCtx.stmts.addCanvasBytesRestore.run(agg.bytes, agg.count, cid);
-      canvases.push(formatCanvas(dbCtx.stmts.getCanvasById.get(cid), nowMs, limits));
+    const sheets = [];
+    const affectedRoots = new Set();
+    for (const [sid, agg] of bySheet) {
+      dbCtx.stmts.addCanvasBytesRestore.run(agg.bytes, agg.count, sid);
+      const sheetRow = dbCtx.stmts.getCanvasById.get(sid);
+      const rootId = sheetRow.parent_id != null ? sheetRow.parent_id : sheetRow.id;
+      dbCtx.stmts.addRootTotals.run(agg.bytes, agg.count, rootId);
+      affectedRoots.add(rootId);
+      sheets.push({
+        id: sid,
+        rootId,
+        face: sheetRow.face || null,
+        rev: sheetRow.rev,
+        strokeCount: sheetRow.stroke_count,
+        bytes: sheetRow.bytes,
+      });
     }
 
-    return { ok: true, restored, canvases };
+    const canvases = [];
+    for (const rid of affectedRoots) {
+      canvases.push(formatRootCanvas(dbCtx, dbCtx.stmts.getCanvasById.get(rid), nowMs, limits));
+    }
+
+    return { ok: true, restored, sheets, canvases };
   });
 }
 
 export function restoreStrokes(dbCtx, opts) {
   const res = restoreStrokesTx(dbCtx, opts);
   if (res.ok && res.restored.length > 0 && dbCtx.spatial) {
-    const byCanvas = new Map();
+    const bySheet = new Map();
     for (const r of res.restored) {
-      let list = byCanvas.get(r.canvasId);
-      if (!list) { list = []; byCanvas.set(r.canvasId, list); }
+      let list = bySheet.get(r.canvasId);
+      if (!list) { list = []; bySheet.set(r.canvasId, list); }
       list.push(r);
     }
-    const cMap = new Map(res.canvases.map((c) => [c.id, c]));
-    for (const [cid, list] of byCanvas) {
-      dbCtx.spatial.onRestoreStrokes(cid, list, cMap.get(cid));
+    const sMap = new Map(res.sheets.map((s) => [s.id, s]));
+    for (const [sid, list] of bySheet) {
+      const sh = sMap.get(sid);
+      dbCtx.spatial.onRestoreStrokes(sid, list, sh ? { strokeCount: sh.strokeCount, rev: sh.rev } : null);
     }
   }
   return res;
@@ -431,7 +523,10 @@ export function restoreStrokes(dbCtx, opts) {
 
 export function countBySessionOf(dbCtx, canvasId, strokeId) {
   const row = dbCtx.stmts.getStrokeById.get(Number(strokeId));
-  if (!row || row.canvas_id !== Number(canvasId)) return 0;
-  const res = dbCtx.stmts.countStrokesBySession.get(Number(canvasId), row.session_id);
+  if (!row) return 0;
+  const reqRootId = resolveRootId(dbCtx, Number(canvasId));
+  const rowRootId = resolveRootId(dbCtx, row.canvas_id);
+  if (reqRootId !== rowRootId) return 0;
+  const res = dbCtx.stmts.countStrokesBySessionInTree.get(reqRootId, reqRootId, row.session_id);
   return res ? Number(res.cnt) : 0;
 }

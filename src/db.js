@@ -17,11 +17,12 @@ CREATE TABLE IF NOT EXISTS canvases (
   max_bytes INTEGER NOT NULL,
   bytes INTEGER NOT NULL DEFAULT 0,
   stroke_count INTEGER NOT NULL DEFAULT 0,
-  rev INTEGER NOT NULL DEFAULT 0
+  rev INTEGER NOT NULL DEFAULT 0,
+  parent_id INTEGER NULL REFERENCES canvases(id),
+  face TEXT NULL,
+  total_bytes INTEGER NOT NULL DEFAULT 0,
+  total_strokes INTEGER NOT NULL DEFAULT 0
 );
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_canvases_one_open
-  ON canvases(state) WHERE state = 'open';
 
 CREATE TABLE IF NOT EXISTS strokes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,7 +101,78 @@ export function openDb(dataDir) {
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
+  const hadCanvasesTable = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canvases'").get(),
+  );
   db.exec(SCHEMA_SQL);
+
+  // Idempotent migration for 3D child sheets (backup-first on existing file DBs, single transaction).
+  const canvasCols = new Set(db.prepare('PRAGMA table_info(canvases)').all().map((c) => c.name));
+  const oneOpenIdxSql = db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_canvases_one_open'",
+  ).get()?.sql || '';
+  const needsSheetsMigration = !canvasCols.has('parent_id')
+    || !canvasCols.has('face')
+    || !canvasCols.has('total_bytes')
+    || !canvasCols.has('total_strokes')
+    || !oneOpenIdxSql.includes('parent_id IS NULL');
+
+  if (needsSheetsMigration) {
+    if (hadCanvasesTable && dbPath !== ':memory:') {
+      const backupDir = path.join(path.dirname(dbPath), 'backups');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const backupPath = path.join(backupDir, `pre-3d-${stamp}-${path.basename(dbPath)}`);
+      try {
+        fs.mkdirSync(backupDir, { recursive: true });
+        db.prepare('VACUUM INTO ?').run(backupPath);
+        const st = fs.statSync(backupPath);
+        if (!st.isFile() || st.size <= 0) {
+          throw new Error('Pre-migration backup file is empty');
+        }
+      } catch (err) {
+        try { db.close(); } catch { /* ignore */ }
+        throw new Error(`Refusing 3D sheets migration: backup failed (${err.message})`);
+      }
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const needTotalBackfill = !canvasCols.has('total_bytes') || !canvasCols.has('total_strokes');
+      if (!canvasCols.has('parent_id')) db.exec('ALTER TABLE canvases ADD COLUMN parent_id INTEGER NULL REFERENCES canvases(id)');
+      if (!canvasCols.has('face')) db.exec('ALTER TABLE canvases ADD COLUMN face TEXT NULL');
+      if (!canvasCols.has('total_bytes')) db.exec('ALTER TABLE canvases ADD COLUMN total_bytes INTEGER NOT NULL DEFAULT 0');
+      if (!canvasCols.has('total_strokes')) db.exec('ALTER TABLE canvases ADD COLUMN total_strokes INTEGER NOT NULL DEFAULT 0');
+      if (hadCanvasesTable && needTotalBackfill) {
+        db.exec('UPDATE canvases SET total_bytes = bytes, total_strokes = stroke_count WHERE parent_id IS NULL');
+      }
+      db.exec('DROP INDEX IF EXISTS idx_canvases_one_open');
+      db.exec(`
+        CREATE UNIQUE INDEX idx_canvases_one_open
+          ON canvases(state) WHERE state = 'open' AND parent_id IS NULL
+      `);
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_canvases_parent_face
+          ON canvases(parent_id, face) WHERE parent_id IS NOT NULL
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_canvases_parent
+          ON canvases(parent_id) WHERE parent_id IS NOT NULL
+      `);
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      try { db.close(); } catch { /* ignore */ }
+      throw err;
+    }
+  } else {
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_canvases_parent_face
+        ON canvases(parent_id, face) WHERE parent_id IS NOT NULL
+    `);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_canvases_parent
+        ON canvases(parent_id) WHERE parent_id IS NOT NULL
+    `);
+  }
 
   // Idempotent migration for server-side safety flag columns on existing databases
   const strokeCols = new Set(db.prepare('PRAGMA table_info(strokes)').all().map((c) => c.name));
@@ -114,30 +186,41 @@ export function openDb(dataDir) {
   `);
 
   const stmts = {
-    // Canvases
-    getOpenCanvas: db.prepare(`SELECT * FROM canvases WHERE state = 'open' LIMIT 1`),
+    // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly)
+    getOpenCanvas: db.prepare(`SELECT * FROM canvases WHERE state = 'open' AND parent_id IS NULL LIMIT 1`),
     getLatestCanvas: db.prepare(`
       SELECT * FROM canvases
+      WHERE parent_id IS NULL
       ORDER BY CASE WHEN state = 'open' THEN 0 ELSE 1 END, id DESC
       LIMIT 1
     `),
     getCanvasById: db.prepare(`SELECT * FROM canvases WHERE id = ?`),
     listClosedCanvases: db.prepare(`
-      SELECT * FROM canvases WHERE state = 'closed' ORDER BY closed_at DESC, id DESC
+      SELECT * FROM canvases WHERE state = 'closed' AND parent_id IS NULL ORDER BY closed_at DESC, id DESC
     `),
-    listAllCanvases: db.prepare(`SELECT * FROM canvases ORDER BY id DESC`),
+    listAllCanvases: db.prepare(`SELECT * FROM canvases WHERE parent_id IS NULL ORDER BY id DESC`),
+    listAllCanvasRows: db.prepare(`SELECT * FROM canvases ORDER BY id DESC`),
+    listChildSheets: db.prepare(`SELECT * FROM canvases WHERE parent_id = ? ORDER BY id ASC`),
+    getChildSheet: db.prepare(`SELECT * FROM canvases WHERE parent_id = ? AND face = ?`),
+    countChildSheets: db.prepare(`SELECT COUNT(*) AS cnt FROM canvases WHERE parent_id = ?`),
     insertCanvas: db.prepare(`
-      INSERT INTO canvases (title, state, started_at, closes_at, max_bytes)
-      VALUES (?, 'open', ?, ?, ?)
+      INSERT INTO canvases (title, state, started_at, closes_at, max_bytes, total_bytes, total_strokes)
+      VALUES (?, 'open', ?, ?, ?, 0, 0)
     `),
-    updateCanvasTitle: db.prepare(`UPDATE canvases SET title = ? WHERE id = ?`),
+    insertChildSheet: db.prepare(`
+      INSERT INTO canvases (
+        title, state, started_at, closes_at, closed_at, close_reason,
+        max_bytes, bytes, stroke_count, rev, parent_id, face, total_bytes, total_strokes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, 0, 0)
+    `),
+    updateCanvasTitle: db.prepare(`UPDATE canvases SET title = ? WHERE id = ? OR parent_id = ?`),
     updateCanvasSchedule: db.prepare(`
-      UPDATE canvases SET closes_at = ? WHERE id = ? AND state = 'open'
+      UPDATE canvases SET closes_at = ? WHERE (id = ? OR parent_id = ?) AND state = 'open'
     `),
     closeCanvas: db.prepare(`
       UPDATE canvases
       SET state = 'closed', closed_at = ?, close_reason = ?, rev = rev + 1
-      WHERE id = ? AND state = 'open'
+      WHERE (id = ? OR parent_id = ?) AND state = 'open'
     `),
     addCanvasBytes: db.prepare(`
       UPDATE canvases SET bytes = bytes + ?, stroke_count = stroke_count + 1 WHERE id = ?
@@ -152,6 +235,16 @@ export function openDb(dataDir) {
       SET bytes = bytes + ?, stroke_count = stroke_count + ?, rev = rev + 1
       WHERE id = ?
     `),
+    addRootTotals: db.prepare(`
+      UPDATE canvases
+      SET total_bytes = total_bytes + ?, total_strokes = total_strokes + ?
+      WHERE id = ?
+    `),
+    subRootTotals: db.prepare(`
+      UPDATE canvases
+      SET total_bytes = MAX(0, total_bytes - ?), total_strokes = MAX(0, total_strokes - ?)
+      WHERE id = ?
+    `),
     bumpCanvasRev: db.prepare(`UPDATE canvases SET rev = rev + 1 WHERE id = ?`),
     getMeta: db.prepare(`SELECT value FROM app_meta WHERE key = ?`),
     setMeta: db.prepare(`
@@ -162,8 +255,10 @@ export function openDb(dataDir) {
       SELECT COUNT(*) AS cnt FROM strokes WHERE created_at >= ? AND removed_at IS NULL
     `),
     getCanvasTimeBounds: db.prepare(`
-      SELECT MIN(created_at) AS minAt, MAX(created_at) AS maxAt
-      FROM strokes WHERE canvas_id = ? AND removed_at IS NULL
+      SELECT MIN(s.created_at) AS minAt, MAX(s.created_at) AS maxAt
+      FROM strokes s
+      JOIN canvases c ON c.id = s.canvas_id
+      WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
     `),
 
     // Strokes
@@ -184,15 +279,18 @@ export function openDb(dataDir) {
       JOIN strokes_rt rt ON rt.id = s.id
       WHERE s.id = ?
     `),
-    getStrokesBySession: db.prepare(`
-      SELECT s.id, s.canvas_id, s.bytes, rt.minx, rt.maxx, rt.miny, rt.maxy
+    getStrokesBySessionInTree: db.prepare(`
+      SELECT s.id, s.canvas_id, s.bytes, s.q, rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
-      WHERE s.canvas_id = ? AND s.session_id = ? AND s.removed_at IS NULL
+      JOIN canvases c ON c.id = s.canvas_id
+      WHERE (c.id = ? OR c.parent_id = ?) AND s.session_id = ? AND s.removed_at IS NULL
     `),
-    countStrokesBySession: db.prepare(`
-      SELECT COUNT(*) AS cnt FROM strokes
-      WHERE canvas_id = ? AND session_id = ? AND removed_at IS NULL
+    countStrokesBySessionInTree: db.prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM strokes s
+      JOIN canvases c ON c.id = s.canvas_id
+      WHERE (c.id = ? OR c.parent_id = ?) AND s.session_id = ? AND s.removed_at IS NULL
     `),
     markStrokeRemoved: db.prepare(`
       UPDATE strokes SET removed_at = ?, removed_by = ?
