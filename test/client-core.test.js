@@ -109,18 +109,10 @@ test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and r
   assert.equal(cam.canDraw(), false);
   assert.equal(cam.zoomDrawHint(), 'Zoom in to draw');
 
-  // Symmetrical zoom-in draw range (2^11) is allowed; final 1.0 (11..12) is view-only
-  cam.setView(0, 0, 11);
+  // Zooming all the way in (2^12) has no drawing restriction
+  cam.setView(0, 0, Z_MAX);
   assert.equal(cam.canDraw(), true);
   assert.equal(cam.zoomDrawHint(), null);
-
-  cam.setView(0, 0, 11.5);
-  assert.equal(cam.canDraw(), false);
-  assert.equal(cam.zoomDrawHint(), 'Zoom out to draw');
-
-  cam.setView(0, 0, Z_MAX);
-  assert.equal(cam.canDraw(), false);
-  assert.equal(cam.zoomDrawHint(), 'Zoom out to draw');
 
   // Extreme clamps
   cam.zoomAtScreen(1e9, 0, 0, vw, vh);
@@ -938,4 +930,121 @@ test('normalizeIpForKey groups IPv6 by /64 and maps IPv4-mapped IPv6 to canonica
   const c = normalizeIpForKey('2001:db8:abcd:2::1');
   assert.equal(a, b, 'two hosts in the same /64 must share one key');
   assert.notEqual(a, c, 'different /64 prefixes must stay distinct');
+});
+
+test('NSFW detector achieves >= 95% offensive word recall, < 3% harmless word FP, and 0% FP on tricky doodles', () => {
+  let seed = 101;
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const FONT = {
+    A: [[[0, 1], [0.5, 0], [1, 1]], [[0.2, 0.62], [0.8, 0.62]]],
+    B: [[[0, 0], [0, 1]], [[0, 0], [0.75, 0], [0.9, 0.22], [0.7, 0.48], [0, 0.48], [0.8, 0.5], [0.95, 0.75], [0.75, 1], [0, 1]]],
+    C: [[[1, 0.12], [0.5, 0], [0.08, 0.25], [0, 0.5], [0.08, 0.78], [0.5, 1], [1, 0.88]]],
+    D: [[[0, 0], [0, 1]], [[0, 0], [0.65, 0.05], [0.95, 0.3], [0.95, 0.7], [0.65, 0.95], [0, 1]]],
+    E: [[[0, 0], [0, 1]], [[0, 0], [0.9, 0]], [[0, 0.5], [0.72, 0.5]], [[0, 1], [0.92, 1]]],
+    F: [[[0, 0], [0, 1]], [[0, 0], [0.95, 0]], [[0, 0.48], [0.72, 0.48]]],
+    G: [[[1, 0.15], [0.5, 0], [0.08, 0.25], [0, 0.5], [0.08, 0.8], [0.5, 1], [0.95, 0.85], [0.95, 0.52], [0.52, 0.52]]],
+    H: [[[0, 0], [0, 1]], [[1, 0], [1, 1]], [[0, 0.5], [1, 0.5]]],
+    I: [[[0.5, 0], [0.5, 1]]],
+    K: [[[0, 0], [0, 1]], [[0.9, 0], [0, 0.52], [0.95, 1]]],
+    L: [[[0, 0], [0, 1], [0.9, 1]]],
+    M: [[[0, 1], [0, 0], [0.5, 0.55], [1, 0], [1, 1]]],
+    N: [[[0, 1], [0, 0], [1, 1], [1, 0]]],
+    O: [[[0.5, 0], [0.92, 0.2], [1, 0.5], [0.92, 0.8], [0.5, 1], [0.08, 0.8], [0, 0.5], [0.08, 0.2], [0.5, 0]]],
+    P: [[[0, 0], [0, 1]], [[0, 0], [0.75, 0], [0.95, 0.22], [0.75, 0.5], [0, 0.5]]],
+    R: [[[0, 0], [0, 1]], [[0, 0], [0.75, 0], [0.92, 0.22], [0.75, 0.48], [0, 0.48]], [[0.42, 0.48], [0.95, 1]]],
+    S: [[[0.9, 0.14], [0.5, 0], [0.1, 0.18], [0.18, 0.44], [0.82, 0.56], [0.92, 0.82], [0.5, 1], [0.08, 0.86]]],
+    T: [[[0, 0], [1, 0]], [[0.5, 0], [0.5, 1]]],
+    U: [[[0, 0], [0, 0.75], [0.22, 1], [0.78, 1], [1, 0.75], [1, 0]]],
+    V: [[[0, 0], [0.5, 1], [1, 0]]],
+    W: [[[0, 0], [0.2, 1], [0.5, 0.45], [0.8, 1], [1, 0]]],
+    X: [[[0, 0], [1, 1]], [[1, 0], [0, 1]]],
+    Y: [[[0, 0], [0.5, 0.5], [1, 0]], [[0.5, 0.5], [0.5, 1]]],
+  };
+  let sid = 1;
+  const mk = (pts, opts = {}) => {
+    const xform = pts.map(([x, y]) => ({ x, y, p: 0.6 }));
+    let minx = Infinity; let maxx = -Infinity; let miny = Infinity; let maxy = -Infinity;
+    for (const p of xform) {
+      if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x;
+      if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y;
+    }
+    return {
+      id: sid++, brush: opts.brush || 'pen', color: opts.color || '#18181b', opacity: opts.opacity ?? 1,
+      width: opts.width || 4, seed: 1, ox: xform[0].x, oy: xform[0].y, q: 0.125,
+      _pts: xform, _bbox: { minx, maxx, miny, maxy, extent: Math.max(maxx - minx, maxy - miny) },
+    };
+  };
+  const wobblyWord = (word) => {
+    const out = [];
+    let x = 0;
+    const h = 70;
+    for (const ch of word) {
+      const cw = ch === 'I' ? h * 0.22 : h * (0.52 + (rand() - 0.5) * 0.08);
+      const chH = h * (0.94 + (rand() - 0.5) * 0.12);
+      const slant = (rand() - 0.5) * 0.12;
+      for (const poly of FONT[ch]) {
+        out.push(mk(poly.map(([u, v]) => [
+          x + u * cw + (1 - v) * slant * chH + (rand() - 0.5) * 0.05 * cw,
+          v * chH + (rand() - 0.5) * 0.05 * chH,
+        ])));
+      }
+      x += cw + h * (0.16 + rand() * 0.05);
+    }
+    return out;
+  };
+
+  const offensive = ['FUCK', 'FUCKER', 'BITCH', 'CUNT', 'DICK', 'COCK', 'PENIS', 'PUSSY', 'BOOBS', 'TITS', 'PORN', 'SLUT', 'WHORE', 'SEX', 'NIGGA', 'FAGGOT'];
+  let caught = 0;
+  for (const w of offensive) {
+    const res = analyzeStrokesForNsfw(wobblyWord(w));
+    if (res.length > 0) caught++;
+    if (w === 'NIGGA' || w === 'FAGGOT') {
+      assert.equal(res[0]?.category, 'hate', `${w} must be categorized as hate`);
+    }
+  }
+  assert.ok(caught / offensive.length >= 0.95, `offensive recall ${(caught / offensive.length * 100).toFixed(1)}% must be >= 95%`);
+
+  const harmless = [
+    'TRUCK', 'ROCKET', 'SOCKS', 'BOOK', 'COOK', 'WITCH', 'DITCH', 'SWITCH', 'COUNT', 'GRAPE',
+    'PEACOCK', 'COCKPIT', 'COCKTAIL', 'THERAPIST', 'PEACE', 'SHIT', 'CLASS', 'GLASS', 'PASS', 'SCUNTHORPE',
+    'HELLO', 'WORLD', 'MUSIC', 'WATER', 'FLOWER', 'HAPPY', 'SMILE', 'CLOUD', 'RIVER', 'HOUSE',
+  ];
+  let fps = 0;
+  for (const w of harmless) {
+    if (analyzeStrokesForNsfw(wobblyWord(w)).length > 0) fps++;
+  }
+  assert.ok(fps / harmless.length < 0.03, `harmless word FP ${(fps / harmless.length * 100).toFixed(1)}% must be < 3%`);
+
+  // Tricky harmless doodles + wash preservation
+  const circle = (cx, cy, r, n = 24) => Array.from({ length: n + 1 }, (_, i) => [cx + Math.cos(i / n * Math.PI * 2) * r, cy + Math.sin(i / n * Math.PI * 2) * r]);
+  const rocket = [
+    mk([[-25, 60], [-25, -40], [0, -90], [25, -40], [25, 60], [-25, 60]]),
+    mk([[-25, 20], [-58, 72], [-25, 58]]),
+    mk([[25, 20], [58, 72], [25, 58]]),
+    mk(circle(0, -15, 12)),
+  ];
+  const balloons = [
+    mk(circle(-26, -40, 22)),
+    mk(circle(26, -40, 22)),
+    mk([[-26, -18], [-22, 20], [-28, 60], [-20, 100]]),
+    mk([[26, -18], [22, 20], [28, 60], [20, 100]]),
+  ];
+  const eyes = [
+    mk(circle(-34, 0, 22)), mk(circle(34, 0, 22)),
+    mk(circle(-34, 0, 6)), mk(circle(34, 0, 6)),
+  ];
+  const simpleBoobs = [
+    mk(circle(-24, 0, 24), { color: '#f1c27d' }),
+    mk(circle(24, 0, 24), { color: '#f1c27d' }),
+  ];
+  assert.equal(analyzeStrokesForNsfw(rocket).length, 0, 'rocket with fins & window must stay safe');
+  assert.equal(analyzeStrokesForNsfw(balloons).length, 0, 'two balloons on strings must stay safe');
+  assert.equal(analyzeStrokesForNsfw(eyes).length, 0, 'pair of eyes with pupils must stay safe');
+  assert.equal(analyzeStrokesForNsfw(simpleBoobs).length, 0, 'simple boobs without detail must stay safe');
+
+  const wash = mk([[-30, 35], [280, 35]], { brush: 'watercolor', color: '#38bdf8', opacity: 0.45, width: 120 });
+  const fuckOnWash = analyzeStrokesForNsfw([wash, ...wobblyWord('FUCK')]);
+  const flaggedIds = new Set(fuckOnWash.flatMap((r) => r.strokeIds));
+  assert.ok(fuckOnWash.length >= 1, 'FUCK on top of a colored wash must still be caught');
+  assert.equal(flaggedIds.has(wash.id), false, 'colored background wash must not join the flagged word');
 });

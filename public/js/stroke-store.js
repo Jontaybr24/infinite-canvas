@@ -200,6 +200,7 @@ function makeRecord(raw) {
     oy: raw.oy,
     q: raw.q,
     t: raw.t ?? raw.createdAt ?? null,
+    f: raw.f || 0,
     cover: raw.cover || null,
     _relPts: relPts,
     _ptCount: ptCount,
@@ -227,8 +228,11 @@ export function createStrokeStore() {
       map.set(rec.id, rec);
       approxBytes += rec._bytes;
       version++;
-    } else if (rawStroke.cover && (!rec.cover || rawStroke.cover.fineZ > rec.cover.fineZ)) {
-      rec.cover = rawStroke.cover;
+    } else {
+      if (rawStroke.f !== undefined) rec.f = rawStroke.f || 0;
+      if (rawStroke.cover && (!rec.cover || rawStroke.cover.fineZ > rec.cover.fineZ)) {
+        rec.cover = rawStroke.cover;
+      }
     }
     rec._refs += 1;
     return rec;
@@ -288,6 +292,23 @@ export function createStrokeStore() {
     return out;
   }
 
+  function updateFlags(updates) {
+    if (!updates || updates.length === 0) return [];
+    const changed = [];
+    for (let i = 0; i < updates.length; i++) {
+      const u = updates[i];
+      const rec = map.get(u.id);
+      if (!rec) continue;
+      const nextF = u.f || 0;
+      if ((rec.f || 0) !== nextF) {
+        rec.f = nextF;
+        changed.push(u.id);
+      }
+    }
+    if (changed.length > 0) version++;
+    return changed;
+  }
+
   function clear() {
     map.clear();
     approxBytes = 0;
@@ -303,6 +324,7 @@ export function createStrokeStore() {
     retainExisting,
     release,
     releaseList,
+    updateFlags,
     get,
     has,
     values: () => map.values(),

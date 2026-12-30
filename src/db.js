@@ -80,6 +80,11 @@ CREATE TABLE IF NOT EXISTS mod_invites (
   used_at INTEGER,
   used_by INTEGER REFERENCES moderators(id)
 );
+
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 export function openDb(dataDir) {
@@ -96,6 +101,17 @@ export function openDb(dataDir) {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
+
+  // Idempotent migration for server-side safety flag columns on existing databases
+  const strokeCols = new Set(db.prepare('PRAGMA table_info(strokes)').all().map((c) => c.name));
+  if (!strokeCols.has('flag')) db.exec('ALTER TABLE strokes ADD COLUMN flag TEXT');
+  if (!strokeCols.has('flag_reason')) db.exec('ALTER TABLE strokes ADD COLUMN flag_reason TEXT');
+  if (!strokeCols.has('flag_score')) db.exec('ALTER TABLE strokes ADD COLUMN flag_score REAL');
+  if (!strokeCols.has('flag_override')) db.exec('ALTER TABLE strokes ADD COLUMN flag_override TEXT');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_strokes_canvas_flag
+      ON strokes(canvas_id, flag) WHERE removed_at IS NULL AND flag IS NOT NULL
+  `);
 
   const stmts = {
     // Canvases
@@ -135,6 +151,12 @@ export function openDb(dataDir) {
       UPDATE canvases
       SET bytes = bytes + ?, stroke_count = stroke_count + ?, rev = rev + 1
       WHERE id = ?
+    `),
+    bumpCanvasRev: db.prepare(`UPDATE canvases SET rev = rev + 1 WHERE id = ?`),
+    getMeta: db.prepare(`SELECT value FROM app_meta WHERE key = ?`),
+    setMeta: db.prepare(`
+      INSERT INTO app_meta (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `),
     countStrokesSince: db.prepare(`
       SELECT COUNT(*) AS cnt FROM strokes WHERE created_at >= ? AND removed_at IS NULL
@@ -182,7 +204,7 @@ export function openDb(dataDir) {
     `),
     queryTile: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
-             s.ox, s.oy, s.q, s.pts, s.extent, s.created_at,
+             s.ox, s.oy, s.q, s.pts, s.extent, s.created_at, s.flag, s.flag_override,
              rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes_rt rt
       JOIN strokes s ON s.id = rt.id
@@ -195,7 +217,7 @@ export function openDb(dataDir) {
       LIMIT ?
     `),
     queryTileHidden: db.prepare(`
-      SELECT s.id, s.q, s.extent, rt.minx, rt.maxx, rt.miny, rt.maxy
+      SELECT s.id, s.q, s.extent, s.flag, s.flag_override, rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes_rt rt
       JOIN strokes s ON s.id = rt.id
       WHERE rt.canvas_id = ?
@@ -207,17 +229,58 @@ export function openDb(dataDir) {
       LIMIT 64
     `),
     loadCanvasSpatial: db.prepare(`
-      SELECT s.id, s.q, s.extent, s.width, s.color, rt.minx, rt.maxx, rt.miny, rt.maxy
+      SELECT s.id, s.q, s.extent, s.width, s.color, s.flag, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
       WHERE s.canvas_id = ? AND s.removed_at IS NULL
       ORDER BY s.extent DESC
     `),
     loadCanvasAllActiveStrokes: db.prepare(`
-      SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at
-      FROM strokes
-      WHERE canvas_id = ? AND removed_at IS NULL
-      ORDER BY id ASC
+      SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
+             s.ox, s.oy, s.q, s.pts, s.created_at,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ? AND s.removed_at IS NULL
+      ORDER BY s.id ASC
+    `),
+    queryNeighborhoodStrokes: db.prepare(`
+      SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
+             s.ox, s.oy, s.q, s.pts, s.created_at,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes_rt rt
+      JOIN strokes s ON s.id = rt.id
+      WHERE rt.canvas_id = ?
+        AND rt.maxx >= ? AND rt.minx <= ?
+        AND rt.maxy >= ? AND rt.miny <= ?
+        AND s.removed_at IS NULL
+        AND s.q >= ? AND s.q <= ?
+      ORDER BY s.id ASC
+      LIMIT 240
+    `),
+    loadFlaggedStrokes: db.prepare(`
+      SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
+             s.ox, s.oy, s.q, s.pts, s.created_at,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ?
+        AND s.removed_at IS NULL
+        AND s.flag IS NOT NULL
+        AND (s.flag_override IS NULL OR s.flag_override != 'safe')
+      ORDER BY s.id ASC
+    `),
+    updateStrokeFlag: db.prepare(`
+      UPDATE strokes SET flag = ?, flag_reason = ?, flag_score = ?
+      WHERE id = ?
+    `),
+    setStrokeFlagOverride: db.prepare(`
+      UPDATE strokes SET flag_override = ?
+      WHERE id = ? AND canvas_id = ?
     `),
 
     // Moderators & one-time invites

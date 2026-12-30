@@ -84,7 +84,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else if (readOnly || handMode || spaceHeld || !camera.canDraw()) {
       canvasEl.style.cursor = 'grab';
     } else {
-      canvasEl.style.cursor = 'crosshair';
+      const style = opts.getToolState ? opts.getToolState() : null;
+      canvasEl.style.cursor = style && style.size < 24 ? 'none' : 'crosshair';
     }
   }
 
@@ -185,6 +186,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (wantPan) {
       mode = 'pan';
       panLast = { x: sx, y: sy };
+      if (opts.onDrawHover) opts.onDrawHover(null, null);
       updateCursor();
       return;
     }
@@ -279,6 +281,12 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     if (mode === 'idle' && canEraseNow() && opts.onEraseHover) {
       opts.onEraseHover(sx, sy, e.pointerType === 'touch');
+    }
+
+    if ((mode === 'idle' || mode === 'draw') && canDrawNow() && e.pointerType !== 'touch') {
+      if (opts.onDrawHover) opts.onDrawHover(sx, sy);
+    } else if (opts.onDrawHover && mode !== 'draw') {
+      opts.onDrawHover(null, null);
     }
 
     if (mode === 'draw' && e.pointerId === drawPointerId && activePoints && activeMeta) {
@@ -400,6 +408,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       e.preventDefault();
       if (!spaceHeld) {
         spaceHeld = true;
+        if (opts.onDrawHover) opts.onDrawHover(null, null);
         updateCursor();
       }
       return;
@@ -469,6 +478,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pickerMode = false;
       if (opts.onPickerChange) opts.onPickerChange(false);
     }
+    if (handMode && opts.onDrawHover) opts.onDrawHover(null, null);
     updateCursor();
     if (opts.onHandChange) opts.onHandChange(handMode);
   }
@@ -483,6 +493,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pickerMode = false;
       if (opts.onPickerChange) opts.onPickerChange(false);
     }
+    if (eraserMode && opts.onDrawHover) opts.onDrawHover(null, null);
     if (!eraserMode && opts.onEraseEnd) opts.onEraseEnd();
     updateCursor();
     if (opts.onEraserChange) opts.onEraserChange(eraserMode);
@@ -498,6 +509,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       eraserMode = false;
       if (opts.onEraserChange) opts.onEraserChange(false);
     }
+    if (pickerMode && opts.onDrawHover) opts.onDrawHover(null, null);
     if (!pickerMode && opts.onPickCancel) opts.onPickCancel();
     updateCursor();
     if (opts.onPickerChange) opts.onPickerChange(pickerMode);
@@ -506,6 +518,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   function onPointerLeave() {
     if (mode === 'idle' && opts.onEraseHover) opts.onEraseHover(null, null, false);
     if (mode === 'idle' && opts.onPickCancel) opts.onPickCancel();
+    if (mode === 'idle' && opts.onDrawHover) opts.onDrawHover(null, null);
   }
 
   canvasEl.addEventListener('pointerdown', onPointerDown);
@@ -530,6 +543,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     setHandMode,
     setEraserMode,
     setPickerMode,
+    refreshCursor: updateCursor,
     get handMode() { return handMode; },
     get eraserMode() { return eraserMode; },
     get pickerMode() { return pickerMode; },

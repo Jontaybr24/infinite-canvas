@@ -110,10 +110,15 @@ function clusterByScaleAndSpace(items) {
     const it = items[i];
     const o = items[j];
     if (Math.abs(it.drawZ - o.drawZ) > 1.8) return;
+    const extRatio = Math.max(it.extent, o.extent) / Math.max(Math.min(it.extent, o.extent), 1e-6);
+    const widthRatio = Math.max(it.width, o.width) / Math.max(Math.min(it.width, o.width), 1e-6);
+    // Never glue wide translucent washes or giant backdrop strokes onto words/doodles inside them!
+    if ((it.isWash || o.isWash) && (extRatio > 2.8 || widthRatio > 3.2)) return;
+    if (!it.isDot && !o.isDot && (extRatio > 6.5 || widthRatio > 5.5)) return;
+    if ((it.isDot || o.isDot) && (extRatio > 28 || widthRatio > 5)) return;
+
     const contained = (it.minx >= o.minx && it.maxx <= o.maxx && it.miny >= o.miny && it.maxy <= o.maxy)
       || (o.minx >= it.minx && o.maxx <= it.maxx && o.miny >= it.miny && o.maxy <= it.maxy);
-    const extRatio = Math.max(it.extent, o.extent) / Math.max(Math.min(it.extent, o.extent), 1e-6);
-    if (!contained && !it.isDot && !o.isDot && extRatio > 14) return;
     let pairPad = extRatio <= 4.5
       ? Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4) + Math.min(it.width, o.width) * 1.5
       : Math.min(it.extent, o.extent) * 0.45 + Math.min(it.width, o.width) * 1.5;
@@ -247,7 +252,15 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     let bestCategory = 'nsfw';
     let coreIndices = null;
 
-    if (feats.length <= 60) {
+    const clusterW = Math.max(1e-6, maxx - minx);
+    const clusterH = Math.max(1e-6, maxy - miny);
+    let bandCount = 0;
+    for (let i = 0; i < feats.length; i++) {
+      if (!feats[i].isDot && feats[i].h >= clusterH * 0.5 && feats[i].w <= clusterH * 1.4) bandCount++;
+    }
+    const isTextRow = feats.length >= 6 && clusterW / clusterH >= 2.8 && bandCount >= feats.length * 0.55;
+
+    if (feats.length <= 60 && !isTextRow) {
       // Check hate symbols FIRST so swastikas are always flagged separately as category: 'hate'
       const sSwas = detectSwastikaCluster(feats);
       if (sSwas >= threshold) {
@@ -277,48 +290,67 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     }
 
     if (bestScore >= threshold) {
+      // When a shape detector isolates coreIndices inside a larger scene cluster (e.g. a wash
+      // or neighboring doodle that happened to overlap), flag ONLY the offending core strokes
+      // plus any tiny accent marks inside their bounding box.
+      let targetFeats = feats;
+      if (coreIndices && coreIndices.length >= 2 && coreIndices.length < feats.length) {
+        const coreSet = new Set(coreIndices);
+        let cMinX = Infinity; let cMaxX = -Infinity; let cMinY = Infinity; let cMaxY = -Infinity;
+        for (const ci2 of coreSet) {
+          const cf = feats[ci2];
+          if (cf.minx < cMinX) cMinX = cf.minx;
+          if (cf.maxx > cMaxX) cMaxX = cf.maxx;
+          if (cf.miny < cMinY) cMinY = cf.miny;
+          if (cf.maxy > cMaxY) cMaxY = cf.maxy;
+        }
+        for (let k = 0; k < feats.length; k++) {
+          if (coreSet.has(k) || feats[k].isWash) continue;
+          const f = feats[k];
+          if (f.cx >= cMinX && f.cx <= cMaxX && f.cy >= cMinY && f.cy <= cMaxY && f.extent <= Math.max(cMaxX - cMinX, cMaxY - cMinY) * 0.55) {
+            coreSet.add(k);
+          }
+        }
+        targetFeats = Array.from(coreSet).map((k) => feats[k]);
+      }
+
+      let rMinX = Infinity; let rMaxX = -Infinity; let rMinY = Infinity; let rMaxY = -Infinity;
+      let rZSum = 0;
+      const rIds = [];
+      for (let k = 0; k < targetFeats.length; k++) {
+        const tf = targetFeats[k];
+        const hw = tf.width * 1.15;
+        if (tf.minx - hw < rMinX) rMinX = tf.minx - hw;
+        if (tf.maxx + hw > rMaxX) rMaxX = tf.maxx + hw;
+        if (tf.miny - hw < rMinY) rMinY = tf.miny - hw;
+        if (tf.maxy + hw > rMaxY) rMaxY = tf.maxy + hw;
+        rZSum += tf.drawZ;
+        rIds.push(tf.id);
+      }
+
       regions.push({
-        minx, maxx, miny, maxy,
+        minx: rMinX, maxx: rMaxX, miny: rMinY, maxy: rMaxY,
         score: bestScore,
         category: bestCategory,
         reason: bestReason,
-        drawZ,
-        strokeIds,
+        drawZ: rZSum / targetFeats.length,
+        strokeIds: rIds,
         tint,
       });
-
-      if (coreIndices && coreIndices.length >= 2 && coreIndices.length < feats.length) {
-        let cMinX = Infinity;
-        let cMaxX = -Infinity;
-        let cMinY = Infinity;
-        let cMaxY = -Infinity;
-        let cZSum = 0;
-        const coreIds = [];
-        for (let k = 0; k < coreIndices.length; k++) {
-          const cf = feats[coreIndices[k]];
-          const hw = cf.width * 1.15;
-          if (cf.minx - hw < cMinX) cMinX = cf.minx - hw;
-          if (cf.maxx + hw > cMaxX) cMaxX = cf.maxx + hw;
-          if (cf.miny - hw < cMinY) cMinY = cf.miny - hw;
-          if (cf.maxy + hw > cMaxY) cMaxY = cf.maxy + hw;
-          cZSum += cf.drawZ;
-          coreIds.push(cf.id);
-        }
-        const clusterExt = Math.max(maxx - minx, maxy - miny, 1e-6);
-        const coreExt = Math.max(cMaxX - cMinX, cMaxY - cMinY);
-        if (coreExt < clusterExt * 0.72) {
-          regions.push({
-            minx: cMinX,
-            maxx: cMaxX,
-            miny: cMinY,
-            maxy: cMaxY,
-            score: bestScore,
-            category: bestCategory,
-            reason: bestReason,
-            drawZ: cZSum / coreIndices.length,
-            strokeIds: coreIds,
-            tint,
-          });
+      // If only a subset of the cluster matched a shape, still scan the remaining strokes for text!
+      const usedSet = new Set(rIds);
+      const rest = feats.filter((f) => !usedSet.has(f.id));
+      if (rest.length >= 3 && rest.length <= 180) {
+        const textHits = detectProfanityRegions(rest);
+        for (let ti = 0; ti < textHits.length; ti++) {
+          const th = textHits[ti];
+          if (th.score >= threshold) {
+            regions.push({
+              minx: th.minx, maxx: th.maxx, miny: th.miny, maxy: th.maxy,
+              score: th.score, category: th.category || 'nsfw', reason: th.reason,
+              drawZ, strokeIds: th.strokeIds, tint,
+            });
+          }
         }
       }
       continue;

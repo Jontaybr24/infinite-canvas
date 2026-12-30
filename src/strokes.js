@@ -3,6 +3,7 @@
 import { drawZoomFromQ, toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
 import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
 import { checkScheduledClose, formatCanvas } from './canvases.js';
+import { flagCodeFromRow } from './safety.js';
 
 export function formatPublicStroke(row) {
   let ptsB64;
@@ -27,6 +28,8 @@ export function formatPublicStroke(row) {
     pts: ptsB64,
   };
   if (row.created_at != null) out.t = row.created_at;
+  const f = flagCodeFromRow(row);
+  if (f > 0) out.f = f;
   if (row.cover) out.cover = row.cover;
   return out;
 }
@@ -269,14 +272,20 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
     const key = `${Math.floor(cx / cellSize)}:${Math.floor(cy / cellSize)}`;
     const drawZ = Math.log2(drawZoomFromQ(r.q));
     const desiredZ = Math.max(tileZ + 2, Math.min(10, Math.round(drawZ)));
+    const isFlagged = typeof r.flag === 'number' ? r.flag > 0 : flagCodeFromRow(r) > 0;
     let b = buckets.get(key);
     if (!b) {
-      b = { sx: 0, sy: 0, count: 0, targetZ: desiredZ, buried, macroDrawZ };
+      b = { sx: 0, sy: 0, count: 0, safeSx: 0, safeSy: 0, safeCount: 0, targetZ: desiredZ, buried, macroDrawZ };
       buckets.set(key, b);
     }
     b.sx += cx;
     b.sy += cy;
     b.count += 1;
+    if (!isFlagged) {
+      b.safeSx += cx;
+      b.safeSy += cy;
+      b.safeCount += 1;
+    }
     if (desiredZ > b.targetZ) b.targetZ = desiredZ;
     if (buried) b.buried = true;
     if (macroDrawZ !== null && (b.macroDrawZ === null || macroDrawZ < b.macroDrawZ)) {
@@ -324,14 +333,25 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
   return Array.from(buckets.values())
     .sort((a, b) => (Number(b.buried) - Number(a.buried)) || (b.count - a.count))
     .slice(0, 8)
-    .map((b) => ({
-      x: b.sx / b.count,
-      y: b.sy / b.count,
-      targetZ: b.targetZ,
-      count: b.count,
-      buried: b.buried,
-      macroDrawZ: b.macroDrawZ,
-    }));
+    .map((b) => {
+      const e = {
+        x: b.sx / b.count,
+        y: b.sy / b.count,
+        targetZ: b.targetZ,
+        count: b.count,
+        buried: b.buried,
+        macroDrawZ: b.macroDrawZ,
+      };
+      if (b.safeCount === 0) {
+        e.safeCount = 0;
+        e.nsfwOnly = true;
+      } else if (b.safeCount < b.count) {
+        e.safeCount = b.safeCount;
+        e.sx = b.safeSx / b.safeCount;
+        e.sy = b.safeSy / b.safeCount;
+      }
+      return e;
+    });
 }
 
 export function queryTile(dbCtx, canvasId, z, x, y, limits) {
@@ -416,6 +436,7 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, lim
       ok: true,
       id: row.id,
       canvasId: row.canvas_id,
+      q: row.q,
       bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
       canvas: updatedCanvas,
       me,
@@ -463,6 +484,7 @@ function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
         removed.push({
           id: row.id,
           canvasId: row.canvas_id,
+          q: row.q,
           bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
         });
         const agg = byCanvas.get(row.canvas_id) || { bytes: 0, count: 0 };
@@ -520,6 +542,7 @@ function restoreStrokesTx(dbCtx, { ids, nowMs, limits }) {
       if (chg.changes > 0) {
         restored.push({
           canvasId: row.canvas_id,
+          q: row.q,
           stroke: formatPublicStroke(row),
           bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
         });

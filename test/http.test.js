@@ -685,3 +685,107 @@ test('master purple Matrix login, moderator one-time invites, permissions, revoc
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('server-side Safe Mode flags complete drawings at every zoom, broadcasts live flags SSE, hides echoes, and persists Mark Safe overrides', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-http-safety-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'pw' }, dataDir: dir });
+  const { port } = await app.listen(0, '127.0.0.1');
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    const login = await reqJson(port, 'POST', '/master/login', {
+      body: { password: 'pw' },
+      headers: { Origin: origin },
+    });
+    const cookie = extractCookie(login.headers, 'master');
+    const cRes = await reqJson(port, 'POST', '/master/api/canvases', {
+      body: { title: 'Safety Test' },
+      cookie,
+      headers: { Origin: origin },
+    });
+    const cid = cRes.json.canvas.id;
+
+    // Open SSE stream to catch live retroactive flags when the last stroke finishes the word
+    const sse = await openSse(port, `/api/events?canvas=${cid}`);
+    const mkPoly = (pts) => {
+      const q = 0.125;
+      const pObjs = pts.map(([x, y]) => ({ x, y, p: 0.6 }));
+      return {
+        brush: 'pen', color: '#18181b', opacity: 1, width: 4, seed: 1,
+        ox: pObjs[0].x, oy: pObjs[0].y, q,
+        pts: toBase64(encodePoints(pObjs, pObjs[0].x, pObjs[0].y, q)),
+      };
+    };
+    // Draw FUCK one letter at a time around (100, 100)
+    const wordStrokes = [
+      [[100, 100], [100, 170]], [[100, 100], [136, 100]], [[100, 134], [128, 134]], // F
+      [[150, 100], [150, 152], [160, 170], [178, 170], [188, 152], [188, 100]], // U
+      [[238, 108], [218, 100], [202, 118], [200, 135], [202, 154], [218, 170], [238, 162]], // C
+      [[252, 100], [252, 170]], [[288, 100], [253, 136], [288, 170]], // K (final stroke completes word!)
+    ];
+    const postedIds = [];
+    let lastPost = null;
+    for (const poly of wordStrokes) {
+      lastPost = await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, { body: mkPoly(poly) });
+      assert.equal(lastPost.status, 201);
+      postedIds.push(lastPost.json.stroke.id);
+    }
+
+    // Final stroke must retroactively flag ALL earlier strokes of FUCK
+    assert.ok(Array.isArray(lastPost.json.flagUpdates) && lastPost.json.flagUpdates.length >= 6);
+    const flaggedSet = new Set(lastPost.json.flagUpdates.filter((u) => u.f > 0).map((u) => u.id));
+    for (const id of postedIds) assert.ok(flaggedSet.has(id), `stroke ${id} must be flagged when word completes`);
+
+    // Drain SSE events and confirm a live 'flags' event arrived
+    let sawFlagsEv = false;
+    const deadline = Date.now() + 1500;
+    while (!sawFlagsEv && Date.now() < deadline) {
+      const ev = await sse.nextEvent(500);
+      if (ev.event === 'flags' && ev.data?.updates?.length >= 6) sawFlagsEv = true;
+    }
+    assert.equal(sawFlagsEv, true, 'live SSE flags event must reach open pages when earlier strokes get flagged');
+    sse.close();
+
+    // Every zoom level from z=-6 to z=2 carries f=1 on every returned stroke of the word (and z=-6 hidden echoes mark nsfwOnly)
+    for (const [z, tx, ty] of [[-6, 0, 0], [-2, 0, 0], [0, 0, 0], [2, 0, 0]]) {
+      const t = await reqJson(port, 'GET', `/api/canvases/${cid}/tiles/${z}/${tx}/${ty}`);
+      assert.equal(t.status, 200);
+      for (const s of t.json.strokes) {
+        if (postedIds.includes(s.id)) {
+          assert.equal(s.f, 1, `flagged stroke ${s.id} must still carry f=1 at z=${z}`);
+        }
+      }
+      if (z === -6 && t.json.echoes.length > 0) {
+        assert.ok(t.json.echoes.every((e) => e.nsfwOnly === true && e.safeCount === 0), 'NSFW-only hidden echoes must not leak glints/counts');
+      }
+    }
+
+    // Flagged review API agrees 100% with server Safe Mode
+    const report1 = await reqJson(port, 'GET', `/master/api/canvases/${cid}/flagged`, { cookie });
+    assert.equal(report1.status, 200);
+    assert.equal(report1.json.totalCount, 1);
+    assert.equal(report1.json.items[0].strokeCount, postedIds.length);
+
+    // Moderator/Master "Mark Safe" sticks permanently even when a nearby stroke triggers re-detection!
+    const safeRes = await reqJson(port, 'POST', '/master/api/strokes/mark-safe', {
+      body: { canvasId: cid, ids: postedIds },
+      cookie,
+      headers: { Origin: origin },
+    });
+    assert.equal(safeRes.status, 200);
+    assert.equal(safeRes.json.safeIds.length, postedIds.length);
+
+    // Post another stroke right next to the word -> triggers evaluateNeighborhood -> override MUST stick!
+    await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, { body: mkPoly([[310, 110], [315, 165]]) });
+    const tileAfter = await reqJson(port, 'GET', `/api/canvases/${cid}/tiles/0/0/0`);
+    for (const s of tileAfter.json.strokes) {
+      if (postedIds.includes(s.id)) {
+        assert.equal(s.f, undefined, `marked-safe stroke ${s.id} must remain unflagged after re-detection`);
+      }
+    }
+    const report2 = await reqJson(port, 'GET', `/master/api/canvases/${cid}/flagged`, { cookie });
+    assert.equal(report2.json.totalCount, 0);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

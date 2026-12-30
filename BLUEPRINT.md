@@ -54,8 +54,8 @@ Dockerfile                adapted from the Gallery project; keep its COPY lines 
 
 - World coords are float64, limited to ±2^30 units, which nobody will reach by hand. Zoom 2^-12 to 2^12.
   All drawing math is camera-relative (subtract the camera first) so large coords do not jitter.
-- Drawing is allowed at zoom 2^-11 to 2^11 (symmetrical ±12 zoom range, leaving the final 1.0
-  of zoom-out [-12..-11] and zoom-in [11..12] view-only, with "Zoom in to draw" / "Zoom out to draw").
+- Drawing is allowed at zoom 2^-11 to 2^12 (symmetrical ±12 zoom range; unrestricted all the way
+  zoomed in, leaving the final 1.0 of zoom-out [-12..-11] view-only with "Zoom in to draw").
 - Stroke: `{id, seq, brush, color "#rrggbb", opacity 0.05-1, width (world units), seed uint32,
   ox, oy, q, pts}`. `q` = 1/(8*zoom) at drawing time; `pts` = zigzag-varint deltas of (x, y, pressure 0-255) in units
   of `q` from (ox, oy). On the wire `pts` is base64; in SQLite it is a BLOB. Simplify the path before sending

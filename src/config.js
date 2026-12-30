@@ -8,8 +8,8 @@ export const LIMITS = Object.freeze({
   ZOOM_MIN: 2 ** -12,
   ZOOM_MAX: 2 ** 12,
   DRAW_ZOOM_MIN: 2 ** -11,
-  DRAW_ZOOM_MAX: 2 ** 11,
-  Q_MIN: 1 / (8 * (2 ** 11)) * 0.999,
+  DRAW_ZOOM_MAX: 2 ** 12,
+  Q_MIN: 1 / (8 * (2 ** 12)) * 0.999,
   Q_MAX: 1 / (8 * (2 ** -11)) * 1.001,
 
   TILE_PX: 512,

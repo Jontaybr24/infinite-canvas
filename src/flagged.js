@@ -1,9 +1,8 @@
-// Server-side flagged content & hate-symbol scanner reusing the exact client analyzer.
+// Server-side Flagged & Hate Symbols review feed backed directly by saved server flags.
 
-import { createStrokeStore, expandRelativePoints } from '../public/js/stroke-store.js';
-import { analyzeStrokesForNsfw } from '../public/js/nsfw-filter.js';
+import { decodePoints, drawZoomFromQ } from '../public/shared/codec.js';
 
-const MAX_CACHED_CANVASES = 4;
+const MAX_CACHED_CANVASES = 6;
 const MAX_PREVIEW_STROKES = 36;
 const MAX_PREVIEW_PTS_PER_STROKE = 28;
 
@@ -21,25 +20,6 @@ function samplePreviewPoints(pts) {
   return out;
 }
 
-function buildPreview(region, byId) {
-  const strokes = [];
-  const ids = region.strokeIds || [];
-  const step = ids.length > MAX_PREVIEW_STROKES ? ids.length / MAX_PREVIEW_STROKES : 1;
-  for (let i = 0; i < ids.length && strokes.length < MAX_PREVIEW_STROKES; i += step) {
-    const rec = byId.get(ids[Math.floor(i)]);
-    if (!rec) continue;
-    const pts = expandRelativePoints(rec._relPts, rec.ox, rec.oy);
-    if (pts.length === 0) continue;
-    strokes.push({
-      color: rec.color,
-      width: Number(rec.width.toFixed(2)),
-      opacity: Number((rec.opacity ?? 1).toFixed(2)),
-      pts: samplePreviewPoints(pts),
-    });
-  }
-  return strokes;
-}
-
 function computeViewZoom(minx, maxx, miny, maxy, limits) {
   const w = Math.max(1e-4, maxx - minx);
   const h = Math.max(1e-4, maxy - miny);
@@ -48,6 +28,53 @@ function computeViewZoom(minx, maxx, miny, maxy, limits) {
   const minZ = limits ? limits.ZOOM_MIN_EXP : -12;
   const maxZ = limits ? limits.ZOOM_MAX_EXP : 12;
   return Number(Math.max(minZ, Math.min(maxZ, rawZ)).toFixed(3));
+}
+
+function groupFlaggedRows(rows) {
+  const n = rows.length;
+  if (n === 0) return [];
+  const parent = new Int32Array(n);
+  const drawZs = new Float64Array(n);
+  const exts = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    parent[i] = i;
+    drawZs[i] = Math.log2(drawZoomFromQ(rows[i].q));
+    exts[i] = Math.max(rows[i].maxx - rows[i].minx, rows[i].maxy - rows[i].miny, rows[i].width || 1, 1e-4);
+  }
+  const find = (x) => {
+    while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+    return x;
+  };
+  const union = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const a = rows[i];
+    for (let j = i + 1; j < n; j++) {
+      const b = rows[j];
+      if (a.flag !== b.flag) continue;
+      if (Math.abs(drawZs[i] - drawZs[j]) > 1.8) continue;
+      const pad = Math.min(Math.max(exts[i], exts[j]) * 0.75, 160 * 8 * Math.max(a.q, b.q)) + Math.max(a.width, b.width) * 2;
+      if (
+        a.maxx + pad >= b.minx && a.minx - pad <= b.maxx
+        && a.maxy + pad >= b.miny && a.miny - pad <= b.maxy
+      ) {
+        union(i, j);
+      }
+    }
+  }
+
+  const groups = new Map();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    let g = groups.get(r);
+    if (!g) { g = []; groups.set(r, g); }
+    g.push(rows[i]);
+  }
+  return Array.from(groups.values());
 }
 
 export function createFlaggedScanner(dbCtx, limits) {
@@ -68,65 +95,82 @@ export function createFlaggedScanner(dbCtx, limits) {
       return cached.payload;
     }
 
-    const rows = dbCtx.stmts.loadCanvasAllActiveStrokes.all(canvas.id);
-    const store = createStrokeStore();
-    const byId = new Map();
-    const records = new Array(rows.length);
-
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      const rec = store.retain({
-        id: r.id,
-        seq: r.id,
-        brush: r.brush,
-        color: r.color,
-        opacity: r.opacity,
-        width: r.width,
-        seed: r.seed,
-        ox: r.ox,
-        oy: r.oy,
-        q: r.q,
-        pts: Buffer.from(r.pts.buffer, r.pts.byteOffset, r.pts.byteLength).toString('base64'),
-        t: r.created_at,
-      });
-      records[i] = rec;
-      byId.set(rec.id, rec);
-    }
-
-    const regions = analyzeStrokesForNsfw(records);
+    const flaggedRows = dbCtx.stmts.loadFlaggedStrokes.all(canvas.id);
+    const groups = groupFlaggedRows(flaggedRows);
     const items = [];
     let hateCount = 0;
     let nsfwCount = 0;
 
-    for (let i = 0; i < regions.length; i++) {
-      const reg = regions[i];
-      const ids = Array.from(new Set(reg.strokeIds || []));
-      if (ids.length === 0) continue;
-      const category = reg.category === 'hate' ? 'hate' : 'nsfw';
+    for (let gi = 0; gi < groups.length; gi++) {
+      const g = groups[gi];
+      let minx = Infinity;
+      let maxx = -Infinity;
+      let miny = Infinity;
+      let maxy = -Infinity;
+      let maxScore = 0;
+      let category = 'nsfw';
+      let reason = g[0].flag_reason || 'flagged';
+      const strokeIds = [];
+
+      for (let i = 0; i < g.length; i++) {
+        const r = g[i];
+        if (r.minx < minx) minx = r.minx;
+        if (r.maxx > maxx) maxx = r.maxx;
+        if (r.miny < miny) miny = r.miny;
+        if (r.maxy > maxy) maxy = r.maxy;
+        if (r.flag === 'hate') {
+          category = 'hate';
+          if (r.flag_reason === 'hate_symbol' || r.flag_reason === 'hate_text') reason = r.flag_reason;
+        }
+        if ((r.flag_score || 0) > maxScore) {
+          maxScore = r.flag_score || 0;
+          if (category !== 'hate' && r.flag_reason) reason = r.flag_reason;
+        }
+        strokeIds.push(r.id);
+      }
+
       if (category === 'hate') hateCount++;
       else nsfwCount++;
 
-      const cx = Number(((reg.minx + reg.maxx) * 0.5).toFixed(2));
-      const cy = Number(((reg.miny + reg.maxy) * 0.5).toFixed(2));
-      const z = computeViewZoom(reg.minx, reg.maxx, reg.miny, reg.maxy, limits);
+      const preview = [];
+      const step = g.length > MAX_PREVIEW_STROKES ? g.length / MAX_PREVIEW_STROKES : 1;
+      for (let i = 0; i < g.length && preview.length < MAX_PREVIEW_STROKES; i += step) {
+        const r = g[Math.floor(i)];
+        try {
+          const pts = decodePoints(r.pts, r.ox, r.oy, r.q);
+          if (pts.length === 0) continue;
+          preview.push({
+            color: r.color,
+            width: Number((r.width || 1).toFixed(2)),
+            opacity: Number((r.opacity ?? 1).toFixed(2)),
+            pts: samplePreviewPoints(pts),
+          });
+        } catch {
+          // skip corrupt preview
+        }
+      }
+
+      const cx = Number(((minx + maxx) * 0.5).toFixed(2));
+      const cy = Number(((miny + maxy) * 0.5).toFixed(2));
+      const z = computeViewZoom(minx, maxx, miny, maxy, limits);
 
       items.push({
-        key: `${canvas.id}:${ids[0]}:${reg.reason}`,
+        key: `${canvas.id}:${strokeIds[0]}:${reason}`,
         category,
-        reason: reg.reason || 'flagged',
-        score: Number((reg.score || 0).toFixed(2)),
-        strokeIds: ids,
-        strokeCount: ids.length,
+        reason,
+        score: Number((maxScore || 0.85).toFixed(2)),
+        strokeIds,
+        strokeCount: strokeIds.length,
         x: cx,
         y: cy,
         z,
         bbox: {
-          minx: Number(reg.minx.toFixed(2)),
-          maxx: Number(reg.maxx.toFixed(2)),
-          miny: Number(reg.miny.toFixed(2)),
-          maxy: Number(reg.maxy.toFixed(2)),
+          minx: Number(minx.toFixed(2)),
+          maxx: Number(maxx.toFixed(2)),
+          miny: Number(miny.toFixed(2)),
+          maxy: Number(maxy.toFixed(2)),
         },
-        preview: buildPreview(reg, byId),
+        preview,
       });
     }
 
@@ -135,8 +179,6 @@ export function createFlaggedScanner(dbCtx, limits) {
       const cb = b.category === 'hate' ? 0 : 1;
       return (ca - cb) || (b.score - a.score) || (b.strokeIds[0] - a.strokeIds[0]);
     });
-
-    store.clear();
 
     const payload = {
       canvasId: canvas.id,

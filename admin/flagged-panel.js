@@ -218,6 +218,28 @@ export function createFlaggedPanel(containerEl, opts = {}) {
       }
       actions.appendChild(openLink);
 
+      const safeBtn = document.createElement('button');
+      safeBtn.type = 'button';
+      safeBtn.className = 'admin-btn secondary sm';
+      safeBtn.textContent = 'Mark Safe';
+      safeBtn.title = 'Mark this drawing safe permanently (persists across rescans)';
+      safeBtn.addEventListener('click', async () => {
+        safeBtn.disabled = true;
+        safeBtn.textContent = 'Saving…';
+        const res = await apiJson(`${portalBase}/api/strokes/mark-safe`, 'POST', {
+          canvasId: activeCanvasId,
+          ids: item.strokeIds,
+        });
+        if (res.ok) {
+          if (opts.onMarkedSafe) opts.onMarkedSafe(res.data?.safeIds || item.strokeIds);
+          await refresh();
+        } else {
+          safeBtn.disabled = false;
+          safeBtn.textContent = 'Mark Safe';
+        }
+      });
+      actions.appendChild(safeBtn);
+
       if (canDelete) {
         const delBtn = document.createElement('button');
         delBtn.type = 'button';

@@ -100,6 +100,9 @@ async function init() {
     restore(data) {
       if (data && Array.isArray(data.strokes)) renderer.onRestore(data.strokes, data.bboxes);
     },
+    flags(data) {
+      if (data && Array.isArray(data.updates)) renderer.onFlags(data.updates, data.bboxes);
+    },
   });
 
   // Expose viewer handles for optional companion overlays on private routes

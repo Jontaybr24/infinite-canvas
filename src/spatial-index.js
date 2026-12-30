@@ -1,5 +1,7 @@
 // Per-canvas in-memory extent-sorted TypedArray spatial index & pre-encoded tile response cache.
 
+import { flagCodeFromRow } from './safety.js';
+
 const MAX_INDEXED_CANVASES = 2;
 const PENDING_MERGE_THRESHOLD = 256;
 const MAX_RESP_CACHE_BYTES = 12 * 1024 * 1024;
@@ -24,6 +26,8 @@ function formatRowToPublic(row) {
     pts: ptsB64,
   };
   if (row.created_at != null) out.t = row.created_at;
+  const f = flagCodeFromRow(row);
+  if (f > 0) out.f = f;
   return out;
 }
 
@@ -75,7 +79,7 @@ export function createSpatialManager(db, stmts) {
     if (!s) {
       const ph = new Array(len).fill('?').join(',');
       s = db.prepare(`
-        SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at
+        SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at, flag, flag_override
         FROM strokes
         WHERE id IN (${ph})
       `);
@@ -96,6 +100,7 @@ export function createSpatialManager(db, stmts) {
     const width = new Float32Array(n);
     const q = new Float32Array(n);
     const luma = new Uint8Array(n);
+    const flag = new Uint8Array(n);
     let minQ = Infinity;
     for (let i = 0; i < n; i++) {
       const r = rows[i];
@@ -109,6 +114,7 @@ export function createSpatialManager(db, stmts) {
       q[i] = r.q;
       if (r.q < minQ) minQ = r.q;
       luma[i] = colorLightnessByte(r.color);
+      flag[i] = flagCodeFromRow(r);
     }
     const idx = {
       canvasId: canvas.id,
@@ -123,6 +129,7 @@ export function createSpatialManager(db, stmts) {
       width,
       q,
       luma,
+      flag,
       minQ,
       pending: [],
       removedIds: new Set(),
@@ -179,6 +186,7 @@ export function createSpatialManager(db, stmts) {
       width: stroke.width,
       q: stroke.q,
       luma: colorLightnessByte(stroke.color),
+      flag: stroke.f || 0,
     });
     if (idx.pending.length >= PENDING_MERGE_THRESHOLD) {
       indices.delete(canvasId);
@@ -211,6 +219,29 @@ export function createSpatialManager(db, stmts) {
     // Rebuild cleanly on next query when restoring
     indices.delete(canvasId);
     if (updatedCanvas) invalidateRespForBox(canvasId, null);
+  }
+
+  function onFlagsUpdated(canvasId, changes, newRev) {
+    if (!changes || changes.length === 0) return;
+    const changeMap = new Map();
+    for (let i = 0; i < changes.length; i++) {
+      const c = changes[i];
+      changeMap.set(c.id, c.f || 0);
+      payloadCache.delete(c.id);
+      if (c.bbox) invalidateRespForBox(canvasId, c.bbox);
+    }
+    const idx = indices.get(canvasId);
+    if (!idx) return;
+    const { ids, flag, pending } = idx;
+    for (let i = 0; i < ids.length; i++) {
+      const nextF = changeMap.get(ids[i]);
+      if (nextF !== undefined) flag[i] = nextF;
+    }
+    for (let i = 0; i < pending.length; i++) {
+      const nextF = changeMap.get(pending[i].id);
+      if (nextF !== undefined) pending[i].flag = nextF;
+    }
+    if (Number.isInteger(newRev)) idx.rev = newRev;
   }
 
   function getMacroCoverMeta(idx, m) {
@@ -265,7 +296,7 @@ export function createSpatialManager(db, stmts) {
 
   function query(canvas, qMinx, qMaxx, qMiny, qMaxy, minExtent, maxStrokes, hiddenLimit = 64, tileZ = 0) {
     const idx = getIndex(canvas);
-    const { ids, minx, maxx, miny, maxy, extent, width, q, removedIds, pending } = idx;
+    const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending } = idx;
     const n = ids.length;
     const split = findFirstBelowExtent(extent, minExtent);
     const hasRemoved = removedIds.size > 0;
@@ -286,6 +317,7 @@ export function createSpatialManager(db, stmts) {
         extent: extent[i],
         width: width[i],
         q: q[i],
+        flag: flag[i],
       });
       if (visibleMeta.length >= maxStrokes) break;
     }
@@ -303,6 +335,7 @@ export function createSpatialManager(db, stmts) {
         maxy: maxy[i],
         extent: extent[i],
         q: q[i],
+        flag: flag[i],
       });
       if (hiddenRows.length >= hiddenLimit) break;
     }
@@ -415,6 +448,7 @@ export function createSpatialManager(db, stmts) {
     onAddStroke,
     onRemoveStrokes,
     onRestoreStrokes,
+    onFlagsUpdated,
     getCachedResponse,
     putCachedResponse,
     clear,

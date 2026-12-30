@@ -3,7 +3,6 @@
 import { Z_MIN } from './camera.js';
 import { computeLocalBuriedEchoes, partitionExcavation } from './depth-echoes.js';
 import { hexLightness, releaseMacroGradientSurface } from './macro-shift.js';
-import { analyzeStrokesForNsfw, getAllFlaggedStrokeIds, splitSfwNsfwLayers } from './nsfw-filter.js';
 import { fetchTile } from './net.js';
 import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
@@ -65,61 +64,54 @@ export function createTileStore(onTileReady, opts = {}) {
   let lastProtectedKeys = new Set();
   let lastCam = null;
   let nsfwEnabled = false;
-  let nsfwCachedVer = -1;
-  let nsfwRegions = [];
-  let nsfwFlaggedIds = new Set();
   let maxTimeMs = null; // 4th-dimension Gallery time scrubber ceiling (null = all time)
+
+  function splitByServerFlag(strokes) {
+    let hasNsfw = false;
+    for (let i = 0; i < strokes.length; i++) {
+      if ((strokes[i].f || 0) > 0) { hasNsfw = true; break; }
+    }
+    if (!hasNsfw) return { sfw: strokes, nsfw: [], hasNsfw: false };
+    const sfw = [];
+    const nsfw = [];
+    for (let i = 0; i < strokes.length; i++) {
+      if ((strokes[i].f || 0) > 0) nsfw.push(strokes[i]);
+      else sfw.push(strokes[i]);
+    }
+    return { sfw, nsfw, hasNsfw: true };
+  }
+
+  function computeLocalEchoPairs(strokes, z, worldSize) {
+    if (strokes.length < 2) return { all: [], safe: [] };
+    const all = computeLocalBuriedEchoes(strokes, z, worldSize);
+    const { sfw, hasNsfw } = splitByServerFlag(strokes);
+    const safe = hasNsfw ? (sfw.length >= 2 ? computeLocalBuriedEchoes(sfw, z, worldSize) : []) : all;
+    return { all, safe };
+  }
 
   function pickLayerCanvas(entry) {
     if (!entry) return null;
     return nsfwEnabled ? entry.canvas : (entry.nsfwCanvas || entry.canvas);
   }
 
-  function invalidateTilesWithIds(idSet) {
-    if (!idSet || idSet.size === 0) return;
-    for (const tile of dataTiles.values()) {
-      const ids = tile.strokeIds;
-      for (let i = 0; i < ids.length; i++) {
-        if (idSet.has(ids[i])) {
-          rasterPool.remove(tile.key);
-          break;
-        }
-      }
+  function tileHasFlaggedStroke(tile) {
+    const ids = tile.strokeIds;
+    for (let i = 0; i < ids.length; i++) {
+      const s = strokeStore.get(ids[i]);
+      if (s && (s.f || 0) > 0) return true;
     }
-  }
-
-  function syncNsfwRegions() {
-    const curVer = strokeStore.getVersion();
-    if (curVer === nsfwCachedVer) return;
-    nsfwCachedVer = curVer;
-    nsfwRegions = analyzeStrokesForNsfw(strokeStore.values());
-    const nextIds = getAllFlaggedStrokeIds(nsfwRegions) || new Set();
-    const changed = new Set();
-    for (const id of nsfwFlaggedIds) {
-      if (!nextIds.has(id)) changed.add(id);
-    }
-    for (const id of nextIds) {
-      if (!nsfwFlaggedIds.has(id)) changed.add(id);
-    }
-    nsfwFlaggedIds = nextIds;
-    if (changed.size > 0) invalidateTilesWithIds(changed);
+    return false;
   }
 
   function setNsfwFilterEnabled(enabled) {
     const next = Boolean(enabled);
     if (next === nsfwEnabled) return;
     nsfwEnabled = next;
-    syncNsfwRegions();
-    if (!nsfwEnabled && nsfwFlaggedIds.size > 0) {
+    if (!nsfwEnabled) {
       for (const tile of dataTiles.values()) {
         const r = rasterPool.get(tile.key);
         if (!r || r.nsfwCanvas) continue;
-        for (let i = 0; i < tile.strokeIds.length; i++) {
-          if (nsfwFlaggedIds.has(tile.strokeIds[i])) {
-            rasterPool.remove(tile.key);
-            break;
-          }
-        }
+        if (tileHasFlaggedStroke(tile)) rasterPool.remove(tile.key);
       }
     }
     if (onTileReady) onTileReady();
@@ -147,9 +139,8 @@ export function createTileStore(onTileReady, opts = {}) {
   }
 
   function rasterizeDualLayers(tile, res, existing) {
-    syncNsfwRegions();
     const allStrokes = resolveTimeFilteredStrokes(tile);
-    const { sfw, nsfw, hasNsfw } = splitSfwNsfwLayers(allStrokes, nsfwFlaggedIds);
+    const { sfw, nsfw, hasNsfw } = splitByServerFlag(allStrokes);
 
     const sfwCanvas = existing && existing.res === res
       ? existing.canvas
@@ -252,12 +243,14 @@ export function createTileStore(onTileReady, opts = {}) {
         }
       }
       const worldSize = TILE_PX / (2 ** z);
+      const echoPairs = computeLocalEchoPairs(strokes, z, worldSize);
       const tile = {
         key, canvasId: cid, z, x, y,
         strokeIds: matched.length > 0 ? Int32Array.from(matched) : EMPTY_I32,
         complete: true, empty: matched.length === 0, maxId,
         serverEchoes: [],
-        localEchoes: strokes.length >= 2 ? computeLocalBuriedEchoes(strokes, z, worldSize) : [],
+        localEchoes: echoPairs.all,
+        localSafeEchoes: echoPairs.safe,
         rev: parent.rev,
       };
       touchDataTile(key, tile);
@@ -347,11 +340,13 @@ export function createTileStore(onTileReady, opts = {}) {
         if (prevTile) strokeStore.releaseList(prevTile.strokeIds);
 
         const worldSize = TILE_PX / (2 ** best.z);
+        const echoPairs = computeLocalEchoPairs(records, best.z, worldSize);
         const tile = {
           key: best.key, canvasId: best.cid, z: best.z, x: best.x, y: best.y,
           strokeIds: ids, complete: Boolean(res.data.complete), empty: ids.length === 0, maxId,
           serverEchoes: Array.isArray(res.data.echoes) ? res.data.echoes : [],
-          localEchoes: records.length >= 2 ? computeLocalBuriedEchoes(records, best.z, worldSize) : [],
+          localEchoes: echoPairs.all,
+          localSafeEchoes: echoPairs.safe,
           rev: res.data.rev ?? 0,
         };
         touchDataTile(best.key, tile);
@@ -454,9 +449,6 @@ export function createTileStore(onTileReady, opts = {}) {
     prevRenderedZ = null;
     transition = null;
     lastCam = null;
-    nsfwCachedVer = -1;
-    nsfwRegions = [];
-    nsfwFlaggedIds = new Set();
     maxTimeMs = null;
   }
 
@@ -504,7 +496,6 @@ export function createTileStore(onTileReady, opts = {}) {
 
   function drawVisible(ctx, camera, vw, vh, dpr = 1, now = 0, isMoving = false) {
     if (canvasId == null) return false;
-    syncNsfwRegions();
     const z = camera.tileZoom();
     const zoomChanged = prevRenderedZ !== null && z !== prevRenderedZ;
     const noFade = isReducedMotion();
@@ -768,14 +759,15 @@ export function createTileStore(onTileReady, opts = {}) {
 
       const strokes = resolveStrokes(tile);
       const worldSize = TILE_PX / scale;
-      tile.localEchoes = strokes.length >= 2 ? computeLocalBuriedEchoes(strokes, tile.z, worldSize) : [];
-      syncNsfwRegions();
+      const echoPairs = computeLocalEchoPairs(strokes, tile.z, worldSize);
+      tile.localEchoes = echoPairs.all;
+      tile.localSafeEchoes = echoPairs.safe;
 
       const raster = rasterPool.get(tile.key);
       if (raster) {
         if (!isTileVisible(tile)) {
           rasterPool.remove(tile.key);
-        } else if (maxTimeMs === null && !nsfwFlaggedIds.has(rec.id) && !raster.nsfwCanvas && inOrder && !partitionExcavation(strokes, tile.z, tile.x * worldSize, tile.y * worldSize).hasBuried) {
+        } else if (maxTimeMs === null && (rec.f || 0) === 0 && !raster.nsfwCanvas && inOrder && !partitionExcavation(strokes, tile.z, tile.x * worldSize, tile.y * worldSize).hasBuried) {
           const tctx = raster.canvas.getContext('2d');
           const resScale = raster.res / TILE_PX;
           tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
@@ -811,9 +803,9 @@ export function createTileStore(onTileReady, opts = {}) {
       tile.empty = kept.length === 0;
       tile.serverEchoes = [];
       const strokes = resolveStrokes(tile);
-      tile.localEchoes = strokes.length >= 2
-        ? computeLocalBuriedEchoes(strokes, tile.z, TILE_PX / (2 ** tile.z))
-        : [];
+      const echoPairs = computeLocalEchoPairs(strokes, tile.z, TILE_PX / (2 ** tile.z));
+      tile.localEchoes = echoPairs.all;
+      tile.localSafeEchoes = echoPairs.safe;
       const raster = rasterPool.get(tile.key);
       if (raster) {
         if (tile.empty || !isTileVisible(tile)) rasterPool.remove(tile.key);
@@ -843,9 +835,9 @@ export function createTileStore(onTileReady, opts = {}) {
         appendStrokeId(tile, rec.id, true);
         if (rec.id > tile.maxId) tile.maxId = rec.id;
         const tileStrokes = resolveStrokes(tile);
-        tile.localEchoes = tileStrokes.length >= 2
-          ? computeLocalBuriedEchoes(tileStrokes, tile.z, TILE_PX / scale)
-          : [];
+        const echoPairs = computeLocalEchoPairs(tileStrokes, tile.z, TILE_PX / scale);
+        tile.localEchoes = echoPairs.all;
+        tile.localSafeEchoes = echoPairs.safe;
         const raster = rasterPool.get(tile.key);
         if (raster) {
           if (!isTileVisible(tile)) rasterPool.remove(tile.key);
@@ -856,6 +848,51 @@ export function createTileStore(onTileReady, opts = {}) {
         }
         changed = true;
       }
+    }
+    return changed;
+  }
+
+  function applyFlags(updates, bboxes) {
+    const changedIds = strokeStore.updateFlags(updates);
+    if (changedIds.length === 0 && (!bboxes || bboxes.length === 0)) return false;
+    const idSet = new Set(changedIds);
+    let changed = false;
+
+    for (const tile of dataTiles.values()) {
+      if (tile.canvasId !== canvasId) continue;
+      let hit = false;
+      if (idSet.size > 0) {
+        const ids = tile.strokeIds;
+        for (let i = 0; i < ids.length; i++) {
+          if (idSet.has(ids[i])) { hit = true; break; }
+        }
+      }
+      if (!hit && bboxes && bboxes.length > 0 && tile.serverEchoes.length > 0) {
+        const tb = tileBoxCoords(tile.z, tile.x, tile.y);
+        if (bboxes.some((b) => boxesOverlap(b, tb))) {
+          tile.serverEchoes = [];
+          tile.complete = false;
+          changed = true;
+        }
+      }
+      if (!hit) continue;
+
+      const strokes = resolveStrokes(tile);
+      const echoPairs = computeLocalEchoPairs(strokes, tile.z, TILE_PX / (2 ** tile.z));
+      tile.localEchoes = echoPairs.all;
+      tile.localSafeEchoes = echoPairs.safe;
+      tile.serverEchoes = [];
+
+      const raster = rasterPool.get(tile.key);
+      if (raster) {
+        if (!isTileVisible(tile)) {
+          rasterPool.remove(tile.key);
+        } else {
+          const { sfwCanvas, nsfwCanvas } = rasterizeDualLayers(tile, raster.res, raster);
+          rasterPool.put(tile.key, { ...raster, canvas: sfwCanvas, nsfwCanvas });
+        }
+      }
+      changed = true;
     }
     return changed;
   }
@@ -875,8 +912,23 @@ export function createTileStore(onTileReady, opts = {}) {
       for (let tx = x0; tx <= x1; tx++) {
         const tile = dataTiles.get(tileKey(canvasId, z, tx, ty));
         if (!tile) continue;
-        if (tile.serverEchoes.length > 0) out.push(...tile.serverEchoes);
-        if (tile.localEchoes.length > 0) out.push(...tile.localEchoes);
+        if (tile.serverEchoes.length > 0) {
+          if (nsfwEnabled) {
+            for (let i = 0; i < tile.serverEchoes.length; i++) {
+              const e = tile.serverEchoes[i];
+              if (e.nsfwOnly) continue;
+              if (e.safeCount != null && e.safeCount < e.count) {
+                out.push({ ...e, x: e.sx ?? e.x, y: e.sy ?? e.y, count: e.safeCount });
+              } else {
+                out.push(e);
+              }
+            }
+          } else {
+            out.push(...tile.serverEchoes);
+          }
+        }
+        const loc = nsfwEnabled ? (tile.localSafeEchoes || tile.localEchoes) : tile.localEchoes;
+        if (loc && loc.length > 0) out.push(...loc);
       }
     }
     return out;
@@ -893,6 +945,7 @@ export function createTileStore(onTileReady, opts = {}) {
     applyStroke,
     applyRemove,
     applyRestore,
+    applyFlags,
     invalidateCompleteness() {
       for (const tile of dataTiles.values()) tile.complete = false;
     },

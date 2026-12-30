@@ -157,6 +157,10 @@ export function createRenderer(canvasEl, camera) {
     if (tileStore.applyRestore(strokes, bboxes)) scheduleDraw();
   }
 
+  function onFlags(updates, bboxes) {
+    if (tileStore.applyFlags(updates, bboxes)) scheduleDraw();
+  }
+
   function addOptimistic(localId, stroke) {
     decodeStrokePoints(stroke);
     optimistic.push({ localId, stroke, serverId: null, fadeStart: null });
@@ -226,6 +230,7 @@ export function createRenderer(canvasEl, camera) {
     onStroke,
     onRemove,
     onRestore,
+    onFlags,
     setLiveStroke(s) { liveStroke = s; scheduleDraw(); },
     addOptimistic,
     confirmOptimistic,

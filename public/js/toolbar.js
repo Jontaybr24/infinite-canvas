@@ -306,6 +306,7 @@ export function createToolbar(containerEl, opts) {
   sizeInput.addEventListener('input', () => {
     state.size = Number(sizeInput.value);
     syncLabels();
+    if (opts.onSizeChange) opts.onSizeChange(state.size);
   });
   eraserBtn.addEventListener('click', (e) => {
     if (e.detail > 0) eraserBtn.blur();
@@ -365,6 +366,7 @@ export function createToolbar(containerEl, opts) {
       const next = Math.max(0, Math.min(SIZE_STEPS.length - 1, idx + dir));
       state.size = SIZE_STEPS[next];
       syncLabels();
+      if (opts.onSizeChange) opts.onSizeChange(state.size);
     },
     setVisible(vis) {
       containerEl.classList.toggle('hidden', !vis);

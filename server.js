@@ -9,6 +9,7 @@ import { createRateLimiter } from './src/budget.js';
 import { checkScheduledClose } from './src/canvases.js';
 import { createAuth } from './src/auth.js';
 import { createEventHub } from './src/events.js';
+import { createSafetyManager } from './src/safety.js';
 import { createRouter } from './src/routes.js';
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -24,9 +25,12 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   const auth = createAuth(config, nowFn);
   const events = createEventHub(config.limits);
   const rateLimiter = createRateLimiter(config.limits);
+  const safety = createSafetyManager(dbCtx, config.limits);
 
   // Close any canvas whose scheduled time passed while the server was down.
   checkScheduledClose(dbCtx, nowFn(), config.limits);
+  // One-time backfill of server-side Safe Mode & Hate Symbol flags on existing canvases.
+  safety.backfillAllIfNeeded();
 
   const handler = createRouter({
     dbCtx,
@@ -34,6 +38,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     auth,
     events,
     rateLimiter,
+    safety,
     nowFn,
     rootDir: ROOT_DIR,
   });
@@ -77,7 +82,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     });
   }
 
-  return { server, dbCtx, config, events, listen, close };
+  return { server, dbCtx, config, events, safety, listen, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

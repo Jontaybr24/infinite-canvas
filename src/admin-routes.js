@@ -43,6 +43,7 @@ export function createAdminHandler({
   auth,
   events,
   flaggedScanner,
+  safety,
   nowFn,
   adminDir,
   maybeCheckSchedule,
@@ -287,6 +288,12 @@ export function createAdminHandler({
         limits,
       });
       const byCanvas = groupByCanvas(resRem.removed, 'ids', (r) => r.id);
+      const seedsByCanvas = new Map();
+      for (const r of resRem.removed) {
+        let list = seedsByCanvas.get(r.canvasId);
+        if (!list) { list = []; seedsByCanvas.set(r.canvasId, list); }
+        list.push({ ...r.bbox, q: r.q });
+      }
       for (const c of resRem.canvases) {
         const g = byCanvas.get(c.id);
         if (g) {
@@ -298,6 +305,12 @@ export function createAdminHandler({
             strokeCount: c.strokeCount,
           });
         }
+        if (safety && seedsByCanvas.has(c.id)) {
+          const flagRes = safety.evaluateNeighborhood(c.id, seedsByCanvas.get(c.id));
+          if (flagRes.updates.length > 0) {
+            events.emit(c.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
+          }
+        }
       }
       sendJson(req, res, 200, { removed: resRem.removed.map((r) => r.id), canvases: resRem.canvases });
       return;
@@ -307,6 +320,12 @@ export function createAdminHandler({
       const body = await readJsonBody(req, limits.ADMIN_BODY_MAX_BYTES);
       const resRest = restoreStrokes(dbCtx, { ids: body.ids, nowMs: nowFn(), limits });
       const byCanvas = groupByCanvas(resRest.restored, 'strokes', (r) => r.stroke);
+      const seedsByCanvas = new Map();
+      for (const r of resRest.restored) {
+        let list = seedsByCanvas.get(r.canvasId);
+        if (!list) { list = []; seedsByCanvas.set(r.canvasId, list); }
+        list.push({ ...r.bbox, q: r.q });
+      }
       for (const c of resRest.canvases) {
         const g = byCanvas.get(c.id);
         if (g) {
@@ -318,11 +337,31 @@ export function createAdminHandler({
             strokeCount: c.strokeCount,
           });
         }
+        if (safety && seedsByCanvas.has(c.id)) {
+          const flagRes = safety.evaluateNeighborhood(c.id, seedsByCanvas.get(c.id));
+          if (flagRes.updates.length > 0) {
+            events.emit(c.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
+          }
+        }
       }
       sendJson(req, res, 200, {
         restored: resRest.restored.map((r) => r.stroke.id),
         canvases: resRest.canvases,
       });
+      return;
+    }
+
+    if (sub === '/api/strokes/mark-safe' && method === 'POST') {
+      const body = await readJsonBody(req, limits.ADMIN_BODY_MAX_BYTES);
+      const safeRes = safety.markStrokesSafe(body.canvasId, body.ids);
+      if (safeRes.updates.length > 0) {
+        events.emit(safeRes.canvasId, 'flags', {
+          updates: safeRes.updates,
+          bboxes: safeRes.bboxes,
+          rev: safeRes.rev,
+        });
+      }
+      sendJson(req, res, 200, { ok: true, safeIds: safeRes.safeIds, rev: safeRes.rev });
       return;
     }
 

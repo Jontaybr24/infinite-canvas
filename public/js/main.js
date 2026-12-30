@@ -9,6 +9,7 @@ import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
 import { bindNsfwToggle } from './nsfw-filter.js';
 import { findEraserHits } from './eraser.js';
+import { createBrushCursor } from './brush-cursor.js';
 import { createEyedropperLoupe, sampleCanvasColor } from './eyedropper.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
@@ -38,6 +39,7 @@ const ownStrokes = []; // { id, at }
 const ownStrokeIds = new Set();
 const erasingInFlight = new Set();
 let eraserCursor = null; // { sx, sy, r } | null
+const brushCursor = createBrushCursor();
 const pickerLoupe = createEyedropperLoupe();
 let lastPickedColor = null;
 let lastOwnOnlyToastAt = 0;
@@ -60,6 +62,9 @@ const toolbar = createToolbar(toolbarWrap, {
   },
   onUndo() {
     handleUndo();
+  },
+  onSizeChange() {
+    if (input && input.refreshCursor) input.refreshCursor();
   },
 });
 
@@ -204,6 +209,9 @@ async function handleStrokeComplete(payload) {
   if (res.data && res.data.me) updateMe(res.data.me);
   if (res.ok && res.data && res.data.stroke) {
     renderer.confirmOptimistic(localId, res.data.stroke);
+    if (Array.isArray(res.data.flagUpdates) && res.data.flagUpdates.length > 0) {
+      renderer.onFlags(res.data.flagUpdates, null);
+    }
     ownStrokes.push({ id: res.data.stroke.id, at: Date.now() });
     ownStrokeIds.add(res.data.stroke.id);
     if (ownStrokes.length > 100) {
@@ -307,7 +315,20 @@ input = createInput(stageEl, camera, renderer, {
   onStrokeComplete: handleStrokeComplete,
   onUndo: handleUndo,
   onToggleBrushes: () => toolbar.toggleBrushes(),
-  onStepSize: (dir) => toolbar.stepSize(dir),
+  onStepSize: (dir) => {
+    toolbar.stepSize(dir);
+    const s = toolbar.getState();
+    brushCursor.updateStyle(s.size, s.color);
+    if (input && input.refreshCursor) input.refreshCursor();
+  },
+  onDrawHover(sx, sy) {
+    if (sx == null) {
+      brushCursor.hide();
+    } else {
+      const s = toolbar.getState();
+      brushCursor.show(sx, sy, s.size, s.color);
+    }
+  },
   onHandChange: (active) => toolbar.setHandActive(active),
   onEraserChange: (active) => {
     toolbar.setEraserActive(active);
@@ -352,6 +373,7 @@ input = createInput(stageEl, camera, renderer, {
   },
   onCameraChange() {
     updateZoomHint();
+    if (!camera.canDraw()) brushCursor.hide();
     if (coordsHud) coordsHud.sync();
   },
 });
@@ -373,6 +395,9 @@ function attachEvents(canvasId) {
     restore(data) {
       if (data && Array.isArray(data.strokes)) renderer.onRestore(data.strokes, data.bboxes);
       if (data) notices.updateProgress(data);
+    },
+    flags(data) {
+      if (data && Array.isArray(data.updates)) renderer.onFlags(data.updates, data.bboxes);
     },
     status(data) {
       if (data && data.canvas && currentCanvas && data.canvas.id === currentCanvas.id) {

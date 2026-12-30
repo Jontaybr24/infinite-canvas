@@ -18,6 +18,7 @@ import {
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createFlaggedScanner } from './flagged.js';
+import { createSafetyManager } from './safety.js';
 import {
   acceptsGzip,
   parseIntParam,
@@ -29,10 +30,11 @@ import {
   setBaseHeaders,
 } from './http-utils.js';
 
-export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, rootDir }) {
+export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety, nowFn, rootDir }) {
   const publicDir = path.join(rootDir, 'public');
   const adminDir = path.join(rootDir, 'admin');
   const limits = config.limits;
+  const safetyMgr = safety || createSafetyManager(dbCtx, limits);
 
   function maybeCheckSchedule() {
     const closed = checkScheduledClose(dbCtx, nowFn(), limits);
@@ -48,6 +50,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
     auth,
     events,
     flaggedScanner,
+    safety: safetyMgr,
     nowFn,
     adminDir,
     maybeCheckSchedule,
@@ -59,6 +62,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
     auth,
     events,
     flaggedScanner,
+    safety: safetyMgr,
     nowFn,
     adminDir,
     maybeCheckSchedule,
@@ -222,6 +226,15 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
           }, hdrs);
           return;
         }
+        // Evaluate local safety neighborhood immediately so Safe Mode stays 100% server-authoritative
+        const flagRes = safetyMgr.evaluateNeighborhood(cid, [{ ...result.bbox, q: result.stroke.q }]);
+        if (flagRes.updates.length > 0) {
+          for (let i = 0; i < flagRes.updates.length; i++) {
+            if (flagRes.updates[i].id === result.stroke.id && flagRes.updates[i].f > 0) {
+              result.stroke.f = flagRes.updates[i].f;
+            }
+          }
+        }
         events.emit(cid, 'stroke', {
           stroke: result.stroke,
           bbox: result.bbox,
@@ -229,10 +242,21 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
           strokeCount: result.canvas.strokeCount,
           fillRatio: result.canvas.fillRatio,
         });
+        if (flagRes.updates.length > 0) {
+          events.emit(cid, 'flags', {
+            updates: flagRes.updates,
+            bboxes: flagRes.bboxes,
+            rev: flagRes.rev,
+          });
+        }
         if (result.canvas.closingSoon) {
           events.emit(cid, 'status', { canvas: result.canvas });
         }
-        sendJson(req, res, 201, { stroke: result.stroke, me: result.me });
+        sendJson(req, res, 201, {
+          stroke: result.stroke,
+          me: result.me,
+          ...(flagRes.updates.length > 0 ? { flagUpdates: flagRes.updates } : {}),
+        });
         return;
       }
 
@@ -261,6 +285,14 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
         });
+        const flagRes = safetyMgr.evaluateNeighborhood(result.canvasId, [{ ...result.bbox, q: result.q }]);
+        if (flagRes.updates.length > 0) {
+          events.emit(result.canvasId, 'flags', {
+            updates: flagRes.updates,
+            bboxes: flagRes.bboxes,
+            rev: flagRes.rev,
+          });
+        }
         sendJson(req, res, 200, { ok: true, id: result.id, me: result.me });
         return;
       }
