@@ -7,12 +7,16 @@ import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
 import { bindNsfwToggle } from './nsfw-filter.js';
 import { createTimeBar } from './time-bar.js';
+import { createSolidState, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
+import { makeSolidSvg, renderSolidPickerPanel } from './solid-picker.js';
+import { createSolidController } from './solid-controller.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
 const stageEl = document.getElementById('stage');
 const titleEl = document.getElementById('viewer-title');
 const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
+const topNav = document.querySelector('.top-nav');
 const galleryLink = document.getElementById('gallery-link');
 const liveLink = document.getElementById('live-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
@@ -22,25 +26,136 @@ const match = window.location.pathname.match(/\/(\d+)$/);
 const canvasId = match ? Number(match[1]) : null;
 
 const camera = createCamera();
+const initialSolid = parseSolidFromSearch(window.location.search);
+const solidState = createSolidState(initialSolid);
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
 
+let solidCtrl = null;
+let shapeBtn = null;
+let shapePop = null;
+let shapeOpen = false;
+const faceChangeListeners = [];
+
+function syncShapeBtn() {
+  if (!shapeBtn) return;
+  shapeBtn.textContent = '';
+  const lbl = document.createElement('span');
+  lbl.className = 'shape-btn-lbl';
+  lbl.textContent = solidDisplayName(solidState.solid);
+  shapeBtn.append(makeSolidSvg(solidState.solid, 15), lbl);
+  shapeBtn.classList.toggle('active', shapeOpen || solidState.solid !== 'flat');
+  shapeBtn.setAttribute('aria-expanded', String(shapeOpen));
+}
+
+function closeShapePop() {
+  shapeOpen = false;
+  if (shapePop) shapePop.classList.add('hidden');
+  syncShapeBtn();
+}
+
+function renderShapePop() {
+  if (!shapePop) return;
+  renderSolidPickerPanel(shapePop, {
+    solid: solidState.solid,
+    faceIndex: solidState.faceIndex,
+    onSelectSolid(nextSolid) {
+      closeShapePop();
+      if (solidCtrl) solidCtrl.selectSolid(nextSolid, 0);
+    },
+    onSelectFace(nextFace) {
+      closeShapePop();
+      if (solidCtrl) solidCtrl.snapToFace(nextFace);
+    },
+    onTurn: solidState.solid !== 'flat' ? () => { closeShapePop(); if (solidCtrl) solidCtrl.toggleLiftOrLand(); } : null,
+  });
+}
+
+function toggleShapePop() {
+  if (!shapePop) return;
+  if (shapeOpen) { closeShapePop(); return; }
+  shapeOpen = true;
+  renderShapePop();
+  shapePop.classList.remove('hidden');
+  syncShapeBtn();
+}
+
+if (topNav) {
+  shapeBtn = document.createElement('button');
+  shapeBtn.type = 'button';
+  shapeBtn.className = 'nav-link nav-toggle ui-adaptive viewer-shape-btn';
+  shapeBtn.setAttribute('aria-label', 'Choose canvas shape');
+  shapeBtn.title = 'Canvas shape (T)';
+  shapeBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleShapePop(); });
+  topNav.insertBefore(shapeBtn, topNav.firstChild);
+
+  shapePop = document.createElement('div');
+  shapePop.className = 'popover ui-adaptive viewer-shape-pop hidden';
+  document.body.appendChild(shapePop);
+  document.addEventListener('pointerdown', (e) => {
+    if (shapeOpen && !shapePop.contains(e.target) && !shapeBtn.contains(e.target)) closeShapePop();
+  });
+  syncShapeBtn();
+}
+
 const nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
+  if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
 });
 
-const coordsHud = coordsWrap ? createCoordsHud(coordsWrap, camera, renderer) : null;
+const coordsHud = coordsWrap
+  ? createCoordsHud(coordsWrap, camera, renderer, {
+    getFaceInfo: () => ({
+      solid: solidState.solid,
+      face: solidState.faceIndex,
+      label: solidState.getFaceLabel(),
+      shareSolid: solidState.getShareSolid(),
+      shareFace: solidCtrl ? solidCtrl.getShareFace() : solidState.getShareFace(),
+    }),
+  })
+  : null;
 let glintClickEnabled = true;
 const depthHud = coordsWrap
   ? createDepthHud(coordsWrap, stageEl, camera, renderer, {
-    canClickGlint: () => glintClickEnabled,
+    canClickGlint: () => glintClickEnabled && !(solidCtrl && solidCtrl.isLifted),
     onCameraChange() {
       if (coordsHud) coordsHud.sync();
     },
   })
   : null;
-const timeBar = timeBarWrap ? createTimeBar(timeBarWrap, renderer) : null;
+const timeBar = timeBarWrap
+  ? createTimeBar(timeBarWrap, renderer, {
+    onTimeChange(tsMs) {
+      if (solidCtrl) solidCtrl.setMaxTime(tsMs);
+    },
+  })
+  : null;
+
+function syncActiveFace(announce = false) {
+  renderer.setCanvasId(solidState.activeSheetId());
+  syncShapeBtn();
+  if (shapeOpen) renderShapePop();
+  if (coordsHud) {
+    coordsHud.sync();
+    if (announce) coordsHud.announceFace();
+  }
+  updateContrast();
+  for (const fn of faceChangeListeners) fn(solidState.solid, solidState.faceIndex);
+}
+
+solidCtrl = createSolidController({
+  stageEl,
+  camera,
+  renderer,
+  solidState,
+  onLiftedChange() {
+    if (coordsHud) coordsHud.sync();
+  },
+  onLandFace(_fi, announce) {
+    syncActiveFace(announce);
+  },
+});
 
 function updateContrast() {
   const { vw, vh } = renderer.size;
@@ -51,6 +166,9 @@ function updateContrast() {
   if (coordsHud) coordsHud.updateContrast(darkLeft);
   if (depthHud) depthHud.updateContrast(darkLeft);
   if (timeBar) timeBar.updateContrast(darkBottom);
+  if (shapeBtn) shapeBtn.classList.toggle('on-dark', darkRight);
+  if (shapePop) shapePop.classList.toggle('on-dark', darkRight);
+  if (solidCtrl) solidCtrl.updateContrast(darkBottom);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkRight);
   if (liveLink) liveLink.classList.toggle('on-dark', darkRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkRight);
@@ -60,12 +178,29 @@ renderer.setContrastHandler(updateContrast);
 
 createInput(stageEl, camera, renderer, {
   readOnly: true,
+  isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
+  onToggleTurn: () => {
+    if (solidState.solid === 'flat') toggleShapePop();
+    else if (solidCtrl) solidCtrl.toggleLiftOrLand();
+  },
   onCameraChange() {
     if (coordsHud) coordsHud.sync();
   },
 });
 
 let stream = null;
+
+async function jumpTo({ x, y, z, solid, face }) {
+  const targetSolid = solid || 'flat';
+  const targetFace = targetSolid === 'flat' ? 0 : (face || 0);
+  if (solidCtrl && (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace)) {
+    await solidCtrl.selectSolid(targetSolid, targetFace);
+  }
+  camera.setView(x, y, z);
+  solidState.saveCamera(camera);
+  renderer.scheduleDraw(true);
+  if (coordsHud) coordsHud.sync();
+}
 
 async function init() {
   if (!canvasId) {
@@ -83,25 +218,39 @@ async function init() {
     titleEl.textContent = c.title;
     titleEl.classList.remove('hidden');
   }
-  renderer.setCanvasId(c.id);
+  solidState.setRootCanvas(c);
+  if (solidCtrl) solidCtrl.syncRootCanvas();
+  renderer.setCanvasId(solidState.activeSheetId());
   if (timeBar) timeBar.setTimeRange(c.timeRange || null);
+  syncShapeBtn();
+  if (coordsHud) coordsHud.sync();
   updateContrast();
 
   stream = connectEvents(c.id, {
     onReconnect() {
       renderer.onReconnect();
     },
+    sheet(data) {
+      if (!data || !data.face || !Number.isInteger(data.id)) return;
+      solidState.registerSheet(data.face, data.id);
+      if (solidState.activeFaceKey() === data.face) renderer.attachCreatedSheetId(data.id);
+      if (solidCtrl) solidCtrl.syncRootCanvas();
+    },
     stroke(data) {
-      if (data && data.stroke) renderer.onStroke(data.stroke, data.bbox);
+      if (data && data.stroke && solidState.isForActiveSheet(data.canvasId)) renderer.onStroke(data.stroke, data.bbox);
+      if (solidCtrl && data && data.stroke && data.canvasId) solidCtrl.onLiveEvent('stroke', data.canvasId, data);
     },
     remove(data) {
-      if (data && Array.isArray(data.ids)) renderer.onRemove(data.ids, data.bboxes);
+      if (data && Array.isArray(data.ids) && solidState.isForActiveSheet(data.canvasId)) renderer.onRemove(data.ids, data.bboxes);
+      if (solidCtrl && data && Array.isArray(data.ids) && data.canvasId) solidCtrl.onLiveEvent('remove', data.canvasId, data);
     },
     restore(data) {
-      if (data && Array.isArray(data.strokes)) renderer.onRestore(data.strokes, data.bboxes);
+      if (data && Array.isArray(data.strokes) && solidState.isForActiveSheet(data.canvasId)) renderer.onRestore(data.strokes, data.bboxes);
+      if (solidCtrl && data && Array.isArray(data.strokes) && data.canvasId) solidCtrl.onLiveEvent('restore', data.canvasId, data);
     },
     flags(data) {
-      if (data && Array.isArray(data.updates)) renderer.onFlags(data.updates, data.bboxes);
+      if (data && Array.isArray(data.updates) && solidState.isForActiveSheet(data.canvasId)) renderer.onFlags(data.updates, data.bboxes);
+      if (solidCtrl && data && Array.isArray(data.updates) && data.canvasId) solidCtrl.onLiveEvent('flags', data.canvasId, data);
     },
   });
 
@@ -110,6 +259,10 @@ async function init() {
     canvas: c,
     camera,
     renderer,
+    solidState,
+    solidCtrl,
+    jumpTo,
+    onFaceChange(fn) { faceChangeListeners.push(fn); },
     setGlintClickEnabled(v) { glintClickEnabled = Boolean(v); },
     setNsfwFilterEnabled(v) { nsfwCtl.setEnabled(Boolean(v), false); },
   };

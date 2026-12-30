@@ -40,12 +40,13 @@ async function api(url, method = 'GET', body) {
   return { ok: res.ok, status: res.status, data };
 }
 
-function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setNsfwFilterEnabled }) {
+function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled }) {
   if (setGlintClickEnabled) setGlintClickEnabled(false);
   if (setNsfwFilterEnabled) setNsfwFilterEnabled(false);
   else if (renderer && typeof renderer.setNsfwFilterEnabled === 'function') {
     renderer.setNsfwFilterEnabled(false);
   }
+  const isLifted = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
   const selectedIds = new Set();
   const previewIds = new Set();
@@ -187,6 +188,7 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   renderer.setOverlayDraw(drawOverlay);
 
   stageEl.addEventListener('pointerdown', (e) => {
+    if (isLifted()) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const rect = stageEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -233,6 +235,7 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   }, true);
 
   stageEl.addEventListener('pointermove', (e) => {
+    if (isLifted()) return;
     const rect = stageEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -279,6 +282,7 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   }
 
   function finishPointer(e) {
+    if (isLifted() && !activePointers.has(e.pointerId)) return;
     activePointers.delete(e.pointerId);
     const rect = stageEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -466,9 +470,13 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     flaggedPanel = createFlaggedPanel(flaggedBody, {
       portalBase: PORTAL_BASE,
       canDelete: IS_MASTER_PORTAL,
-      onJump({ x, y, z }) {
-        camera.setView(x, y, z);
-        renderer.scheduleDraw(true);
+      onJump({ x, y, z, item }) {
+        if (jumpTo) {
+          jumpTo({ x, y, z, solid: item && item.solid ? item.solid : 'flat', face: item && item.faceIndex ? item.faceIndex : 0 });
+        } else {
+          camera.setView(x, y, z);
+          renderer.scheduleDraw(true);
+        }
       },
       onDeleted(ids) {
         if (ids && ids.length > 0) {
@@ -501,6 +509,17 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     if (flaggedClose) {
       flaggedClose.addEventListener('click', () => toggleDrawer(false));
     }
+  }
+
+  if (onFaceChange) {
+    onFaceChange(() => {
+      selectedIds.clear();
+      previewIds.clear();
+      lastTap = null;
+      dragBox = null;
+      clearSessionConfirm();
+      syncUi();
+    });
   }
 
   syncUi();

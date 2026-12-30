@@ -1,5 +1,7 @@
 // Reusable Flagged Drawings & Hate Symbols Review Panel (Master & Moderator dashboards + canvas drawer).
 
+import { formatFaceKeyLabel } from '/js/solid-state.js';
+
 async function apiJson(url, method = 'GET', body) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -191,7 +193,16 @@ export function createFlaggedPanel(containerEl, opts = {}) {
       scoreEl.textContent = `${Math.round(item.score * 100)}% · ${item.strokeCount}m`;
       badgeRow.append(badge, scoreEl);
 
-      const coordsUrl = `${portalBase}/canvas/${activeCanvasId}?x=${encodeURIComponent(item.x)}&y=${encodeURIComponent(item.y)}&z=${encodeURIComponent(item.z)}`;
+      if (item.face) {
+        const faceTag = document.createElement('span');
+        faceTag.className = 'flagged-badge face';
+        faceTag.textContent = formatFaceKeyLabel(item.face);
+        badgeRow.appendChild(faceTag);
+      }
+
+      const qStr = item.linkQuery
+        || `?x=${encodeURIComponent(item.x)}&y=${encodeURIComponent(item.y)}&z=${encodeURIComponent(item.z)}`;
+      const coordsUrl = `${portalBase}/canvas/${activeCanvasId}${qStr}`;
       const coordLink = document.createElement('a');
       coordLink.className = 'flagged-coord-link mono';
       coordLink.href = coordsUrl;
@@ -227,7 +238,7 @@ export function createFlaggedPanel(containerEl, opts = {}) {
         safeBtn.disabled = true;
         safeBtn.textContent = 'Saving…';
         const res = await apiJson(`${portalBase}/api/strokes/mark-safe`, 'POST', {
-          canvasId: activeCanvasId,
+          canvasId: item.canvasId || activeCanvasId,
           ids: item.strokeIds,
         });
         if (res.ok) {

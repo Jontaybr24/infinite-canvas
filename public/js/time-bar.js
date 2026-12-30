@@ -101,6 +101,7 @@ export function createTimeBar(containerEl, renderer, opts = {}) {
     if (!hasData || frac >= 0.999) {
       readout.textContent = hasData ? `End · ${formatTimeStamp(maxAt)}` : 'End';
       renderer.setMaxTime(null);
+      if (opts.onTimeChange) opts.onTimeChange(null);
       return;
     }
     const span = Math.max(1000, maxAt - minAt);
@@ -109,6 +110,7 @@ export function createTimeBar(containerEl, renderer, opts = {}) {
     const pct = Math.round(frac * 100);
     readout.textContent = `${pct}% · ${formatTimeStamp(Math.max(minAt, targetTs))}`;
     renderer.setMaxTime(targetTs);
+    if (opts.onTimeChange) opts.onTimeChange(targetTs);
   }
 
   function stopPlayback() {
