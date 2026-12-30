@@ -18,6 +18,7 @@ export function createRenderer(canvasEl, camera) {
   let liveStroke = null;
   let depthOverlayDraw = null;
   let overlayDraw = null;
+  let liftedDraw = null;
 
   let canvasId = null;
   let vw = 0;
@@ -49,6 +50,11 @@ export function createRenderer(canvasEl, camera) {
     if (vw <= 0 || vh <= 0) return;
 
     const now = performance.now();
+    if (liftedDraw) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (liftedDraw(ctx, vw, vh, dpr, now)) scheduleDraw();
+      return;
+    }
     const isMoving = (now - lastCameraMoveAt) < 140;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -131,6 +137,13 @@ export function createRenderer(canvasEl, camera) {
     optimistic.length = 0;
     liveStroke = null;
     scheduleDraw(true);
+  }
+
+  function attachCreatedSheetId(id) {
+    if (canvasId === id) return;
+    canvasId = id;
+    tileStore.setCanvasId(id);
+    scheduleDraw();
   }
 
   function setNsfwFilterEnabled(enabled) {
@@ -224,6 +237,7 @@ export function createRenderer(canvasEl, camera) {
   return {
     resize,
     setCanvasId,
+    attachCreatedSheetId,
     scheduleDraw,
     prefetchView,
     onReconnect,
@@ -242,10 +256,13 @@ export function createRenderer(canvasEl, camera) {
     setContrastHandler(fn) { onContrast = fn; },
     setDepthOverlay(fn) { depthOverlayDraw = fn; scheduleDraw(); },
     setOverlayDraw(fn) { overlayDraw = fn; scheduleDraw(); },
+    setLiftedRenderer(fn) { liftedDraw = fn || null; bgDirty = true; scheduleDraw(); },
     setNsfwFilterEnabled,
     isNsfwFilterEnabled: () => nsfwFilterEnabled,
     setMaxTime(tsMs) { tileStore.setMaxTime(tsMs); scheduleDraw(); },
     getMaxTime: () => tileStore.getMaxTime(),
+    get canvasEl() { return canvasEl; },
+    get dpr() { return dpr; },
     get size() { return { vw, vh }; },
   };
 }

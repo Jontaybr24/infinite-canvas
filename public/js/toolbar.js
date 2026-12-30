@@ -3,6 +3,8 @@
 import { BRUSHES, BRUSH_FAMILIES, getBrush, makeRng } from '../shared/brushes/index.js';
 import { SWATCHES } from './palette.js';
 import { mountColorPicker } from './color-picker.js';
+import { makeSolidSvg, renderSolidPickerPanel } from './solid-picker.js';
+import { solidDisplayName } from './solid-state.js';
 
 const DEFAULT_COLOR = '#18181b';
 const DEFAULT_SIZE = 6;
@@ -53,7 +55,7 @@ export function createToolbar(containerEl, opts) {
     opacity: 1,
   };
   const recentColors = [DEFAULT_COLOR];
-  let openPanel = null; // null | 'brushes' | 'color'
+  let openPanel = null; // null | 'brushes' | 'color' | 'solid'
   let colorPickerCtrl = null;
   let isDarkTheme = false;
   let handActive = false;
@@ -62,6 +64,8 @@ export function createToolbar(containerEl, opts) {
   let sizeLocked = false;
   let lockedWorldSize = null;
   let currentZoom = 1;
+  let currentSolid = 'flat';
+  let currentFaceIndex = 0;
 
   const bar = document.createElement('div');
   bar.className = 'toolbar ui-adaptive';
@@ -134,6 +138,13 @@ export function createToolbar(containerEl, opts) {
   handBtn.setAttribute('aria-label', 'Hand tool');
   handBtn.setAttribute('aria-pressed', 'false');
 
+  const shapeBtn = document.createElement('button');
+  shapeBtn.type = 'button';
+  shapeBtn.className = 'tb-btn shape-btn';
+  shapeBtn.setAttribute('aria-label', 'Choose canvas shape');
+  shapeBtn.setAttribute('aria-expanded', 'false');
+  shapeBtn.title = 'Canvas shape (T)';
+
   const inkMeter = document.createElement('div');
   inkMeter.className = 'ink-meter';
   inkMeter.setAttribute('role', 'meter');
@@ -154,7 +165,7 @@ export function createToolbar(containerEl, opts) {
   inkPct.textContent = '100%';
   inkMeter.append(inkLabel, inkTrack, inkPct);
 
-  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, sizeLockBtn, eraserBtn, undoBtn, handBtn, inkMeter);
+  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, sizeLockBtn, eraserBtn, undoBtn, handBtn, shapeBtn, inkMeter);
 
   const popover = document.createElement('div');
   popover.className = 'popover ui-adaptive hidden';
@@ -199,6 +210,13 @@ export function createToolbar(containerEl, opts) {
     brushBtn.classList.toggle('active', openPanel === 'brushes' || isDrawModeActive());
     brushBtn.setAttribute('aria-pressed', isDrawModeActive() ? 'true' : 'false');
     colorBtn.classList.toggle('active', openPanel === 'color');
+    shapeBtn.textContent = '';
+    const shapeLbl = document.createElement('span');
+    shapeLbl.className = 'shape-btn-lbl';
+    shapeLbl.textContent = solidDisplayName(currentSolid);
+    shapeBtn.append(makeSolidSvg(currentSolid, 16), shapeLbl);
+    shapeBtn.classList.toggle('active', openPanel === 'solid' || currentSolid !== 'flat');
+    shapeBtn.setAttribute('aria-expanded', openPanel === 'solid' ? 'true' : 'false');
   }
 
   function setSizeLocked(next, zoom = currentZoom) {
@@ -273,6 +291,22 @@ export function createToolbar(containerEl, opts) {
     });
   }
 
+  function renderSolidPanel() {
+    renderSolidPickerPanel(popover, {
+      solid: currentSolid,
+      faceIndex: currentFaceIndex,
+      onSelectSolid(nextSolid) {
+        if (opts.onSelectSolid) opts.onSelectSolid(nextSolid);
+        closePanel();
+      },
+      onSelectFace(nextFace) {
+        if (opts.onSelectFace) opts.onSelectFace(nextFace);
+        closePanel();
+      },
+      onTurn: opts.onTurnSolid ? () => { closePanel(); opts.onTurnSolid(); } : null,
+    });
+  }
+
   function togglePanel(name) {
     if (openPanel === name) {
       closePanel();
@@ -281,6 +315,7 @@ export function createToolbar(containerEl, opts) {
     openPanel = name;
     if (name === 'brushes') renderBrushPanel();
     else if (name === 'color') renderColorPanel();
+    else if (name === 'solid') renderSolidPanel();
     popover.classList.remove('hidden');
     syncLabels();
   }
@@ -323,6 +358,11 @@ export function createToolbar(containerEl, opts) {
   handBtn.addEventListener('click', (e) => {
     if (e.detail > 0) handBtn.blur();
     if (opts.onToggleHand) opts.onToggleHand();
+  });
+  shapeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.detail > 0) shapeBtn.blur();
+    togglePanel('solid');
   });
   document.addEventListener('pointerdown', (e) => {
     if (openPanel && !containerEl.contains(e.target)) closePanel();
@@ -369,6 +409,18 @@ export function createToolbar(containerEl, opts) {
       inkMeter.title = pct <= 0 ? 'Out of ink — refilling' : `Ink remaining: ${pct}%`;
     },
     toggleBrushes() { togglePanel('brushes'); },
+    toggleShapePicker() { togglePanel('solid'); },
+    closePanel,
+    setSolidState(solid, faceIndex = 0) {
+      currentSolid = solid || 'flat';
+      currentFaceIndex = faceIndex || 0;
+      syncLabels();
+      if (openPanel === 'solid') renderSolidPanel();
+    },
+    setLifted(lifted) {
+      bar.classList.toggle('is-lifted', Boolean(lifted));
+      if (lifted && openPanel && openPanel !== 'solid') closePanel();
+    },
     stepSize(dir) {
       let idx = SIZE_STEPS.findIndex((s) => s >= state.size);
       if (idx < 0) idx = SIZE_STEPS.length - 1;

@@ -23,6 +23,14 @@ import {
   pointInPoly,
 } from '../public/shared/solids.js';
 
+import {
+  createSolidState,
+  formatFaceKeyLabel,
+  formatFaceLabel,
+  parseSolidFromSearch,
+} from '../public/js/solid-state.js';
+import { createCamera, formatCoordsQuery, parseCoordsFromSearch } from '../public/js/camera.js';
+
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [
   a[1] * b[2] - a[2] * b[1],
@@ -334,4 +342,64 @@ test('parseFaceKey and faceKey enforce strict allowlist', () => {
   for (const bad of badKeys) {
     assert.equal(parseFaceKey(bad), null, `must reject ${String(bad).slice(0, 30)}`);
   }
+});
+
+test('solid-state parses ?s=&f= links safely, preserves per-face cameras, and builds share URLs', () => {
+  // Bare URL and invalid solid/face fall back to flat
+  assert.deepEqual(parseSolidFromSearch(''), { solid: 'flat', face: 0 });
+  assert.deepEqual(parseSolidFromSearch('?s=sphere&f=2'), { solid: 'flat', face: 0 });
+  assert.deepEqual(parseSolidFromSearch('?s=cube&f=6'), { solid: 'flat', face: 0 });
+  assert.deepEqual(parseSolidFromSearch('?s=cube&f=-1'), { solid: 'flat', face: 0 });
+  assert.deepEqual(parseSolidFromSearch('?s=cube&f=01'), { solid: 'flat', face: 0 });
+  assert.deepEqual(parseSolidFromSearch('?s=cube'), { solid: 'cube', face: 0 });
+  assert.deepEqual(parseSolidFromSearch('?s=cube&f=3&x=10&y=-20&z=1.5'), { solid: 'cube', face: 3 });
+
+  // formatCoordsQuery omits s & f for flat, includes both for solids
+  assert.equal(formatCoordsQuery({ x: 10, y: -20, z: 0 }), '?x=10&y=-20&z=0');
+  assert.equal(formatCoordsQuery({ x: 10, y: -20, z: 0, s: 'flat', f: 0 }), '?x=10&y=-20&z=0');
+  assert.equal(formatCoordsQuery({ x: 10, y: -20, z: 1.5, s: 'cube', f: 3 }), '?s=cube&f=3&x=10&y=-20&z=1.5');
+  assert.deepEqual(parseCoordsFromSearch('?s=cube&f=3&x=10&y=-20&z=1.5'), { x: 10, y: -20, z: 1.5 });
+
+  // Labels
+  assert.equal(formatFaceLabel('flat', 0), '');
+  assert.equal(formatFaceLabel('cube', 0), 'Cube · Front');
+  assert.equal(formatFaceLabel('cube', 2), 'Cube · 3 of 6');
+  assert.equal(formatFaceKeyLabel(null), 'Origin');
+  assert.equal(formatFaceKeyLabel('cube-2'), 'Cube · 3 of 6');
+
+  // Per-face camera memory & sheet map
+  const cam = createCamera();
+  const st = createSolidState();
+  st.setRootCanvas({ id: 10, sheets: [{ face: 'cube-2', id: 42, strokeCount: 3 }] });
+  assert.equal(st.solid, 'flat');
+  assert.equal(st.activeSheetId(), 10);
+
+  // Move Origin camera, pick Cube -> Origin (face 0) keeps its camera!
+  cam.setView(150, -80, 2);
+  st.setSolid('cube', cam, 0);
+  assert.equal(cam.x, 150);
+  assert.equal(cam.y, -80);
+  assert.equal(st.activeSheetId(), 10);
+  assert.equal(st.activeFaceKey(), null);
+
+  // Switch to unvisited face 2 -> starts at (0,0,0), resolves sheet 42
+  st.setFace(2, cam);
+  assert.equal(cam.x, 0);
+  assert.equal(cam.y, 0);
+  assert.equal(cam.z, 0);
+  assert.equal(st.activeSheetId(), 42);
+  assert.equal(st.activeFaceKey(), 'cube-2');
+
+  // Pan on face 2, jump to blank face 3 (sheetId === null), then back to face 2 & face 0
+  cam.setView(-55, 77, -1);
+  st.setFace(3, cam);
+  assert.equal(st.activeSheetId(), null);
+  st.registerSheet('cube-3', 99);
+  assert.equal(st.activeSheetId(), 99);
+  st.setFace(2, cam);
+  assert.equal(cam.x, -55);
+  assert.equal(cam.y, 77);
+  st.setFace(0, cam);
+  assert.equal(cam.x, 150);
+  assert.equal(cam.y, -80);
 });

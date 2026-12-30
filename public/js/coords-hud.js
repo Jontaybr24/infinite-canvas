@@ -65,6 +65,13 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   const pill = document.createElement('div');
   pill.className = 'coords-pill ui-adaptive';
 
+  const faceBadge = document.createElement('span');
+  faceBadge.className = 'coords-face hidden';
+  const faceLive = document.createElement('span');
+  faceLive.className = 'sr-only';
+  faceLive.setAttribute('aria-live', 'polite');
+  let lastAnnouncedFace = '';
+
   const readoutBtn = document.createElement('button');
   readoutBtn.type = 'button';
   readoutBtn.className = 'coords-readout';
@@ -96,7 +103,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   shareLbl.textContent = 'Share';
   shareBtn.append(shareIcon, shareLbl);
 
-  pill.append(readoutBtn, shareBtn);
+  pill.append(faceBadge, readoutBtn, shareBtn);
 
   // Warp popover
   const pop = document.createElement('form');
@@ -146,7 +153,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   actions.append(goBtn, homeBtn, copyBtn);
 
   pop.append(head, fields, actions);
-  containerEl.append(pill, pop);
+  containerEl.append(pill, pop, faceLive);
 
   function fillInputs() {
     const c = camera.getCoords();
@@ -156,10 +163,28 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
     fz.inp.value = String(Number(c.z.toFixed(2)));
   }
 
+  function syncFace(announce = false) {
+    const info = opts.getFaceInfo ? opts.getFaceInfo() : null;
+    const label = info && info.label ? info.label : '';
+    if (label) {
+      faceBadge.textContent = label;
+      faceBadge.classList.remove('hidden');
+      if (announce && label !== lastAnnouncedFace) {
+        lastAnnouncedFace = label;
+        faceLive.textContent = label;
+      }
+    } else {
+      faceBadge.textContent = '';
+      faceBadge.classList.add('hidden');
+      lastAnnouncedFace = '';
+    }
+  }
+
   function sync() {
     xVal.textContent = formatAxis(camera.x, camera.zoom);
     yVal.textContent = formatAxis(camera.y, camera.zoom);
     zVal.textContent = formatZ(camera.z);
+    syncFace(false);
     if (open && !pop.contains(document.activeElement)) fillInputs();
   }
 
@@ -176,7 +201,12 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   }
 
   async function doShare() {
-    const link = buildShareUrl(window.location.href, camera.getCoords());
+    const info = opts.getFaceInfo ? opts.getFaceInfo() : null;
+    const baseCoords = info && info.shareCoords ? info.shareCoords : camera.getCoords();
+    const coords = info && info.shareSolid
+      ? { ...baseCoords, s: info.shareSolid, f: info.shareFace }
+      : baseCoords;
+    const link = buildShareUrl(window.location.href, coords);
     const ok = await copyText(link);
     clearTimeout(copyTimer);
     shareBtn.classList.add('copied');
@@ -236,6 +266,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
 
   return {
     sync,
+    announceFace() { syncFace(true); },
     updateContrast(isDark) {
       pill.classList.toggle('on-dark', isDark);
       pop.classList.toggle('on-dark', isDark);

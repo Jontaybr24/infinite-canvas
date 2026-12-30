@@ -11,6 +11,7 @@ import { bindNsfwToggle } from './nsfw-filter.js';
 import { findEraserHits } from './eraser.js';
 import { createBrushCursor } from './brush-cursor.js';
 import { createEyedropperLoupe, sampleCanvasColor } from './eyedropper.js';
+import { createSolidState, parseSolidFromSearch } from './solid-state.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -23,6 +24,8 @@ const galleryLink = document.getElementById('gallery-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
 
 const camera = createCamera();
+const initialSolid = parseSolidFromSearch(window.location.search);
+const solidState = createSolidState(initialSolid);
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
@@ -69,7 +72,30 @@ const toolbar = createToolbar(toolbarWrap, {
     brushCursor.updateStyle(s.size, s.color, s.brush);
     if (input && input.refreshCursor) input.refreshCursor();
   },
+  onSelectSolid(nextSolid) {
+    solidState.setSolid(nextSolid, camera, 0);
+    syncActiveSheet(true);
+  },
+  onSelectFace(nextFace) {
+    if (solidState.setFace(nextFace, camera)) {
+      syncActiveSheet(true);
+    }
+  },
 });
+
+toolbar.setSolidState(solidState.solid, solidState.faceIndex);
+
+function syncActiveSheet(announce = false) {
+  renderer.setCanvasId(solidState.activeSheetId());
+  toolbar.setSolidState(solidState.solid, solidState.faceIndex);
+  toolbar.syncZoom(camera.zoom);
+  updateZoomHint();
+  updateAdaptiveContrast();
+  if (coordsHud) {
+    coordsHud.sync();
+    if (announce) coordsHud.announceFace();
+  }
+}
 
 const notices = createNotices(noticesWrap, {
   onOpenNew(nextCanvas) {
@@ -82,6 +108,13 @@ const notices = createNotices(noticesWrap, {
 
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
+    getFaceInfo: () => ({
+      solid: solidState.solid,
+      face: solidState.faceIndex,
+      label: solidState.getFaceLabel(),
+      shareSolid: solidState.getShareSolid(),
+      shareFace: solidState.getShareFace(),
+    }),
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
       updateZoomHint();
@@ -190,6 +223,7 @@ renderer.setContrastHandler(updateAdaptiveContrast);
 function applyCanvas(canvas) {
   const switched = !currentCanvas || !canvas || currentCanvas.id !== canvas.id;
   currentCanvas = canvas;
+  solidState.setRootCanvas(canvas);
   if (switched) {
     ownStrokes.length = 0;
     ownStrokeIds.clear();
@@ -199,27 +233,40 @@ function applyCanvas(canvas) {
   emptyEl.classList.toggle('hidden', Boolean(canvas));
   toolbar.setVisible(isOpen);
   if (input) input.setReadOnly(!isOpen);
-  renderer.setCanvasId(canvas ? canvas.id : null);
+  renderer.setCanvasId(solidState.activeSheetId());
+  toolbar.setSolidState(solidState.solid, solidState.faceIndex);
   notices.setCanvas(canvas);
   pruneOwnStrokes();
   updateZoomHint();
   updateAdaptiveContrast();
+  if (coordsHud) coordsHud.sync();
 }
 
 async function handleStrokeComplete(payload) {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
-  const cid = currentCanvas.id;
+  const rootId = currentCanvas.id;
+  const face = solidState.activeFaceKey();
+  const body = face ? { ...payload, face } : payload;
   const localId = `local-${localSeq++}`;
   renderer.addOptimistic(localId, { id: -localSeq, ...payload });
 
-  const res = await postStroke(cid, payload);
+  const res = await postStroke(rootId, body);
   if (res.data && res.data.me) updateMe(res.data.me);
   if (res.ok && res.data && res.data.stroke) {
-    renderer.confirmOptimistic(localId, res.data.stroke);
-    if (Array.isArray(res.data.flagUpdates) && res.data.flagUpdates.length > 0) {
-      renderer.onFlags(res.data.flagUpdates, null);
+    const sheetId = res.data.canvasId || rootId;
+    if (face && sheetId) {
+      solidState.registerSheet(face, sheetId);
+      if (solidState.activeFaceKey() === face) {
+        renderer.attachCreatedSheetId(sheetId);
+      }
     }
-    ownStrokes.push({ id: res.data.stroke.id, at: Date.now() });
+    if (solidState.isForActiveSheet(sheetId)) {
+      renderer.confirmOptimistic(localId, res.data.stroke);
+      if (Array.isArray(res.data.flagUpdates) && res.data.flagUpdates.length > 0) {
+        renderer.onFlags(res.data.flagUpdates, null);
+      }
+    }
+    ownStrokes.push({ id: res.data.stroke.id, at: Date.now(), sheetId, face });
     ownStrokeIds.add(res.data.stroke.id);
     if (ownStrokes.length > 100) {
       const oldest = ownStrokes.shift();
@@ -229,9 +276,9 @@ async function handleStrokeComplete(payload) {
   } else {
     renderer.rejectOptimistic(localId);
     showToast(formatRefusal(res));
-    if (res.status === 409 && currentCanvas && currentCanvas.id === cid) {
+    if (res.status === 409 && currentCanvas && currentCanvas.id === rootId) {
       toolbar.syncZoom(camera.zoom);
-loadInitialState();
+      loadInitialState();
     }
   }
 }
@@ -245,7 +292,12 @@ async function handleUndo() {
   if (!entry) return;
   const res = await deleteStroke(entry.id);
   if (res.ok) {
-    renderer.onRemove([entry.id], null);
+    const undoneSheetId = (res.data && res.data.canvasId) || entry.sheetId;
+    if (solidState.isForActiveSheet(undoneSheetId)) {
+      renderer.onRemove([entry.id], null);
+    } else {
+      showToast('Undone on another face', 2600);
+    }
     if (res.data && res.data.me) updateMe(res.data.me);
   } else if (res.data && res.data.error) {
     showToast(res.data.error);
@@ -323,6 +375,9 @@ input = createInput(stageEl, camera, renderer, {
   onStrokeComplete: handleStrokeComplete,
   onUndo: handleUndo,
   onToggleBrushes: () => toolbar.toggleBrushes(),
+  onToggleTurn: () => {
+    if (solidState.solid === 'flat') toolbar.toggleShapePicker();
+  },
   onStepSize: (dir) => {
     toolbar.stepSize(dir);
   },
@@ -396,20 +451,35 @@ function attachEvents(canvasId) {
     onReconnect() {
       renderer.onReconnect();
     },
+    sheet(data) {
+      if (!data || !data.face || !Number.isInteger(data.id)) return;
+      solidState.registerSheet(data.face, data.id);
+      if (solidState.activeFaceKey() === data.face) {
+        renderer.attachCreatedSheetId(data.id);
+      }
+    },
     stroke(data) {
-      if (data && data.stroke) renderer.onStroke(data.stroke, data.bbox);
+      if (data && data.stroke && solidState.isForActiveSheet(data.canvasId)) {
+        renderer.onStroke(data.stroke, data.bbox);
+      }
       if (data) notices.updateProgress(data);
     },
     remove(data) {
-      if (data && Array.isArray(data.ids)) renderer.onRemove(data.ids, data.bboxes);
+      if (data && Array.isArray(data.ids) && solidState.isForActiveSheet(data.canvasId)) {
+        renderer.onRemove(data.ids, data.bboxes);
+      }
       if (data) notices.updateProgress(data);
     },
     restore(data) {
-      if (data && Array.isArray(data.strokes)) renderer.onRestore(data.strokes, data.bboxes);
+      if (data && Array.isArray(data.strokes) && solidState.isForActiveSheet(data.canvasId)) {
+        renderer.onRestore(data.strokes, data.bboxes);
+      }
       if (data) notices.updateProgress(data);
     },
     flags(data) {
-      if (data && Array.isArray(data.updates)) renderer.onFlags(data.updates, data.bboxes);
+      if (data && Array.isArray(data.updates) && solidState.isForActiveSheet(data.canvasId)) {
+        renderer.onFlags(data.updates, data.bboxes);
+      }
     },
     status(data) {
       if (data && data.canvas && currentCanvas && data.canvas.id === currentCanvas.id) {

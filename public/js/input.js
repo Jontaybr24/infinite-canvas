@@ -63,19 +63,27 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let lastMoveTime = 0;
   let lastScreenPt = null;
 
+  function isLiftedNow() {
+    return Boolean(opts.isLifted && opts.isLifted());
+  }
+
   function canPickNow() {
-    return !readOnly && pickerMode && !handMode && !spaceHeld && (!opts.canDraw || opts.canDraw());
+    return !readOnly && !isLiftedNow() && pickerMode && !handMode && !spaceHeld && (!opts.canDraw || opts.canDraw());
   }
 
   function canEraseNow() {
-    return !readOnly && eraserMode && !handMode && !pickerMode && !spaceHeld && (!opts.canDraw || opts.canDraw());
+    return !readOnly && !isLiftedNow() && eraserMode && !handMode && !pickerMode && !spaceHeld && (!opts.canDraw || opts.canDraw());
   }
 
   function canDrawNow() {
-    return !readOnly && !handMode && !eraserMode && !pickerMode && !spaceHeld && camera.canDraw() && (!opts.canDraw || opts.canDraw());
+    return !readOnly && !isLiftedNow() && !handMode && !eraserMode && !pickerMode && !spaceHeld && camera.canDraw() && (!opts.canDraw || opts.canDraw());
   }
 
   function updateCursor() {
+    if (isLiftedNow()) {
+      canvasEl.style.cursor = 'grab';
+      return;
+    }
     if (mode === 'pan' || mode === 'pinch') {
       canvasEl.style.cursor = 'grabbing';
     } else if (canPickNow()) {
@@ -150,6 +158,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   }
 
   function onPointerDown(e) {
+    if (isLiftedNow()) return;
     if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
       document.activeElement.blur();
     }
@@ -236,6 +245,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
   }
 
   function onPointerMove(e) {
+    if (isLiftedNow()) {
+      if (opts.onDrawHover) opts.onDrawHover(null, null);
+      return;
+    }
     const rect = canvasEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -320,6 +333,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   }
 
   function onPointerUp(e) {
+    if (isLiftedNow() && !pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
     if (mode === 'draw' && e.pointerId === drawPointerId) {
       finishActiveStroke();
@@ -369,6 +383,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   }
 
   function onWheel(e) {
+    if (isLiftedNow()) return;
     e.preventDefault();
     const rect = canvasEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -423,6 +438,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
     const k = e.key.toLowerCase();
+    if (k === 't' && opts.onToggleTurn) { e.preventDefault(); opts.onToggleTurn(); return; }
+    if (isLiftedNow()) return;
     const { vw, vh } = renderer.size;
     if (k === 'b' && opts.onToggleBrushes) { e.preventDefault(); opts.onToggleBrushes(); }
     else if (k === '[' && opts.onStepSize) { e.preventDefault(); opts.onStepSize(-1); }
@@ -546,6 +563,27 @@ export function createInput(canvasEl, camera, renderer, opts) {
     setHandMode,
     setEraserMode,
     setPickerMode,
+    finishBeforeLift() {
+      if (mode === 'draw') {
+        finishActiveStroke();
+        mode = 'idle';
+      }
+      if (mode === 'erase') {
+        erasePointerId = null;
+        mode = 'idle';
+        if (opts.onEraseEnd) opts.onEraseEnd();
+      }
+      if (mode === 'pick') {
+        pickPointerId = null;
+        mode = 'idle';
+        if (opts.onPickCancel) opts.onPickCancel();
+      }
+      if (opts.onDrawHover) opts.onDrawHover(null, null);
+      pointers.clear();
+      panLast = null;
+      pinchState = null;
+      updateCursor();
+    },
     refreshCursor: updateCursor,
     get handMode() { return handMode; },
     get eraserMode() { return eraserMode; },
