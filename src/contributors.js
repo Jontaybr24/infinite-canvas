@@ -199,7 +199,7 @@ export function createContributorsAnalyzer(dbCtx, limits) {
         const g = groups[gi];
         let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
         let minAt = Infinity, maxAt = 0, inkSum = 0, zSum = 0;
-        const perArtist = new Map(); // pk -> count
+        const perArtist = new Map(); // pk -> { count, signedName }
 
         for (let i = 0; i < g.length; i++) {
           const r = g[i];
@@ -212,21 +212,29 @@ export function createContributorsAnalyzer(dbCtx, limits) {
           inkSum += Number(r.ink || 0);
           zSum += Math.log2(drawZoomFromQ(r.q));
           const pk = r.painter_key || r.session_id;
-          perArtist.set(pk, (perArtist.get(pk) || 0) + 1);
+          let entry = perArtist.get(pk);
+          if (!entry) { entry = { count: 0, signedName: null }; perArtist.set(pk, entry); }
+          entry.count += 1;
+          if (r.author_name) {
+            entry.signedName = r.author_name;
+            const art = artistMap.get(pk);
+            if (art) art.signedName = r.author_name;
+          }
         }
 
         const isCollab = perArtist.size > 1;
         const contributors = [];
-        for (const [pk, cnt] of perArtist) {
+        for (const [pk, entry] of perArtist) {
           const artist = artistMap.get(pk);
           if (!artist) continue;
           artist.drawingCount += 1;
           if (isCollab) artist.collabCount += 1;
           contributors.push({
             artistNumber: artist.artistNumber,
-            label: artist.label,
-            strokeCount: cnt,
-            sharePct: Math.max(1, Math.round((cnt / g.length) * 100)),
+            label: entry.signedName || artist.label,
+            isSigned: Boolean(entry.signedName),
+            strokeCount: entry.count,
+            sharePct: Math.max(1, Math.round((entry.count / g.length) * 100)),
           });
         }
         contributors.sort((a, b) => (b.strokeCount - a.strokeCount) || (a.artistNumber - b.artistNumber));
@@ -301,7 +309,8 @@ export function createContributorsAnalyzer(dbCtx, limits) {
       if (repeatVisits > 1) returningArtists += 1;
       return {
         artistNumber: a.artistNumber,
-        label: a.label,
+        label: a.signedName || a.label,
+        isSigned: Boolean(a.signedName),
         strokeCount: a.strokes,
         ink: Math.round(a.ink),
         drawingCount: a.drawingCount,

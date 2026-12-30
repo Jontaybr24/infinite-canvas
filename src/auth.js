@@ -185,11 +185,13 @@ export function createAuth(config, nowFn) {
   const masterDigest = masterEnabled ? sha256(config.masterPassword) : null;
   const masterTokens = new Map(); // sha256Hex -> expiresAt
   const modTokens = new Map(); // sha256Hex -> { modId, username, expiresAt }
-  // Isolate lockout buckets per portal so signing into a mod account can NEVER reset master lockout
+  const userTokens = new Map(); // sha256Hex -> { userId, expiresAt }
+  // Isolate lockout buckets per portal so no portal can ever reset another's lockout
   const failedLogins = {
     master: new Map(), // ipKey -> number[]
     mod: new Map(),    // ipKey -> number[]
     invite: new Map(), // ipKey -> number[]
+    user: new Map(),   // ipKey -> number[]
   };
 
   function appendSetCookie(res, cookieStr) {
@@ -393,6 +395,82 @@ export function createAuth(config, nowFn) {
     }
   }
 
+  const USER_SESSION_MS = 7 * 24 * 3600_000;
+
+  function formatPublicUser(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name || row.username,
+      signArt: Boolean(row.sign_art),
+      createdAt: row.created_at,
+    };
+  }
+
+  function createUserSession(req, res, userRow) {
+    const nowMs = nowFn();
+    const token = crypto.randomBytes(32).toString('hex');
+    const hash = sha256(token).toString('hex');
+    userTokens.set(hash, { userId: userRow.id, expiresAt: nowMs + USER_SESSION_MS });
+    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
+    appendSetCookie(
+      res,
+      `ic_user=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(USER_SESSION_MS / 1000)}${secure}`,
+    );
+  }
+
+  function getUser(req, dbCtx) {
+    const cookies = parseCookies(req);
+    const token = cookies.ic_user;
+    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) return null;
+    const hash = sha256(token).toString('hex');
+    const entry = userTokens.get(hash);
+    if (!entry) return null;
+    if (nowFn() >= entry.expiresAt) {
+      userTokens.delete(hash);
+      return null;
+    }
+    if (!dbCtx) return { id: entry.userId };
+    const row = dbCtx.stmts.getUserById.get(entry.userId);
+    if (!row) {
+      userTokens.delete(hash);
+      return null;
+    }
+    return formatPublicUser(row);
+  }
+
+  function attemptUserLogin(req, res, username, password, ipKey, dbCtx) {
+    const nowMs = nowFn();
+    const attempts = pruneFailed('user', ipKey, nowMs);
+    if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
+      const oldest = attempts[0];
+      const retryAfter = Math.max(1, Math.ceil((oldest + config.limits.LOGIN_WINDOW_MS - nowMs) / 1000));
+      return { ok: false, status: 429, error: 'Too many attempts', retryAfter };
+    }
+    const cleanUser = typeof username === 'string' ? username.trim() : '';
+    const row = cleanUser ? dbCtx.stmts.getUserByUsername.get(cleanUser) : null;
+    const valid = Boolean(row && verifyPassword(password, row.password_hash));
+    if (!valid) {
+      attempts.push(nowMs);
+      failedLogins.user.set(ipKey, attempts);
+      return { ok: false, status: 401, error: 'Invalid username or password' };
+    }
+    failedLogins.user.delete(ipKey);
+    createUserSession(req, res, row);
+    return { ok: true, user: formatPublicUser(row) };
+  }
+
+  function logoutUser(req, res) {
+    const cookies = parseCookies(req);
+    const token = cookies.ic_user;
+    if (typeof token === 'string' && /^[0-9a-f]{64}$/.test(token)) {
+      userTokens.delete(sha256(token).toString('hex'));
+    }
+    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
+    appendSetCookie(res, `ic_user=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+  }
+
   function checkAuthLockout(ipKey, scope = 'invite') {
     const nowMs = nowFn();
     const attempts = pruneFailed(scope, ipKey, nowMs);
@@ -433,6 +511,10 @@ export function createAuth(config, nowFn) {
     attemptModLogin,
     logoutMod,
     revokeModSessions,
+    createUserSession,
+    getUser,
+    attemptUserLogin,
+    logoutUser,
     checkAuthLockout,
     recordAuthFailure,
     clearAuthFailures,

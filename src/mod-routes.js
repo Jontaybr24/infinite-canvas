@@ -61,13 +61,13 @@ function renderMatrixNotice(title, heading, message, linkHref, linkText) {
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/style.css">
 </head>
-<body class="matrix-page matrix-blue">
-  <canvas id="matrix-bg" class="matrix-canvas" data-theme="blue" aria-hidden="true"></canvas>
-  <main class="matrix-card">
-    <p class="matrix-kicker">Infinite Canvas // Mod Node</p>
+<body class="neon-auth-page neon-blue matrix-page matrix-blue">
+  <canvas id="infinity-bg" class="ascii-infinity-canvas" data-theme="blue" aria-hidden="true"></canvas>
+  <main class="neon-auth-card">
+    <p class="neon-kicker">Infinite Canvas // Mod Node</p>
     <h1>${escapeHtml(heading)}</h1>
     <p class="matrix-msg">${escapeHtml(message)}</p>
-    <a class="matrix-btn" href="${escapeHtml(linkHref)}">${escapeHtml(linkText)}</a>
+    <a class="neon-btn" href="${escapeHtml(linkHref)}">${escapeHtml(linkText)}</a>
   </main>
   <script type="module" src="/mod/matrix.js"></script>
 </body>

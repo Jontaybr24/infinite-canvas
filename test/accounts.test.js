@@ -1,0 +1,145 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../server.js';
+import { encodePoints, toBase64 } from '../public/shared/codec.js';
+
+function makeStroke(x0, y0, x1, y1, extra = {}) {
+  const q = 0.125;
+  const pts = [{ x: x0, y: y0, p: 0.5 }, { x: x1, y: y1, p: 0.5 }];
+  return {
+    brush: 'pen',
+    color: '#111111',
+    opacity: 1,
+    width: 5,
+    seed: 19,
+    ox: x0,
+    oy: y0,
+    q,
+    pts: toBase64(encodePoints(pts, x0, y0, q)),
+    ...extra,
+  };
+}
+
+function makeClient(port) {
+  let cookies = {};
+  const base = `http://127.0.0.1:${port}`;
+  return {
+    async req(method, urlPath, { body, headers = {} } = {}) {
+      const hdrs = { ...headers };
+      const ck = Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ');
+      if (ck) hdrs.cookie = ck;
+      const res = await fetch(`${base}${urlPath}`, {
+        method,
+        headers: body !== undefined ? { 'content-type': 'application/json', ...hdrs } : hdrs,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        redirect: 'manual',
+      });
+      for (const sc of (res.headers.getSetCookie ? res.headers.getSetCookie() : [])) {
+        const part = sc.split(';')[0];
+        const eq = part.indexOf('=');
+        if (eq > 0) {
+          const k = part.slice(0, eq).trim(), v = part.slice(eq + 1).trim();
+          if (!v) delete cookies[k]; else cookies[k] = v;
+        }
+      }
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* not json */ }
+      return { status: res.status, text, json };
+    },
+  };
+}
+
+test('optional user accounts, bookmarks, artwork attribution choice, isolated lockout, and ASCII infinity sign-in screens', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-accounts-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'strong-master-pass-123' }, dataDir: dir });
+  try {
+    const { port } = await app.listen(0, '127.0.0.1');
+    const origin = `http://127.0.0.1:${port}`;
+    const master = makeClient(port);
+    const alice = makeClient(port);
+    const bob = makeClient(port);
+
+    // Every sign-in screen uses the neon auth card + continuous flowing ASCII infinity symbol
+    for (const p of ['/login', '/signup', '/master/login', '/admin/login', '/mod/login']) {
+      const page = await alice.req('GET', p);
+      assert.equal(page.status, 200, `${p} status`);
+      assert.match(page.text, /neon-auth-card/, `${p} neon card`);
+      assert.match(page.text, /ascii-infinity-canvas/, `${p} ASCII infinity canvas`);
+    }
+
+    // Master starts a canvas
+    assert.equal((await master.req('POST', '/master/login', { body: { password: 'strong-master-pass-123' }, headers: { origin } })).status, 200);
+    const start = await master.req('POST', '/master/api/canvases', { body: { title: 'Signed Art' }, headers: { origin } });
+    const rootId = start.json.canvas.id;
+
+    // Anonymous /api/me returns null user; anonymous bookmarking rejected with 401
+    assert.equal((await alice.req('GET', '/api/me')).json.user, null);
+    assert.equal((await alice.req('GET', '/api/bookmarks')).status, 401);
+
+    // Alice signs up with displayName "Luna" and signArt=true
+    const reg = await alice.req('POST', '/api/auth/register', {
+      body: { username: 'alice_art', displayName: 'Luna', password: 'password-1234', signArt: true },
+      headers: { origin },
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.json.user.displayName, 'Luna');
+    assert.equal(reg.json.user.signArt, true);
+    assert.equal(reg.json.user.password_hash, undefined);
+
+    // Alice draws a signed artwork at (50, 50)
+    assert.equal((await alice.req('POST', `/api/canvases/${rootId}/strokes`, { body: makeStroke(50, 50, 120, 50) })).status, 201);
+
+    // Alice toggles signArt=false and draws an ANONYMOUS artwork far away at (2000, 2000)
+    const upd = await alice.req('PATCH', '/api/me', { body: { signArt: false }, headers: { origin } });
+    assert.equal(upd.status, 200);
+    assert.equal(upd.json.user.signArt, false);
+    assert.equal((await alice.req('POST', `/api/canvases/${rootId}/strokes`, { body: makeStroke(2000, 2000, 2070, 2020) })).status, 201);
+
+    // Gallery contributors credits "Luna" ONLY on the signed artwork, and keeps the unsigned drawing strictly anonymous!
+    const contrib = await bob.req('GET', `/api/canvases/${rootId}/contributors?safe=1`);
+    assert.equal(contrib.status, 200);
+    assert.equal(contrib.json.drawings.length, 2);
+    const signedDrawing = contrib.json.drawings.find((d) => Math.abs(d.x - 85) < 40);
+    const anonDrawing = contrib.json.drawings.find((d) => Math.abs(d.x - 2035) < 40);
+    assert.ok(signedDrawing && anonDrawing);
+    assert.equal(signedDrawing.contributors[0].label, 'Luna');
+    assert.equal(signedDrawing.contributors[0].isSigned, true);
+    assert.equal(anonDrawing.contributors[0].label, 'Artist 1');
+    assert.equal(anonDrawing.contributors[0].isSigned, false);
+
+    // Alice saves a 3D bookmark and lists it; Bob cannot delete Alice's bookmark
+    const bm = await alice.req('POST', '/api/bookmarks', {
+      body: { canvasId: rootId, solid: 'cube', face: 3, x: 50, y: 50, z: 1.5, label: 'My Luna Star' },
+      headers: { origin },
+    });
+    assert.equal(bm.status, 201);
+    assert.equal(bm.json.bookmark.solid, 'cube');
+    assert.equal(bm.json.bookmark.face, 3);
+    const bmList = await alice.req('GET', '/api/bookmarks');
+    assert.equal(bmList.json.bookmarks.length, 1);
+
+    assert.equal((await bob.req('POST', '/api/auth/register', {
+      body: { username: 'bob_art', password: 'password-1234' },
+      headers: { origin },
+    })).status, 201);
+    assert.equal((await bob.req('DELETE', `/api/bookmarks/${bm.json.bookmark.id}`, { headers: { origin } })).status, 404);
+    assert.equal((await alice.req('DELETE', `/api/bookmarks/${bm.json.bookmark.id}`, { headers: { origin } })).status, 200);
+
+    // Logout & re-login; verify user login CANNOT reset master lockout bucket
+    assert.equal((await alice.req('POST', '/api/auth/logout', { headers: { origin } })).status, 200);
+    assert.equal((await alice.req('GET', '/api/me')).json.user, null);
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await alice.req('POST', '/master/login', { body: { password: 'wrong' }, headers: { origin } })).status, 401);
+    }
+    assert.equal((await alice.req('POST', '/api/auth/login', { body: { username: 'alice_art', password: 'password-1234' }, headers: { origin } })).status, 200);
+    assert.equal((await alice.req('POST', '/master/login', { body: { password: 'wrong' }, headers: { origin } })).status, 401);
+    assert.equal((await alice.req('POST', '/master/login', { body: { password: 'wrong' }, headers: { origin } })).status, 429);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

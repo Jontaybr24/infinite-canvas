@@ -14,6 +14,7 @@ import { createEyedropperLoupe, sampleCanvasColor } from './eyedropper.js';
 import { createSolidState, parseSolidFromSearch } from './solid-state.js';
 import { createSolidController } from './solid-controller.js';
 import { createVisitGate } from './visit-gate.js';
+import { createAccountHud } from './account-hud.js';
 import { initPwa } from './pwa.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
@@ -23,6 +24,7 @@ const noticesWrap = document.getElementById('notices-wrap');
 const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const zoomHintEl = document.getElementById('zoom-hint');
+const topNav = document.querySelector('.top-nav');
 const galleryLink = document.getElementById('gallery-link');
 const whatsNewLink = document.getElementById('whats-new-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
@@ -51,6 +53,35 @@ nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   beforeDisable: (allow) => visitGate.guardSafeModeDisable(allow),
 });
 initPwa();
+
+const accountHud = createAccountHud(topNav, {
+  onToast: (msg, dur) => showToast(msg, dur),
+  getCurrentSpot() {
+    if (!currentCanvas) return null;
+    const c = camera.getCoords();
+    return {
+      canvasId: currentCanvas.id,
+      solid: solidState.solid,
+      face: solidCtrl ? solidCtrl.getShareFace() : solidState.faceIndex,
+      x: c.x,
+      y: c.y,
+      z: c.z,
+    };
+  },
+  async onJumpBookmark(bm) {
+    const targetSolid = bm.solid || 'flat';
+    const targetFace = targetSolid === 'flat' ? 0 : (bm.face || 0);
+    if (solidCtrl && (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace)) {
+      await solidCtrl.selectSolid(targetSolid, targetFace);
+    }
+    camera.setView(bm.x, bm.y, bm.z);
+    solidState.saveCamera(camera);
+    renderer.scheduleDraw(true);
+    toolbar.syncZoom(camera.zoom);
+    updateZoomHint();
+    if (coordsHud) coordsHud.sync();
+  },
+});
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
 let currentCanvas = null;
@@ -256,6 +287,7 @@ function updateAdaptiveContrast() {
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
   if (whatsNewLink) whatsNewLink.classList.toggle('on-dark', darkTopRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
+  if (accountHud) accountHud.updateContrast(darkTopRight);
   if (solidCtrl) solidCtrl.updateContrast(darkBottom);
 }
 

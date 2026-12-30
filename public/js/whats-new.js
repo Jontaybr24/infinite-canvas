@@ -1,13 +1,16 @@
 // User-facing What's New & Patch Notes page with per-person unread highlighting.
 
 import { initPwa } from './pwa.js';
+import { createAccountHud } from './account-hud.js';
 
 const SEEN_KEY = 'ic_whats_new_seen_id';
 const listEl = document.getElementById('whats-new-list');
 const statusEl = document.getElementById('whats-new-status');
 const installBtn = document.getElementById('pwa-install-btn');
+const actionsEl = document.querySelector('.gallery-actions');
 
 initPwa(installBtn);
+createAccountHud(actionsEl).updateContrast(true);
 
 function renderBodySafe(parent, text) {
   const lines = String(text || '').split(/\r?\n/);

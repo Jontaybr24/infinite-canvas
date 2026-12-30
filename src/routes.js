@@ -17,6 +17,7 @@ import {
 } from './strokes.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
+import { createUserHandler } from './user-routes.js';
 import { createFlaggedScanner } from './flagged.js';
 import { createContributorsAnalyzer } from './contributors.js';
 import { listPublicPosts } from './posts.js';
@@ -71,6 +72,14 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
     maybeCheckSchedule,
   });
 
+  const handleUser = createUserHandler({
+    dbCtx,
+    config,
+    auth,
+    nowFn,
+    publicDir,
+  });
+
   return async function handleRequest(req, res) {
     let url;
     try {
@@ -94,6 +103,10 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
       }
       if (isModRoute) {
         await handleMod(req, res, pathname);
+        return;
+      }
+
+      if (await handleUser(req, res, pathname)) {
         return;
       }
 
@@ -221,12 +234,16 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
         const sessionId = auth.getOrCreateVisitorSession(req, res);
         const painterKey = auth.getOrCreatePainterKey(req, res);
+        const user = auth.getUser(req, dbCtx);
+        const wantSign = user && (body?.signArt !== undefined ? Boolean(body.signArt) : Boolean(user.signArt));
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
         const result = addStroke(dbCtx, {
           canvasId: cid,
           sessionId,
           painterKey,
+          userId: user ? user.id : null,
+          authorName: wantSign ? (user.displayName || user.username) : null,
           ipKey,
           isMaster,
           payload: body,

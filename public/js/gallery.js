@@ -4,6 +4,7 @@ import { decodePoints, fromBase64 } from '../shared/codec.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
 import { bindNsfwToggle } from './nsfw-filter.js';
 import { createVisitGate } from './visit-gate.js';
+import { createAccountHud } from './account-hud.js';
 import { initPwa } from './pwa.js';
 import { fetchCanvases, fetchTile } from './net.js';
 
@@ -11,6 +12,7 @@ const listEl = document.getElementById('gallery-list');
 const emptyEl = document.getElementById('gallery-empty');
 const nsfwToggle = document.getElementById('nsfw-toggle');
 const whatsNewLink = document.getElementById('whats-new-link');
+const actionsEl = document.querySelector('.gallery-actions');
 const previewCards = []; // { canvasEl, decoded, flaggedIds }
 let nsfwEnabled = true;
 
@@ -34,6 +36,8 @@ nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
 nsfwEnabled = nsfwCtl.isEnabled();
 initPwa();
 visitGate.start();
+const galleryAcct = createAccountHud(actionsEl);
+galleryAcct.updateContrast(true);
 
 function formatDate(ts) {
   if (!ts) return '';

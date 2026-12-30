@@ -97,6 +97,31 @@ CREATE TABLE IF NOT EXISTS posts (
   published_at INTEGER NOT NULL,
   archived_at INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  sign_art INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_bookmarks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  canvas_id INTEGER NOT NULL REFERENCES canvases(id),
+  solid TEXT NOT NULL DEFAULT 'flat',
+  face INTEGER NOT NULL DEFAULT 0,
+  x REAL NOT NULL,
+  y REAL NOT NULL,
+  z REAL NOT NULL,
+  label TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookmarks_user
+  ON user_bookmarks(user_id, created_at DESC);
 `;
 
 export function openDb(dataDir) {
@@ -192,6 +217,8 @@ export function openDb(dataDir) {
   if (!strokeCols.has('flag_score')) db.exec('ALTER TABLE strokes ADD COLUMN flag_score REAL');
   if (!strokeCols.has('flag_override')) db.exec('ALTER TABLE strokes ADD COLUMN flag_override TEXT');
   if (!strokeCols.has('painter_key')) db.exec('ALTER TABLE strokes ADD COLUMN painter_key TEXT');
+  if (!strokeCols.has('user_id')) db.exec('ALTER TABLE strokes ADD COLUMN user_id INTEGER NULL REFERENCES users(id)');
+  if (!strokeCols.has('author_name')) db.exec('ALTER TABLE strokes ADD COLUMN author_name TEXT NULL');
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_flag
       ON strokes(canvas_id, flag) WHERE removed_at IS NULL AND flag IS NOT NULL
@@ -290,6 +317,12 @@ export function openDb(dataDir) {
         ox, oy, q, pts, extent, bytes, ink, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
+    insertStrokeWithAuthor: db.prepare(`
+      INSERT INTO strokes (
+        canvas_id, session_id, ip_key, painter_key, user_id, author_name, brush, color, opacity, width, seed,
+        ox, oy, q, pts, extent, bytes, ink, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
     insertStrokeRt: db.prepare(`
       INSERT INTO strokes_rt (id, minx, maxx, miny, maxy, canvas_id)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -382,7 +415,7 @@ export function openDb(dataDir) {
       LIMIT 320
     `),
     loadCanvasActiveForContributors: db.prepare(`
-      SELECT s.id, s.canvas_id, s.session_id, s.painter_key,
+      SELECT s.id, s.canvas_id, s.session_id, s.painter_key, s.user_id, s.author_name,
              s.brush, s.color, s.opacity, s.width, s.seed,
              s.ox, s.oy, s.q, s.pts, s.ink, s.created_at,
              s.flag, s.flag_override,
@@ -525,6 +558,38 @@ export function openDb(dataDir) {
       UPDATE posts SET archived_at = ?
       WHERE id = ? AND archived_at IS NULL
     `),
+
+    // Optional public user accounts & bookmarks
+    getUserById: db.prepare(`
+      SELECT id, username, display_name, password_hash, sign_art, created_at
+      FROM users WHERE id = ?
+    `),
+    getUserByUsername: db.prepare(`
+      SELECT id, username, display_name, password_hash, sign_art, created_at
+      FROM users WHERE LOWER(username) = LOWER(?)
+    `),
+    insertUser: db.prepare(`
+      INSERT INTO users (username, display_name, password_hash, sign_art, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `),
+    updateUserProfile: db.prepare(`
+      UPDATE users SET display_name = ?, sign_art = ? WHERE id = ?
+    `),
+    listUserBookmarks: db.prepare(`
+      SELECT b.id, b.canvas_id, c.title AS canvas_title, c.state AS canvas_state,
+             b.solid, b.face, b.x, b.y, b.z, b.label, b.created_at
+      FROM user_bookmarks b
+      JOIN canvases c ON c.id = b.canvas_id
+      WHERE b.user_id = ?
+      ORDER BY b.created_at DESC, b.id DESC
+      LIMIT 100
+    `),
+    countUserBookmarks: db.prepare(`SELECT COUNT(*) AS cnt FROM user_bookmarks WHERE user_id = ?`),
+    insertBookmark: db.prepare(`
+      INSERT INTO user_bookmarks (user_id, canvas_id, solid, face, x, y, z, label, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    deleteBookmark: db.prepare(`DELETE FROM user_bookmarks WHERE id = ? AND user_id = ?`),
   };
 
   function tx(fn) {

@@ -12,6 +12,7 @@ import { makeSolidSvg, renderSolidPickerPanel } from './solid-picker.js';
 import { createSolidController } from './solid-controller.js';
 import { createContributorsPanel } from './contributors-panel.js';
 import { createVisitGate } from './visit-gate.js';
+import { createAccountHud } from './account-hud.js';
 import { initPwa } from './pwa.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
@@ -41,6 +42,7 @@ const renderer = createRenderer(stageEl, camera);
 
 let solidCtrl = null;
 let contribPanel = null;
+let accountHud = null;
 let shapeBtn = null;
 let shapePop = null;
 let shapeOpen = false;
@@ -125,6 +127,23 @@ nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
 if (visitGate) {
   initPwa();
   visitGate.start();
+  accountHud = createAccountHud(topNav, {
+    getCurrentSpot() {
+      if (!canvasId) return null;
+      const c = camera.getCoords();
+      return {
+        canvasId,
+        solid: solidState.solid,
+        face: solidCtrl ? solidCtrl.getShareFace() : solidState.faceIndex,
+        x: c.x,
+        y: c.y,
+        z: c.z,
+      };
+    },
+    onJumpBookmark(bm) {
+      jumpTo({ x: bm.x, y: bm.y, z: bm.z, solid: bm.solid, face: bm.face });
+    },
+  });
 }
 
 const coordsHud = coordsWrap
@@ -197,6 +216,7 @@ function updateContrast() {
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkRight);
   if (contribBtn) contribBtn.classList.toggle('on-dark', darkRight);
   if (contribDrawer) contribDrawer.classList.toggle('on-dark', darkRight);
+  if (accountHud) accountHud.updateContrast(darkRight);
 }
 
 renderer.setContrastHandler(updateContrast);

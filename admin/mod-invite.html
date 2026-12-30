@@ -8,25 +8,25 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/style.css">
 </head>
-<body class="matrix-page matrix-blue">
-  <canvas id="matrix-bg" class="matrix-canvas" data-theme="blue" aria-hidden="true"></canvas>
-  <main class="matrix-card">
+<body class="neon-auth-page neon-blue matrix-page matrix-blue">
+  <canvas id="infinity-bg" class="ascii-infinity-canvas" data-theme="blue" aria-hidden="true"></canvas>
+  <main class="neon-auth-card">
     <div class="brand-lockup portal-brand">
       <img class="brand-logo" src="/logo.svg" alt="" width="48" height="48" aria-hidden="true">
       <div>
-        <p class="matrix-kicker">Infinite Canvas // One-Time Invite</p>
+        <p class="neon-kicker">Infinite Canvas // One-Time Invite</p>
         <h1>Create Mod Account</h1>
       </div>
     </div>
     <p class="matrix-sub">__LABEL__</p>
     <form method="post" action="/mod/invite/__TOKEN__">
-      <label class="matrix-label" for="inv-user">Choose username (3-32 chars)</label>
-      <input id="inv-user" class="matrix-input" name="username" type="text" autocomplete="username" pattern="[A-Za-z0-9_-]{3,32}" minlength="3" maxlength="32" required autofocus>
-      <label class="matrix-label" for="inv-pw">Password (8+ chars)</label>
-      <input id="inv-pw" class="matrix-input" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
-      <label class="matrix-label" for="inv-confirm">Confirm password</label>
-      <input id="inv-confirm" class="matrix-input" name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
-      <button class="matrix-btn" type="submit">Activate Moderator Access</button>
+      <label class="neon-label" for="inv-user">Choose username (3-32 chars)</label>
+      <input id="inv-user" class="neon-input" name="username" type="text" autocomplete="username" pattern="[A-Za-z0-9_-]{3,32}" minlength="3" maxlength="32" required autofocus>
+      <label class="neon-label" for="inv-pw">Password (8+ chars)</label>
+      <input id="inv-pw" class="neon-input" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+      <label class="neon-label" for="inv-confirm">Confirm password</label>
+      <input id="inv-confirm" class="neon-input" name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+      <button class="neon-btn" type="submit">Activate Moderator Access</button>
     </form>
   </main>
   <script type="module" src="/mod/matrix.js"></script>
