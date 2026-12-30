@@ -1,6 +1,7 @@
 // Pointer, touch, trackpad, mouse wheel, and keyboard input handling.
 
 import { encodePoints, simplifyPoints, toBase64 } from '../shared/codec.js';
+import { brushCursorDiameter } from './brush-cursor.js';
 
 const MAX_POINTS = 2000;
 const MAX_STROKE_BYTES = 8 * 1024 - 64; // stay safely under 8 KB server limit + row overhead
@@ -85,7 +86,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
       canvasEl.style.cursor = 'grab';
     } else {
       const style = opts.getToolState ? opts.getToolState() : null;
-      canvasEl.style.cursor = style && style.size < 24 ? 'none' : 'crosshair';
+      const ringD = style ? brushCursorDiameter(style.size, style.brush) : 24;
+      canvasEl.style.cursor = ringD < 24 ? 'none' : 'crosshair';
     }
   }
 
@@ -428,6 +430,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     else if (k === 'h') { e.preventDefault(); setHandMode(!handMode); }
     else if (k === 'e' && !readOnly) { e.preventDefault(); setEraserMode(!eraserMode); }
     else if (k === 'i' && !readOnly) { e.preventDefault(); setPickerMode(!pickerMode); }
+    else if (k === 'l' && !readOnly && opts.onToggleSizeLock) { e.preventDefault(); opts.onToggleSizeLock(); }
     else if (k === 'escape' && pickerMode) { e.preventDefault(); setPickerMode(false); }
     else if (k === '0') {
       e.preventDefault();

@@ -30,11 +30,10 @@ import {
 } from '../public/js/macro-shift.js';
 import {
   analyzeStrokesForNsfw,
-  computeVeilVisibility,
-  createNsfwBlurrer,
-  getHiddenStrokeIdsForZoom,
+  getAllFlaggedStrokeIds,
   loadNsfwFilterPref,
   saveNsfwFilterPref,
+  splitSfwNsfwLayers,
 } from '../public/js/nsfw-filter.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 import { fitPointsToByteBudget } from '../public/js/input.js';
@@ -332,12 +331,19 @@ test('partitionExcavation reveals buried finer strokes on zoom-in without affect
   const soloMacro = [{ id: 1, q: 0.125, width: 40, _bbox: { minx: -50, maxx: 50, miny: -50, maxy: 50 } }];
   assert.equal(partitionExcavation(soloMacro, 4).hasBuried, false);
 
-  // Two strokes at the same zoom -> normal chronological order (no excavation)
+  // Two strokes at the same zoom (even a wide 73px+ brush over thin lines at z=12) -> normal chronological order
   const sameZoom = [
     { id: 1, q: 0.125, width: 10, _bbox: { minx: 0, maxx: 50, miny: 0, maxy: 50 } },
     { id: 2, q: 0.125, width: 40, _bbox: { minx: -20, maxx: 70, miny: -20, maxy: 70 } },
   ];
   assert.equal(partitionExcavation(sameZoom, 3).hasBuried, false);
+
+  const z12Scale = 2 ** 12;
+  const sameZoomWide = [
+    { id: 711, q: 1 / (8 * z12Scale), width: 14 / z12Scale, color: '#18181b', _bbox: { minx: 577.6, maxx: 577.7, miny: 1497.8, maxy: 1497.9 } },
+    { id: 735, q: 1 / (8 * z12Scale), width: 73 / z12Scale, color: '#e6a353', _bbox: { minx: 577.55, maxx: 577.75, miny: 1497.75, maxy: 1497.95 } },
+  ];
+  assert.equal(partitionExcavation(sameZoomWide, 12).hasBuried, false);
 
   // Fine stroke (z=+3) buried by newer giant stroke (z=-3) -> emerges when zoomed in to z=0+
   const fine = { id: 10, q: 1 / (8 * 8), width: 0.75, _bbox: { minx: 10, maxx: 20, miny: 10, maxy: 20 } };
@@ -827,59 +833,14 @@ test('NSFW filter defaults on, detects explicit shapes/symbols/profanity across 
   ];
   assert.equal(analyzeStrokesForNsfw(blockHello).length, 0, 'benign word HELLO must NOT be flagged');
 
-  // Blurrer executes cleanly on stub canvases, merges overlapping regions, and zeroes scratch on trimMemory
-  const created = [];
-  const blurrer = createNsfwBlurrer({
-    makeCanvas: (w, h) => {
-      const c = { width: w, height: h, getContext: () => createStubCtx().ctx };
-      created.push(c);
-      return c;
-    },
-  });
-  const cam = createCamera();
-  const stage = createStubCtx();
-  const stageCanvas = { width: 1000, height: 800 };
-  const regions = [
-    { minx: -40, maxx: 40, miny: -80, maxy: 40, score: 0.9, reason: 'shape', drawZ: 0 },
-    { minx: 10, maxx: 90, miny: -40, maxy: 60, score: 0.9, reason: 'shape', drawZ: 0 },
-    { minx: 9000, maxx: 9100, miny: 9000, maxy: 9100, score: 0.9, reason: 'shape', drawZ: 0 },
-  ];
-  const countBlurred = blurrer.applyBlur(stage.ctx, stageCanvas, regions, cam, 1000, 800, 1);
-  assert.equal(countBlurred, 1, 'overlapping visible regions should merge into one seamless patch while off-screen skips');
-  assert.ok(stage.ops.some((op) => op[0] === 'drawImage'), 'seamless patch must draw background-matched canvas back to stage');
-  assert.equal(stage.ops.some((op) => op[0] === 'fillText'), false, 'seamless hiding must draw no Safe mode text badge');
-
-  // Scale-responsive veil visibility: hidden at native scale, 0 when tiny speck or zoomed deep inside
-  const macroRegion = { minx: -5000, maxx: 5000, miny: -5000, maxy: 5000, drawZ: -5, strokeIds: [1] };
-  cam.setView(0, 0, -5);
-  assert.equal(computeVeilVisibility(macroRegion, cam, 1000, 800), 1, 'full veil when general idea is visible');
-  cam.setView(0, 0, -11);
-  assert.equal(computeVeilVisibility(macroRegion, cam, 1000, 800), 0, 'no veil when zoomed out to a tiny speck');
-  cam.setView(0, 0, -1);
-  assert.equal(computeVeilVisibility(macroRegion, cam, 1000, 800), 0, 'veil fades out when zoomed deep inside');
-
-  // Both nested finer SFW strokes AND same-zoom overlapping SFW strokes stay intact on top of the patch
-  cam.setView(0, 0, -3.5);
-  const nestedStage = createStubCtx();
-  const sfwNested = makeStroke([[0, 0], [80, 40], [160, 0]], { q: 1 / (8 * (2 ** -1)), color: '#0ea5e9' });
-  const sfwSameZoom = makeStroke([[-2000, 0], [2000, 500]], { q: 1 / (8 * (2 ** -5)), color: '#22c55e' });
-  blurrer.applyBlur(nestedStage.ctx, stageCanvas, [macroRegion], cam, 1000, 800, 1, () => [sfwNested, sfwSameZoom]);
-  assert.ok(
-    nestedStage.ops.some((op) => op[0] === 'set' && op[1] === 'strokeStyle' && op[2] === '#0ea5e9'),
-    'nested finer SFW stroke must render intact on top of a coarser hidden region',
-  );
-  assert.ok(
-    nestedStage.ops.some((op) => op[0] === 'set' && op[1] === 'strokeStyle' && op[2] === '#22c55e'),
-    'same-zoom neighboring/overlapping SFW stroke must render intact on top of the seamless patch',
-  );
-
-  // Scale-responsive stroke-level hiding: omits flagged IDs at recognizable scales, lifts deep inside
-  assert.equal(Boolean(getHiddenStrokeIdsForZoom([macroRegion], -5)?.has(1)), true);
-  assert.equal(Boolean(getHiddenStrokeIdsForZoom([macroRegion], -11)?.has(1)), false);
-  assert.equal(Boolean(getHiddenStrokeIdsForZoom([macroRegion], -1)?.has(1)), false);
-
-  blurrer.trimMemory();
-  assert.ok(created.every((c) => c.width === 0 && c.height === 0), 'trimMemory must zero scratch canvas dimensions');
+  // Dual SFW/NSFW layer split hides all flagged IDs cleanly regardless of zoom scale
+  const swasRegions = analyzeStrokesForNsfw(swastika);
+  const flaggedSet = getAllFlaggedStrokeIds(swasRegions);
+  assert.ok(flaggedSet && flaggedSet.size === swastika.length);
+  const layers = splitSfwNsfwLayers([...swastika, ...blockHello], flaggedSet);
+  assert.equal(layers.hasNsfw, true);
+  assert.equal(layers.sfw.length, blockHello.length);
+  assert.equal(layers.nsfw.length, swastika.length);
 });
 
 test('no file under public/ mentions admin or theme-color', () => {
@@ -1047,4 +1008,57 @@ test('NSFW detector achieves >= 95% offensive word recall, < 3% harmless word FP
   const flaggedIds = new Set(fuckOnWash.flatMap((r) => r.strokeIds));
   assert.ok(fuckOnWash.length >= 1, 'FUCK on top of a colored wash must still be caught');
   assert.equal(flaggedIds.has(wash.id), false, 'colored background wash must not join the flagged word');
+});
+
+test('tileStore chunks large tile ingestion (>240 strokes), time-slices rasterization, and applies live flag updates', async () => {
+  const mkCanvas = (w, h) => {
+    const ops = [];
+    const ctx = {
+      save() {}, restore() {}, setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      quadraticCurveTo() {}, stroke() { ops.push('stroke'); }, fill() {}, arc() {}, fillRect() {}, drawImage() {},
+      rect() {}, clip() {}, closePath() {},
+      globalAlpha: 1, strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: 'round', lineJoin: 'round',
+      globalCompositeOperation: 'source-over', imageSmoothingEnabled: true,
+    };
+    return { width: w, height: h, _ops: ops, getContext: () => ctx };
+  };
+  const denseStrokes = [];
+  for (let i = 1; i <= 320; i++) {
+    const x = 10 + (i % 40) * 10;
+    const y = 10 + Math.floor(i / 40) * 15;
+    denseStrokes.push({
+      id: i, seq: i, brush: 'pen', color: '#111111', opacity: 1, width: 4, seed: i,
+      ox: x, oy: y, q: 0.125, pts: toBase64(encodePoints([{ x, y, p: 0.5 }, { x: x + 8, y: y + 4, p: 0.5 }], x, y, 0.125)),
+      f: i === 5 ? 1 : 0,
+    });
+  }
+  const store = createTileStore(() => {}, {
+    makeCanvas: mkCanvas,
+    fetchTileFn: async () => ({ ok: true, data: { rev: 1, complete: true, strokes: denseStrokes, echoes: [] } }),
+  });
+  store.setCanvasId(1);
+  store.setNsfwFilterEnabled(true);
+  const cam = createCamera();
+  const mainCtx = mkCanvas(512, 512).getContext('2d');
+
+  // Trigger fetch
+  store.drawVisible(mainCtx, cam, 512, 512, 1, 100, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(store.getMemoryStats().ingestQueued >= 1, '320-stroke tile must queue into chunked ingestQueue');
+
+  // Pump frames until chunked ingest + progressive raster completes
+  let t = 120;
+  for (let frame = 0; frame < 12; frame++) {
+    store.drawVisible(mainCtx, cam, 512, 512, 1, t, false);
+    t += 16;
+  }
+  assert.equal(store.getMemoryStats().ingestQueued, 0, 'ingestQueue must drain completely');
+  assert.equal(store.getStrokeCount(), 320, 'all 320 strokes must be retained after chunked ingest');
+
+  // Live flag update flips stroke 10 to flagged and stroke 5 to safe
+  const changed = store.applyFlags([{ id: 10, f: 1 }, { id: 5, f: 0 }]);
+  assert.equal(changed, true, 'applyFlags should mark affected cached tiles dirty');
+  const recs = new Map(Array.from(store.getStrokeRecords()).map((s) => [s.id, s]));
+  assert.equal(recs.get(10).f, 1);
+  assert.equal(recs.get(5).f, 0);
 });

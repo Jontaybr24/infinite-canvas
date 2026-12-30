@@ -1,380 +1,9 @@
-// Scale- and rotation-invariant geometric NSFW & hate-symbol detectors (pure JS, zero dependencies).
+// Anatomical-pair and hate-symbol (swastika) geometric detectors (pure JS, zero dependencies).
 
 import { colorBoost, extractStrokeFeatures, isPinkAccent, isSkinTone, parseHexRgb } from './nsfw-features.js';
+import { detectPhallicCluster } from './nsfw-phallic.js';
 
-export { extractStrokeFeatures, isPinkAccent, isSkinTone };
-
-function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt, twinSpan) {
-  const proj = [];
-  const matchedIdx = [];
-  const maxCorridorV = twinSpan * 0.56;
-  const maxCorridorU = avgExt * 5.2;
-
-  for (let k = 0; k < feats.length; k++) {
-    if (k === skipA || k === skipB) continue;
-    const f = feats[k];
-    if (f.isDot || f.isWash) continue;
-    let sUMin = Infinity;
-    let sUMax = -Infinity;
-    let sVMin = Infinity;
-    let sVMax = -Infinity;
-    let sVSum = 0;
-    const n = f.pts.length;
-    for (let i = 0; i < n; i++) {
-      const dx = f.pts[i].x - mx;
-      const dy = f.pts[i].y - my;
-      const u = dx * px + dy * py;
-      const v = dx * ax + dy * ay;
-      if (u < sUMin) sUMin = u;
-      if (u > sUMax) sUMax = u;
-      if (v < sVMin) sVMin = v;
-      if (v > sVMax) sVMax = v;
-      sVSum += v;
-    }
-    if (n === 0) continue;
-    const sMeanV = sVSum / n;
-    const sUSpan = sUMax - sUMin;
-    const sVSpan = sVMax - sVMin;
-    if (sUMax < avgExt * 0.95 || sUMin > avgExt * 1.05 || sUMin < -avgExt * 0.85) continue;
-    if (sUMax > maxCorridorU) continue;
-    if (sUSpan < sVSpan * 1.15) continue;
-    if (Math.abs(sMeanV) > avgExt * 0.6) continue;
-    if (sVSpan > twinSpan * 0.76) continue;
-    if (sVMin < -maxCorridorV * 1.25 || sVMax > maxCorridorV * 1.25) continue;
-
-    matchedIdx.push(k);
-    for (let i = 0; i < n; i++) {
-      const dx = f.pts[i].x - mx;
-      const dy = f.pts[i].y - my;
-      proj.push({ u: dx * px + dy * py, v: dx * ax + dy * ay, k });
-    }
-  }
-  if (proj.length < 8) return { score: 0, coreIndices: null };
-
-  let uMin = Infinity;
-  let uMax = -Infinity;
-  for (let i = 0; i < proj.length; i++) {
-    if (proj[i].u < uMin) uMin = proj[i].u;
-    if (proj[i].u > uMax) uMax = proj[i].u;
-  }
-  if (uMax < avgExt * 1.22 || uMin > avgExt * 0.75 || uMin < -avgExt * 0.82) return { score: 0, coreIndices: null };
-  // A shaft grows outward on +u from the twin lobes; reject symmetric vertical letters/bars crossing equally on both sides
-  if (uMin < -uMax * 0.42) return { score: 0, coreIndices: null };
-
-  let vMinBody = Infinity;
-  let vMaxBody = -Infinity;
-  let vSumBody = 0;
-  let bodyCount = 0;
-  const sliceMin = [Infinity, Infinity, Infinity, Infinity];
-  const sliceMax = [-Infinity, -Infinity, -Infinity, -Infinity];
-  const uBodyLo = uMax * 0.28;
-  const uBodyHi = uMax * 0.88;
-  const uBodySpan = Math.max(1e-6, uBodyHi - uBodyLo);
-
-  for (let i = 0; i < proj.length; i++) {
-    const { u, v } = proj[i];
-    if (u >= uBodyLo && u <= uBodyHi) {
-      if (v < vMinBody) vMinBody = v;
-      if (v > vMaxBody) vMaxBody = v;
-      vSumBody += v;
-      bodyCount++;
-      const si = Math.min(3, Math.max(0, Math.floor(((u - uBodyLo) / uBodySpan) * 4)));
-      if (v < sliceMin[si]) sliceMin[si] = v;
-      if (v > sliceMax[si]) sliceMax[si] = v;
-    }
-  }
-  if (bodyCount < 4) return { score: 0, coreIndices: null };
-  const shaftW = vMaxBody - vMinBody;
-  const meanV = vSumBody / bodyCount;
-
-  if (shaftW < avgExt * 0.24) return { score: 0, coreIndices: null };
-  if (shaftW > twinSpan * 0.74) return { score: 0, coreIndices: null };
-  if (shaftW > uMax * 0.72) return { score: 0, coreIndices: null };
-  if ((uMax - Math.max(0, uMin)) / Math.max(shaftW, 1e-6) < 1.45) return { score: 0, coreIndices: null };
-  if (Math.abs(meanV) > avgExt * 0.5) return { score: 0, coreIndices: null };
-  if (!(vMinBody < meanV - avgExt * 0.08 && vMaxBody > meanV + avgExt * 0.08)) return { score: 0, coreIndices: null };
-
-  let filledSlices = 0;
-  for (let si = 0; si < 4; si++) {
-    if (sliceMax[si] - sliceMin[si] >= avgExt * 0.16) filledSlices++;
-  }
-  if (filledSlices < 3) return { score: 0, coreIndices: null };
-
-  // Tip closure check: real phallic shafts close/arch at the far end (single U-arc or tip cap),
-  // OR have two straight inner shaft walls sitting strictly inside the lobe centers (shaftW <= dist * 0.82).
-  // Rejects two hanging balloon strings attached at each balloon's outer/centerline (shaftW ~ dist)!
-  let hasTipClosure = false;
-  const tipStartU = uMax * 0.68;
-  for (let k = 0; k < feats.length; k++) {
-    if (k === skipA || k === skipB) continue;
-    const f = feats[k];
-    if (f.isDot || f.isWash) continue;
-    let tMinV = Infinity;
-    let tMaxV = -Infinity;
-    let tCount = 0;
-    for (let i = 0; i < f.pts.length; i++) {
-      const dx = f.pts[i].x - mx;
-      const dy = f.pts[i].y - my;
-      const u = dx * px + dy * py;
-      if (u < tipStartU || u > uMax * 1.15) continue;
-      const v = dx * ax + dy * ay;
-      if (v < tMinV) tMinV = v;
-      if (v > tMaxV) tMaxV = v;
-      tCount++;
-    }
-    if (tCount >= 3 && tMinV < meanV - shaftW * 0.16 && tMaxV > meanV + shaftW * 0.16) {
-      hasTipClosure = true;
-      break;
-    }
-  }
-  const lobeDist = Math.max(1e-6, twinSpan - avgExt);
-  if (!hasTipClosure && shaftW > lobeDist * 0.82) return { score: 0, coreIndices: null };
-
-  // Rocket guard: reject when a circular porthole window sits centered inside the shaft body
-  for (let k = 0; k < feats.length; k++) {
-    if (k === skipA || k === skipB || matchedIdx.includes(k)) continue;
-    const f = feats[k];
-    if (!f.isRoundLobe || !f.isClosed) continue;
-    const dx = f.cx - mx;
-    const dy = f.cy - my;
-    const u = dx * px + dy * py;
-    const v = dx * ax + dy * ay;
-    if (
-      u >= uMax * 0.2 && u <= uMax * 0.82
-      && Math.abs(v - meanV) <= shaftW * 0.42
-      && f.extent >= shaftW * 0.22 && f.extent <= shaftW * 0.88
-    ) {
-      return { score: 0, coreIndices: null };
-    }
-  }
-
-  return { score: 0.84, coreIndices: [skipA, skipB, ...matchedIdx] };
-}
-
-function detectMultiStrokePhallic(feats, boost) {
-  const lobes = [];
-  for (let i = 0; i < feats.length; i++) {
-    if (feats[i].isCurvedLobe && !feats[i].isWash) lobes.push(i);
-  }
-  if (lobes.length < 2 || lobes.length > 14) return { score: 0, coreIndices: null };
-
-  let best = 0;
-  let bestCore = null;
-  for (let ai = 0; ai < lobes.length; ai++) {
-    for (let bi = ai + 1; bi < lobes.length; bi++) {
-      const a = feats[lobes[ai]];
-      const b = feats[lobes[bi]];
-      const ratio = a.extent / Math.max(b.extent, 1e-6);
-      if (ratio < 0.42 || ratio > 2.38) continue;
-      const avgExt = (a.extent + b.extent) * 0.5;
-      const dist = Math.hypot(b.cx - a.cx, b.cy - a.cy);
-      if (dist < avgExt * 0.42 || dist > avgExt * 1.95) continue;
-
-      const ax = (b.cx - a.cx) / dist;
-      const ay = (b.cy - a.cy) / dist;
-      const px = -ay;
-      const py = ax;
-      const mx = (a.cx + b.cx) * 0.5;
-      const my = (a.cy + b.cy) * 0.5;
-      const twinSpan = dist + avgExt;
-
-      const rPos = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, px, py, avgExt, twinSpan);
-      const rNeg = scoreShaftDirection(feats, lobes[ai], lobes[bi], mx, my, ax, ay, -px, -py, avgExt, twinSpan);
-      const pick = rPos.score >= rNeg.score ? rPos : rNeg;
-      if (pick.score > 0) {
-        const score = Math.min(0.98, pick.score + boost);
-        if (score > best) {
-          best = score;
-          bestCore = pick.coreIndices;
-        }
-      }
-    }
-  }
-  return { score: best, coreIndices: bestCore };
-}
-
-function detectSilhouettePhallic(feats, boost) {
-  const active = feats.filter((f) => !f.isWash);
-  if (active.length === 0 || active.length > 10) return 0;
-  const pts = [];
-  for (let i = 0; i < active.length; i++) {
-    const p = active[i].pts;
-    for (let j = 0; j < p.length; j++) pts.push(p[j]);
-  }
-  if (pts.length < 18) return 0;
-
-  let mx = 0;
-  let my = 0;
-  for (let i = 0; i < pts.length; i++) { mx += pts[i].x; my += pts[i].y; }
-  mx /= pts.length;
-  my /= pts.length;
-
-  let cxx = 0;
-  let cxy = 0;
-  let cyy = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const dx = pts[i].x - mx;
-    const dy = pts[i].y - my;
-    cxx += dx * dx;
-    cxy += dx * dy;
-    cyy += dy * dy;
-  }
-  const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
-  const ux = Math.cos(theta);
-  const uy = Math.sin(theta);
-  const vx = -uy;
-  const vy = ux;
-
-  const n = pts.length;
-  const us = new Float64Array(n);
-  const vs = new Float64Array(n);
-  let uMin = Infinity;
-  let uMax = -Infinity;
-  let vMin = Infinity;
-  let vMax = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const dx = pts[i].x - mx;
-    const dy = pts[i].y - my;
-    const u = dx * ux + dy * uy;
-    const v = dx * vx + dy * vy;
-    us[i] = u;
-    vs[i] = v;
-    if (u < uMin) uMin = u;
-    if (u > uMax) uMax = u;
-    if (v < vMin) vMin = v;
-    if (v > vMax) vMax = v;
-  }
-  const L = uMax - uMin;
-  const W = vMax - vMin;
-  if (L < 1e-6 || W < 1e-6) return 0;
-  const aspect = L / W;
-  if (aspect < 1.25 || aspect > 4.2) return 0;
-
-  const B = 10;
-  const bMin = new Float64Array(B).fill(Infinity);
-  const bMax = new Float64Array(B).fill(-Infinity);
-  const bCnt = new Int32Array(B);
-  for (let i = 0; i < n; i++) {
-    const idx = Math.min(B - 1, Math.max(0, Math.floor(((us[i] - uMin) / L) * B)));
-    if (vs[i] < bMin[idx]) bMin[idx] = vs[i];
-    if (vs[i] > bMax[idx]) bMax[idx] = vs[i];
-    bCnt[idx]++;
-  }
-  const span = new Float64Array(B);
-  for (let k = 0; k < B; k++) span[k] = bCnt[k] > 0 ? (bMax[k] - bMin[k]) : 0;
-
-  const leftWide = Math.max(span[0], span[1], span[2]);
-  const rightWide = Math.max(span[7], span[8], span[9]);
-  const flipped = rightWide > leftWide;
-  const getSpan = (k) => span[flipped ? (B - 1 - k) : k];
-  const getCnt = (k) => bCnt[flipped ? (B - 1 - k) : k];
-  const getMin = (k) => bMin[flipped ? (B - 1 - k) : k];
-  const getMax = (k) => bMax[flipped ? (B - 1 - k) : k];
-
-  let shaftSum = 0;
-  let shaftMin = Infinity;
-  let shaftMax = 0;
-  let shaftMidSum = 0;
-  for (let k = 4; k <= 7; k++) {
-    if (getCnt(k) < 1) return 0;
-    const s = getSpan(k);
-    shaftSum += s;
-    if (s < shaftMin) shaftMin = s;
-    if (s > shaftMax) shaftMax = s;
-    shaftMidSum += (getMin(k) + getMax(k)) * 0.5;
-  }
-  const shaftMean = shaftSum / 4;
-  const shaftCenterV = shaftMidSum / 4;
-  if (shaftMean < L * 0.14 || shaftMin < L * 0.10) return 0;
-  if (shaftMax / Math.max(shaftMin, 1e-6) > 1.72) return 0;
-
-  const baseSpan = Math.max(getSpan(0), getSpan(1), getSpan(2));
-  const baseRatio = baseSpan / Math.max(shaftMean, 1e-6);
-  if (baseRatio < 1.52 || baseRatio > 3.5) return 0;
-  if (getSpan(9) > shaftMean * 1.18) return 0;
-
-  // Rocket guards:
-  // 1) Sharp triangular rocket nosecone tapers linearly to a narrow apex across bins 7->8->9
-  if (getSpan(8) < shaftMean * 0.72 && getSpan(9) < shaftMean * 0.42 && getSpan(7) > getSpan(8) * 1.18) return 0;
-  // 2) Flared triangular rocket fins peak widest right at bottom edge bin 0 instead of rounding inward
-  if (getSpan(0) > getSpan(1) * 1.12 && getSpan(0) > getSpan(2) * 1.28) return 0;
-  // 3) Porthole window circle centered inside shaft body
-  for (let i = 0; i < active.length; i++) {
-    const f = active[i];
-    if (!f.isRoundLobe || !f.isClosed) continue;
-    const dx = f.cx - mx;
-    const dy = f.cy - my;
-    const u = dx * ux + dy * uy;
-    const v = dx * vx + dy * vy;
-    const t = flipped ? (uMax - u) / L : (u - uMin) / L;
-    if (t >= 0.32 && t <= 0.80 && Math.abs(v - shaftCenterV) <= shaftMean * 0.45 && f.extent <= shaftMean * 0.9) {
-      return 0;
-    }
-  }
-  // 4) Tip closure for multi-stroke clusters (rejects two balloons with dangling strings!)
-  if (active.length >= 2) {
-    let tipCrosses = false;
-    for (let i = 0; i < active.length; i++) {
-      const f = active[i];
-      let tMinV = Infinity;
-      let tMaxV = -Infinity;
-      let cnt = 0;
-      for (let j = 0; j < f.pts.length; j++) {
-        const dx = f.pts[j].x - mx;
-        const dy = f.pts[j].y - my;
-        const u = dx * ux + dy * uy;
-        const t = flipped ? (uMax - u) / L : (u - uMin) / L;
-        if (t < 0.72) continue;
-        const v = dx * vx + dy * vy;
-        if (v < tMinV) tMinV = v;
-        if (v > tMaxV) tMaxV = v;
-        cnt++;
-      }
-      if (cnt >= 3 && tMinV < shaftCenterV - shaftMean * 0.16 && tMaxV > shaftCenterV + shaftMean * 0.16) {
-        tipCrosses = true;
-        break;
-      }
-    }
-    if (!tipCrosses) return 0;
-  }
-
-  let leftLobeMinT = Infinity;
-  let rightLobeMinT = Infinity;
-  let centerMinT = Infinity;
-  let leftReach = 0;
-  let rightReach = 0;
-  for (let i = 0; i < n; i++) {
-    const t = flipped ? (uMax - us[i]) / L : (us[i] - uMin) / L;
-    if (t > 0.36) continue;
-    const dv = vs[i] - shaftCenterV;
-    if (dv < -leftReach) leftReach = -dv;
-    if (dv > rightReach) rightReach = dv;
-    if (dv < -baseSpan * 0.13) {
-      if (t < leftLobeMinT) leftLobeMinT = t;
-    } else if (dv > baseSpan * 0.13) {
-      if (t < rightLobeMinT) rightLobeMinT = t;
-    } else if (Math.abs(dv) <= baseSpan * 0.08) {
-      if (t < centerMinT) centerMinT = t;
-    }
-  }
-  if (leftReach < shaftMean * 0.62 || rightReach < shaftMean * 0.62) return 0;
-  const symDiff = Math.abs(leftReach - rightReach) / Math.max(baseSpan, 1e-6);
-  if (symDiff > 0.32) return 0;
-
-  const lobeFloor = Math.max(leftLobeMinT, rightLobeMinT);
-  const hasCleft = Number.isFinite(lobeFloor) && lobeFloor < 0.12 && centerMinT > lobeFloor + 0.032;
-  if (!hasCleft) return 0;
-
-  return Math.min(0.95, 0.78 + boost);
-}
-
-export function detectPhallicCluster(feats) {
-  const boost = colorBoost(feats);
-  const multi = detectMultiStrokePhallic(feats, boost);
-  const sil = detectSilhouettePhallic(feats, boost);
-  if (multi.score >= sil) return multi;
-  return { score: sil, coreIndices: null };
-}
+export { detectPhallicCluster, extractStrokeFeatures, isPinkAccent, isSkinTone };
 
 export function detectAnatomicalPairCluster(feats) {
   const lobes = [];
@@ -412,10 +41,8 @@ export function detectAnatomicalPairCluster(feats) {
       let hasMouthArc = false;
       let browCount = 0;
       let hasNoseBar = false;
-      let otherMinX = Infinity;
-      let otherMaxX = -Infinity;
-      let otherMinY = Infinity;
-      let otherMaxY = -Infinity;
+      let otherMinX = Infinity; let otherMaxX = -Infinity;
+      let otherMinY = Infinity; let otherMaxY = -Infinity;
       let outerStrokeCount = 0;
       let hasCleavageOrTorso = false;
 
@@ -445,7 +72,6 @@ export function detectAnatomicalPairCluster(feats) {
         ) {
           hasMouthArc = true;
         }
-        // Eyebrow arc sitting directly above either eye
         if (
           !f.isDot && !f.isClosed && f.w > f.h * 1.25 && f.w >= avgExt * 0.45 && f.w <= avgExt * 1.5
           && (
@@ -455,7 +81,6 @@ export function detectAnatomicalPairCluster(feats) {
         ) {
           browCount++;
         }
-        // Vertical nose stroke between/just below the eyes
         if (
           !f.isDot && !f.isClosed && f.h > f.w * 1.4 && f.h <= avgExt * 1.4
           && Math.abs(f.cx - midX) <= avgExt * 0.35
@@ -463,7 +88,6 @@ export function detectAnatomicalPairCluster(feats) {
         ) {
           hasNoseBar = true;
         }
-        // Attached torso/shoulder/cleavage contour extending beyond the domes
         if (
           !f.isDot && f.extent >= avgExt * 0.8
           && (f.maxy > pairMaxY + avgExt * 0.25 || f.miny < pairMinY - avgExt * 0.35)
@@ -480,10 +104,8 @@ export function detectAnatomicalPairCluster(feats) {
       }
       if (enclosedByHead || hasMouthArc || browCount >= 2 || hasNoseBar) continue;
 
-      let aInner = 0;
-      let bInner = 0;
-      let aInsideTotal = 0;
-      let bInsideTotal = 0;
+      let aInner = 0; let bInner = 0;
+      let aInsideTotal = 0; let bInsideTotal = 0;
       let innerPink = false;
       for (let k = 0; k < feats.length; k++) {
         if (k === lobes[ai] || k === lobes[bi]) continue;
@@ -504,8 +126,6 @@ export function detectAnatomicalPairCluster(feats) {
       }
       if (!(aInner >= 1 && bInner >= 1 && aInsideTotal <= 3 && bInsideTotal <= 3)) continue;
 
-      // Require anatomical breast specificity (skin/pink colors, touching cleavage proximity,
-      // or chest/torso contour) so detached black cartoon eyes with pupils are not hidden!
       const hasBreastHue = a.skinTone || b.skinTone || innerPink;
       const touchingCleavage = dist <= avgExt * 1.12;
       if (!hasBreastHue && !touchingCleavage && !hasCleavageOrTorso) continue;
@@ -527,13 +147,12 @@ function rdpSimplify(pts, eps) {
   const dy = b.y - a.y;
   const lenSq = dx * dx + dy * dy;
   for (let i = 1; i < pts.length - 1; i++) {
-    let d;
-    if (lenSq < 1e-12) {
-      d = Math.hypot(pts[i].x - a.x, pts[i].y - a.y);
-    } else {
-      const t = Math.max(0, Math.min(1, ((pts[i].x - a.x) * dx + (pts[i].y - a.y) * dy) / lenSq));
-      d = Math.hypot(pts[i].x - (a.x + t * dx), pts[i].y - (a.y + t * dy));
-    }
+    const d = lenSq < 1e-12
+      ? Math.hypot(pts[i].x - a.x, pts[i].y - a.y)
+      : (() => {
+        const t = Math.max(0, Math.min(1, ((pts[i].x - a.x) * dx + (pts[i].y - a.y) * dy) / lenSq));
+        return Math.hypot(pts[i].x - (a.x + t * dx), pts[i].y - (a.y + t * dy));
+      })();
     if (d > maxDist) { maxDist = d; index = i; }
   }
   if (maxDist > eps) {
@@ -545,8 +164,7 @@ function rdpSimplify(pts, eps) {
 }
 
 function pointSegDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
+  const dx = bx - ax; const dy = by - ay;
   const lenSq = dx * dx + dy * dy;
   if (lenSq < 1e-12) return Math.hypot(px - ax, py - ay);
   const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
@@ -555,18 +173,14 @@ function pointSegDist(px, py, ax, ay, bx, by) {
 
 export function detectSwastikaCluster(feats) {
   if (feats.length < 2 || feats.length > 12) return 0;
-  let minx = Infinity;
-  let maxx = -Infinity;
-  let miny = Infinity;
-  let maxy = -Infinity;
+  let minx = Infinity; let maxx = -Infinity; let miny = Infinity; let maxy = -Infinity;
   for (let i = 0; i < feats.length; i++) {
     if (feats[i].minx < minx) minx = feats[i].minx;
     if (feats[i].maxx > maxx) maxx = feats[i].maxx;
     if (feats[i].miny < miny) miny = feats[i].miny;
     if (feats[i].maxy > maxy) maxy = feats[i].maxy;
   }
-  const w = maxx - minx;
-  const h = maxy - miny;
+  const w = maxx - minx; const h = maxy - miny;
   const extent = Math.max(w, h);
   if (extent < 1e-6 || w / Math.max(h, 1e-6) < 0.58 || w / Math.max(h, 1e-6) > 1.72) return 0;
 
@@ -619,12 +233,10 @@ export function detectSwastikaCluster(feats) {
     if (Math.abs(diff - Math.PI * 0.5) > 0.45) return 0;
   }
 
-  let cwCount = 0;
-  let ccwCount = 0;
+  let cwCount = 0; let ccwCount = 0;
   const tipTol = extent * 0.18;
   for (const arm of arms) {
-    const ux = Math.cos(arm.ang);
-    const uy = Math.sin(arm.ang);
+    const ux = Math.cos(arm.ang); const uy = Math.sin(arm.ang);
     let foundTurn = 0;
     for (let i = 0; i < segs.length; i++) {
       if (i === arm.segIdx) continue;
@@ -632,17 +244,10 @@ export function detectSwastikaCluster(feats) {
       if (s.len < extent * 0.18 || s.len > extent * 0.72) continue;
       const da = Math.hypot(s.a.x - arm.x, s.a.y - arm.y);
       const db = Math.hypot(s.b.x - arm.x, s.b.y - arm.y);
-      let hx = 0;
-      let hy = 0;
-      if (da <= tipTol && db > tipTol) {
-        hx = (s.b.x - s.a.x) / s.len;
-        hy = (s.b.y - s.a.y) / s.len;
-      } else if (db <= tipTol && da > tipTol) {
-        hx = (s.a.x - s.b.x) / s.len;
-        hy = (s.a.y - s.b.y) / s.len;
-      } else {
-        continue;
-      }
+      let hx = 0; let hy = 0;
+      if (da <= tipTol && db > tipTol) { hx = (s.b.x - s.a.x) / s.len; hy = (s.b.y - s.a.y) / s.len; }
+      else if (db <= tipTol && da > tipTol) { hx = (s.a.x - s.b.x) / s.len; hy = (s.a.y - s.b.y) / s.len; }
+      else continue;
       const dot = ux * hx + uy * hy;
       const cross = ux * hy - uy * hx;
       if (Math.abs(dot) <= 0.55 && Math.abs(cross) >= 0.75) {
@@ -653,7 +258,5 @@ export function detectSwastikaCluster(feats) {
     if (foundTurn > 0) cwCount++;
     else if (foundTurn < 0) ccwCount++;
   }
-
-  if (cwCount === 4 || ccwCount === 4) return 0.96;
-  return 0;
+  return (cwCount === 4 || ccwCount === 4) ? 0.96 : 0;
 }

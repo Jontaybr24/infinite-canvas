@@ -1,16 +1,23 @@
-// Tile streaming coordinator: data LRU, complete-ancestor synthesis, priority fetch & raster queues.
+// Tile streaming coordinator: data LRU, chunked decode, complete-ancestor synthesis, and budgeted rasterization.
 
 import { Z_MIN } from './camera.js';
-import { computeLocalBuriedEchoes, partitionExcavation } from './depth-echoes.js';
-import { hexLightness, releaseMacroGradientSurface } from './macro-shift.js';
+import { releaseMacroGradientSurface } from './macro-shift.js';
 import { fetchTile } from './net.js';
 import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
+import { compositeVisibleTiles, createRasterJob, stepRasterJob } from './tile-draw.js';
 import {
-  TILE_CLIP,
+  applyFlagsToTiles,
+  applyRemoveToTiles,
+  applyRestoreToTiles,
+  applyStrokeToTiles,
+  collectTileEchoes,
+  computeLocalEchoPairs,
+  splitByServerFlag,
+} from './tile-mutations.js';
+import {
   TILE_PX,
   boxesOverlap,
-  drawFallbackTile,
   mergeSfwAndNsfwLayers,
   planPrefetchTargets,
   planViewTargets,
@@ -25,15 +32,10 @@ export { decodeStrokePoints, drawStrokeIntoRect, tilePixelRect };
 const MAX_DATA_TILES = 240;
 const MAX_CONCURRENT_FETCHES = 6;
 const VISIBLE_FETCH_SLOTS = 4;
-const FADE_IN_MS = 160;
-const TRANSITION_MS = 200;
+const INGEST_CHUNK_THRESHOLD = 240;
+const INGEST_STROKES_PER_SLICE = 240;
 const HOLD_MAX_MS = 260;
 const EMPTY_I32 = new Int32Array(0);
-
-function smoothstep(t) {
-  const c = t < 0 ? 0 : t > 1 ? 1 : t;
-  return c * c * (3 - 2 * c);
-}
 
 function isReducedMotion() {
   return typeof window !== 'undefined'
@@ -52,6 +54,7 @@ export function createTileStore(onTileReady, opts = {}) {
   const dataTiles = new Map();
   const fetchQueue = new Map();
   const inflight = new Map();
+  const ingestQueue = new Map(); // key -> chunked decode job for large tiles (>240 strokes)
   const rasterQueue = new Map();
   const fallbackSeen = new Set();
 
@@ -59,34 +62,21 @@ export function createTileStore(onTileReady, opts = {}) {
   let macroCanvas = null;
   let lastViewZ = 0;
   let prevRenderedZ = null;
-  let transition = null; // { fromZ, toZ, waitStart, startTime, ready }
+  let transition = null;
   let lastViewBounds = null;
   let lastProtectedKeys = new Set();
   let lastCam = null;
   let nsfwEnabled = false;
-  let maxTimeMs = null; // 4th-dimension Gallery time scrubber ceiling (null = all time)
+  let maxTimeMs = null;
 
-  function splitByServerFlag(strokes) {
-    let hasNsfw = false;
-    for (let i = 0; i < strokes.length; i++) {
-      if ((strokes[i].f || 0) > 0) { hasNsfw = true; break; }
-    }
-    if (!hasNsfw) return { sfw: strokes, nsfw: [], hasNsfw: false };
-    const sfw = [];
-    const nsfw = [];
-    for (let i = 0; i < strokes.length; i++) {
-      if ((strokes[i].f || 0) > 0) nsfw.push(strokes[i]);
-      else sfw.push(strokes[i]);
-    }
-    return { sfw, nsfw, hasNsfw: true };
-  }
+  let activeRasterJob = null;
 
-  function computeLocalEchoPairs(strokes, z, worldSize) {
-    if (strokes.length < 2) return { all: [], safe: [] };
-    const all = computeLocalBuriedEchoes(strokes, z, worldSize);
-    const { sfw, hasNsfw } = splitByServerFlag(strokes);
-    const safe = hasNsfw ? (sfw.length >= 2 ? computeLocalBuriedEchoes(sfw, z, worldSize) : []) : all;
-    return { all, safe };
+  function dropActiveRasterJob() {
+    if (!activeRasterJob) return;
+    if (activeRasterJob.staging && activeRasterJob.canvas) {
+      rasterPool.recycleCanvas(activeRasterJob.canvas, activeRasterJob.res);
+    }
+    activeRasterJob = null;
   }
 
   function pickLayerCanvas(entry) {
@@ -107,11 +97,12 @@ export function createTileStore(onTileReady, opts = {}) {
     const next = Boolean(enabled);
     if (next === nsfwEnabled) return;
     nsfwEnabled = next;
-    if (!nsfwEnabled) {
-      for (const tile of dataTiles.values()) {
-        const r = rasterPool.get(tile.key);
-        if (!r || r.nsfwCanvas) continue;
-        if (tileHasFlaggedStroke(tile)) rasterPool.remove(tile.key);
+    dropActiveRasterJob();
+    for (const tile of dataTiles.values()) {
+      const r = rasterPool.get(tile.key);
+      if (!r) continue;
+      if (nsfwEnabled ? !r.canvas : (!r.nsfwCanvas && tileHasFlaggedStroke(tile))) {
+        rasterPool.remove(tile.key);
       }
     }
     if (onTileReady) onTileReady();
@@ -121,10 +112,23 @@ export function createTileStore(onTileReady, opts = {}) {
     const next = tsMs == null || !Number.isFinite(tsMs) ? null : Number(tsMs);
     if (next === maxTimeMs) return;
     maxTimeMs = next;
+    dropActiveRasterJob();
     rasterQueue.clear();
     rasterPool.clear();
     transition = null;
     if (onTileReady) onTileReady();
+  }
+
+  function resolveStrokes(tile) {
+    const ids = tile.strokeIds;
+    const out = new Array(ids.length);
+    let len = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const s = strokeStore.get(ids[i]);
+      if (s) out[len++] = s;
+    }
+    out.length = len;
+    return out;
   }
 
   function resolveTimeFilteredStrokes(tile) {
@@ -136,26 +140,6 @@ export function createTileStore(onTileReady, opts = {}) {
       if (t == null || t <= maxTimeMs) out.push(strokes[i]);
     }
     return out;
-  }
-
-  function rasterizeDualLayers(tile, res, existing) {
-    const allStrokes = resolveTimeFilteredStrokes(tile);
-    const { sfw, nsfw, hasNsfw } = splitByServerFlag(allStrokes);
-
-    const sfwCanvas = existing && existing.res === res
-      ? existing.canvas
-      : rasterPool.acquireCanvas(res);
-    renderTileToCanvas(sfwCanvas, res, tile, sfw, getMacroCanvas);
-
-    let nsfwCanvas = null;
-    if (hasNsfw && !nsfwEnabled) {
-      nsfwCanvas = existing && existing.nsfwCanvas && existing.res === res
-        ? existing.nsfwCanvas
-        : rasterPool.acquireCanvas(res);
-      const merged = mergeSfwAndNsfwLayers(sfw, nsfw);
-      renderTileToCanvas(nsfwCanvas, res, tile, merged, getMacroCanvas);
-    }
-    return { sfwCanvas, nsfwCanvas, hasNsfw };
   }
 
   function releaseMacroCanvas() {
@@ -177,16 +161,23 @@ export function createTileStore(onTileReady, opts = {}) {
     return macroCanvas;
   }
 
-  function resolveStrokes(tile) {
-    const ids = tile.strokeIds;
-    const out = new Array(ids.length);
-    let len = 0;
-    for (let i = 0; i < ids.length; i++) {
-      const s = strokeStore.get(ids[i]);
-      if (s) out[len++] = s;
+  function rasterizeDualLayers(tile, res, existing) {
+    const allStrokes = resolveTimeFilteredStrokes(tile);
+    const { sfw, nsfw, hasNsfw } = splitByServerFlag(allStrokes);
+
+    if (hasNsfw && !nsfwEnabled) {
+      const nsfwCanvas = existing && existing.nsfwCanvas && existing.res === res
+        ? existing.nsfwCanvas
+        : rasterPool.acquireCanvas(res);
+      renderTileToCanvas(nsfwCanvas, res, tile, mergeSfwAndNsfwLayers(sfw, nsfw), getMacroCanvas);
+      return { sfwCanvas: null, nsfwCanvas, hasNsfw };
     }
-    out.length = len;
-    return out;
+
+    const sfwCanvas = existing && existing.canvas && existing.res === res
+      ? existing.canvas
+      : rasterPool.acquireCanvas(res);
+    renderTileToCanvas(sfwCanvas, res, tile, sfw, getMacroCanvas);
+    return { sfwCanvas, nsfwCanvas: null, hasNsfw };
   }
 
   function touchDataTile(key, tile) {
@@ -222,7 +213,7 @@ export function createTileStore(onTileReady, opts = {}) {
         const tile = {
           key, canvasId: cid, z, x, y,
           strokeIds: EMPTY_I32, complete: true, empty: true, maxId: 0,
-          serverEchoes: [], localEchoes: [], rev: parent.rev,
+          serverEchoes: [], localEchoes: [], localSafeEchoes: [], rev: parent.rev,
         };
         touchDataTile(key, tile);
         return tile;
@@ -273,9 +264,81 @@ export function createTileStore(onTileReady, opts = {}) {
     rasterQueue.set(key, { key, priority, distSq, res, fromFallback });
   }
 
+  function finalizeIngestedTile(job) {
+    if (job.cid !== canvasId) {
+      strokeStore.releaseList(job.ids.subarray(0, job.cursor));
+      return;
+    }
+    const prevTile = dataTiles.get(job.key);
+    if (prevTile) strokeStore.releaseList(prevTile.strokeIds);
+
+    const worldSize = TILE_PX / (2 ** job.z);
+    const echoPairs = job.records.length <= 1500
+      ? computeLocalEchoPairs(job.records, job.z, worldSize)
+      : { all: [], safe: [] };
+    const tile = {
+      key: job.key, canvasId: job.cid, z: job.z, x: job.x, y: job.y,
+      strokeIds: job.ids, complete: job.complete, empty: job.ids.length === 0, maxId: job.maxId,
+      serverEchoes: job.serverEchoes,
+      localEchoes: echoPairs.all,
+      localSafeEchoes: echoPairs.safe,
+      rev: job.rev,
+    };
+    touchDataTile(job.key, tile);
+    if (tile.empty) {
+      rasterPool.remove(job.key);
+    } else {
+      enqueueRaster(job.key, job.priority, job.distSq, job.res, fallbackSeen.has(job.key));
+    }
+  }
+
+  function drainIngestQueue(now, isMoving) {
+    if (ingestQueue.size === 0) return false;
+    const budgetMs = isMoving ? 2.5 : 5.5;
+    const start = typeof performance !== 'undefined' ? performance.now() : now;
+
+    while (ingestQueue.size > 0) {
+      let best = null;
+      for (const job of ingestQueue.values()) {
+        if (!best || job.priority < best.priority
+          || (job.priority === best.priority && job.distSq < best.distSq)) {
+          best = job;
+        }
+      }
+      if (!best) break;
+      if (best.cid !== canvasId) {
+        ingestQueue.delete(best.key);
+        strokeStore.releaseList(best.ids.subarray(0, best.cursor));
+        continue;
+      }
+
+      const end = Math.min(best.rawStrokes.length, best.cursor + INGEST_STROKES_PER_SLICE);
+      for (let i = best.cursor; i < end; i++) {
+        const rec = strokeStore.retain(best.rawStrokes[i]);
+        best.ids[i] = rec.id;
+        best.records[i] = rec;
+        if (rec.id > best.maxId) best.maxId = rec.id;
+      }
+      best.cursor = end;
+      if (best.cursor >= best.rawStrokes.length) {
+        ingestQueue.delete(best.key);
+        finalizeIngestedTile(best);
+      }
+      const elapsed = (typeof performance !== 'undefined' ? performance.now() : now) - start;
+      if (elapsed >= budgetMs) break;
+    }
+    return ingestQueue.size > 0;
+  }
+
   function enqueueFetch(cid, z, x, y, priority, distSq, res) {
     const key = tileKey(cid, z, x, y);
     if (dataTiles.has(key)) return dataTiles.get(key);
+    if (ingestQueue.has(key)) {
+      const job = ingestQueue.get(key);
+      if (priority < job.priority) job.priority = priority;
+      job.res = res;
+      return null;
+    }
     const synth = trySynthesizeFromAncestor(cid, z, x, y);
     if (synth) {
       if (!synth.empty && !rasterPool.has(key)) {
@@ -314,7 +377,7 @@ export function createTileStore(onTileReady, opts = {}) {
       }
       if (!best) break;
       fetchQueue.delete(best.key);
-      if (dataTiles.has(best.key) || inflight.has(best.key)) continue;
+      if (dataTiles.has(best.key) || inflight.has(best.key) || ingestQueue.has(best.key)) continue;
 
       const ctrl = new AbortController();
       inflight.set(best.key, { ctrl, z: best.z, x: best.x, y: best.y, priority: best.priority, res: best.res });
@@ -327,39 +390,31 @@ export function createTileStore(onTileReady, opts = {}) {
           return;
         }
         const rawStrokes = Array.isArray(res.data.strokes) ? res.data.strokes : [];
-        const ids = rawStrokes.length > 0 ? new Int32Array(rawStrokes.length) : EMPTY_I32;
-        const records = new Array(rawStrokes.length);
-        let maxId = 0;
-        for (let i = 0; i < rawStrokes.length; i++) {
-          const rec = strokeStore.retain(rawStrokes[i]);
-          ids[i] = rec.id;
-          records[i] = rec;
-          if (rec.id > maxId) maxId = rec.id;
-        }
-        const prevTile = dataTiles.get(best.key);
-        if (prevTile) strokeStore.releaseList(prevTile.strokeIds);
-
-        const worldSize = TILE_PX / (2 ** best.z);
-        const echoPairs = computeLocalEchoPairs(records, best.z, worldSize);
-        const tile = {
-          key: best.key, canvasId: best.cid, z: best.z, x: best.x, y: best.y,
-          strokeIds: ids, complete: Boolean(res.data.complete), empty: ids.length === 0, maxId,
+        const job = {
+          key: best.key, cid: best.cid, z: best.z, x: best.x, y: best.y,
+          priority: meta ? meta.priority : best.priority,
+          distSq: best.distSq,
+          res: meta ? meta.res : best.res,
+          rawStrokes,
+          ids: rawStrokes.length > 0 ? new Int32Array(rawStrokes.length) : EMPTY_I32,
+          records: new Array(rawStrokes.length),
+          cursor: 0,
+          maxId: 0,
+          complete: Boolean(res.data.complete),
           serverEchoes: Array.isArray(res.data.echoes) ? res.data.echoes : [],
-          localEchoes: echoPairs.all,
-          localSafeEchoes: echoPairs.safe,
           rev: res.data.rev ?? 0,
         };
-        touchDataTile(best.key, tile);
-        if (tile.empty) {
-          rasterPool.remove(best.key);
+        if (rawStrokes.length <= INGEST_CHUNK_THRESHOLD) {
+          for (let i = 0; i < rawStrokes.length; i++) {
+            const rec = strokeStore.retain(rawStrokes[i]);
+            job.ids[i] = rec.id;
+            job.records[i] = rec;
+            if (rec.id > job.maxId) job.maxId = rec.id;
+          }
+          job.cursor = rawStrokes.length;
+          finalizeIngestedTile(job);
         } else {
-          enqueueRaster(
-            best.key,
-            meta ? meta.priority : best.priority,
-            best.distSq,
-            meta ? meta.res : best.res,
-            fallbackSeen.has(best.key),
-          );
+          ingestQueue.set(best.key, job);
         }
         if (onTileReady) onTileReady();
         pumpFetches();
@@ -374,6 +429,12 @@ export function createTileStore(onTileReady, opts = {}) {
     for (const [k, item] of fetchQueue) {
       if (item.priority > 0 && Math.abs(item.z - z) > 1) fetchQueue.delete(k);
     }
+    for (const [k, job] of ingestQueue) {
+      if (Math.abs(job.z - z) > 1) {
+        ingestQueue.delete(k);
+        strokeStore.releaseList(job.ids.subarray(0, job.cursor));
+      }
+    }
     for (const [k, inf] of inflight) {
       const farZoom = Math.abs(inf.z - z) > 1;
       const farPan = inf.z === z && (inf.x < x0 - 3 || inf.x > x1 + 3 || inf.y < y0 - 3 || inf.y > y1 + 3);
@@ -385,11 +446,42 @@ export function createTileStore(onTileReady, opts = {}) {
   }
 
   function drainRasterQueue(now, isMoving, minBudgetBytes) {
-    if (rasterQueue.size === 0) return false;
-    const budgetMs = isMoving ? 4.5 : 9.0;
-    const start = typeof performance !== 'undefined' ? performance.now() : now;
+    if (!activeRasterJob && rasterQueue.size === 0) return false;
+    const budgetMs = isMoving ? 4.5 : 8.5;
+    const nowFn = typeof performance !== 'undefined' ? () => performance.now() : () => now;
+    const start = nowFn();
+    const deadline = start > 0 ? start + budgetMs : 0;
     const noFade = isReducedMotion();
     let rendered = 0;
+
+    const commitJob = (meta) => {
+      const existing = rasterPool.get(meta.key);
+      const shouldFade = !noFade && meta.fromFallback && !existing && meta.priority === 0;
+      rasterPool.put(meta.key, {
+        key: meta.key, z: meta.tile.z, x: meta.tile.x, y: meta.tile.y, res: meta.res,
+        canvas: meta.isNsfwLayer ? null : meta.canvas,
+        nsfwCanvas: meta.isNsfwLayer ? meta.canvas : null,
+        fadeStart: shouldFade ? now : 0, rev: meta.tile.rev,
+      });
+      fallbackSeen.delete(meta.key);
+      rendered++;
+    };
+
+    if (activeRasterJob) {
+      const tile = dataTiles.get(activeRasterJob.key);
+      if (!tile || tile.empty || tile.rev !== activeRasterJob.rev) {
+        dropActiveRasterJob();
+      } else {
+        const done = stepRasterJob(activeRasterJob.job, deadline);
+        if (done) {
+          const finished = activeRasterJob;
+          activeRasterJob = null;
+          commitJob(finished);
+        } else {
+          return true;
+        }
+      }
+    }
 
     while (rasterQueue.size > 0) {
       let best = null;
@@ -400,29 +492,35 @@ export function createTileStore(onTileReady, opts = {}) {
         }
       }
       if (!best) break;
-      const elapsed = (typeof performance !== 'undefined' ? performance.now() : now) - start;
-      if (rendered > 0 && elapsed >= budgetMs) break;
+      if (isMoving && best.priority > 0) break;
+      const elapsed = nowFn() - start;
+      if (rendered > 0 && (isMoving || elapsed >= budgetMs)) break;
       if (best.priority > 0 && elapsed >= budgetMs * 0.85) break;
 
       rasterQueue.delete(best.key);
       const tile = dataTiles.get(best.key);
       if (!tile || tile.empty) continue;
 
-      const existing = rasterPool.get(best.key);
-      const { sfwCanvas, nsfwCanvas } = rasterizeDualLayers(tile, best.res, existing);
-
-      const shouldFade = !noFade && best.fromFallback && !existing && best.priority === 0;
-      rasterPool.put(best.key, {
-        key: best.key, z: tile.z, x: tile.x, y: tile.y, res: best.res,
-        canvas: sfwCanvas, nsfwCanvas,
-        fadeStart: shouldFade ? now : 0, rev: tile.rev,
-      });
-      fallbackSeen.delete(best.key);
-      rendered++;
+      const allStrokes = resolveTimeFilteredStrokes(tile);
+      const { sfw, nsfw, hasNsfw } = splitByServerFlag(allStrokes);
+      const isNsfwLayer = hasNsfw && !nsfwEnabled;
+      const targetStrokes = isNsfwLayer ? mergeSfwAndNsfwLayers(sfw, nsfw) : sfw;
+      const canvas = rasterPool.acquireCanvas(best.res);
+      const job = createRasterJob(tile, best.res, targetStrokes, canvas, getMacroCanvas);
+      const meta = {
+        key: best.key, tile, rev: tile.rev, res: best.res,
+        priority: best.priority, fromFallback: best.fromFallback,
+        isNsfwLayer, canvas, staging: true, job,
+      };
+      if (!job.done && !stepRasterJob(job, deadline)) {
+        activeRasterJob = meta;
+        break;
+      }
+      commitJob(meta);
     }
 
     rasterPool.evictToBudget(lastProtectedKeys, minBudgetBytes, lastViewZ);
-    return rasterQueue.size > 0;
+    return Boolean(activeRasterJob) || rasterQueue.size > 0;
   }
 
   function prefetchView(targetX, targetY, targetZ, vw, vh, dpr = 1) {
@@ -439,6 +537,9 @@ export function createTileStore(onTileReady, opts = {}) {
     for (const inf of inflight.values()) inf.ctrl.abort();
     inflight.clear();
     fetchQueue.clear();
+    for (const job of ingestQueue.values()) strokeStore.releaseList(job.ids.subarray(0, job.cursor));
+    ingestQueue.clear();
+    dropActiveRasterJob();
     rasterQueue.clear();
     fallbackSeen.clear();
     dataTiles.clear();
@@ -456,40 +557,9 @@ export function createTileStore(onTileReady, opts = {}) {
     const tw = TILE_PX / (2 ** layerZ);
     const tl = camera.screenToWorld(0, 0, vw, vh);
     const br = camera.screenToWorld(vw, vh, vw, vh);
-    const lx0 = Math.floor(tl.x / tw);
-    const lx1 = Math.floor(br.x / tw);
-    const ly0 = Math.floor(tl.y / tw);
-    const ly1 = Math.floor(br.y / tw);
-    for (let ty = ly0; ty <= ly1; ty++) {
-      for (let tx = lx0; tx <= lx1; tx++) {
+    for (let ty = Math.floor(tl.y / tw); ty <= Math.floor(br.y / tw); ty++) {
+      for (let tx = Math.floor(tl.x / tw); tx <= Math.floor(br.x / tw); tx++) {
         protectedKeys.add(tileKey(canvasId, layerZ, tx, ty));
-      }
-    }
-  }
-
-  function drawLayerAtZ(ctx, layerZ, camera, vw, vh, dpr, fallbackIfMissing) {
-    const tw = TILE_PX / (2 ** layerZ);
-    const tl = camera.screenToWorld(0, 0, vw, vh);
-    const br = camera.screenToWorld(vw, vh, vw, vh);
-    const lx0 = Math.floor(tl.x / tw);
-    const lx1 = Math.floor(br.x / tw);
-    const ly0 = Math.floor(tl.y / tw);
-    const ly1 = Math.floor(br.y / tw);
-    for (let ty = ly0; ty <= ly1; ty++) {
-      for (let tx = lx0; tx <= lx1; tx++) {
-        const rect = tilePixelRect(tx, ty, tw, camera, vw, vh, dpr);
-        if (rect.w <= 0 || rect.h <= 0) continue;
-        const key = tileKey(canvasId, layerZ, tx, ty);
-        const d = dataTiles.get(key);
-        if (d && d.empty) continue;
-        const r = rasterPool.get(key);
-        if (r) {
-          rasterPool.touch(key);
-          const bmp = pickLayerCanvas(r);
-          if (bmp) ctx.drawImage(bmp, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
-        } else if (fallbackIfMissing) {
-          drawFallbackTile(ctx, canvasId, layerZ, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool, pickLayerCanvas);
-        }
       }
     }
   }
@@ -511,19 +581,16 @@ export function createTileStore(onTileReady, opts = {}) {
     const cyTile = camera.y / tileWorld;
 
     if (zoomChanged && !noFade && now > 0) {
-      // Keep the last fully-rendered layer as fromZ if user zoomed through multiple levels quickly
       const fromZ = (transition && !transition.ready) ? transition.fromZ : prevRenderedZ;
-      if (fromZ !== z) {
-        transition = { fromZ, toZ: z, waitStart: now, startTime: 0, ready: false };
-      } else {
-        transition = null;
-      }
+      transition = fromZ !== z ? { fromZ, toZ: z, waitStart: now, startTime: 0, ready: false } : null;
     } else if (noFade) {
       transition = null;
     }
 
     lastViewZ = z;
     lastViewBounds = { z, x0, x1, y0, y1 };
+
+    let keepAnimating = drainIngestQueue(now, isMoving);
 
     const protectedKeys = new Set();
     const visibleItems = [];
@@ -538,14 +605,15 @@ export function createTileStore(onTileReady, opts = {}) {
         protectedKeys.add(key);
 
         let dataTile = dataTiles.get(key);
-        if (!dataTile) dataTile = trySynthesizeFromAncestor(canvasId, z, tx, ty);
+        if (!dataTile && !ingestQueue.has(key)) dataTile = trySynthesizeFromAncestor(canvasId, z, tx, ty);
 
         if (dataTile) {
           touchDataTile(key, dataTile);
           if (!dataTile.empty) {
             nonEmptyVisible++;
             const raster = rasterPool.get(key);
-            if (!raster || raster.res !== res) {
+            const activeMatch = activeRasterJob && activeRasterJob.key === key && activeRasterJob.res === res;
+            if (!activeMatch && (!raster || raster.res !== res || !pickLayerCanvas(raster))) {
               enqueueRaster(key, 0, distSq, res, !transition && !raster && fallbackSeen.has(key));
             }
           }
@@ -562,24 +630,18 @@ export function createTileStore(onTileReady, opts = {}) {
       }
     }
 
-    if (transition) {
-      protectLayerBounds(transition.fromZ, camera, vw, vh, protectedKeys);
-    }
+    if (transition) protectLayerBounds(transition.fromZ, camera, vw, vh, protectedKeys);
 
     lastProtectedKeys = protectedKeys;
     const minBudgetBytes = Math.max(4, nonEmptyVisible + 4) * res * res * 4;
-    let keepAnimating = drainRasterQueue(now, isMoving, minBudgetBytes);
+    if (drainRasterQueue(now, isMoving, minBudgetBytes)) keepAnimating = true;
 
-    // Check if the incoming zoom layer is ready for a synchronized whole-viewport crossfade
     if (transition && !transition.ready) {
       let allReady = true;
       for (let i = 0; i < visibleItems.length; i++) {
         const it = visibleItems[i];
         const dt = it.dataTile || dataTiles.get(it.key);
-        if (!dt || (!dt.empty && !rasterPool.has(it.key))) {
-          allReady = false;
-          break;
-        }
+        if (!dt || (!dt.empty && !rasterPool.has(it.key))) { allReady = false; break; }
       }
       if (allReady || (now - transition.waitStart) >= HOLD_MAX_MS) {
         transition.ready = true;
@@ -592,100 +654,16 @@ export function createTileStore(onTileReady, opts = {}) {
       }
     }
 
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = true;
-    // Use 'medium' (bilinear, zero negative cubic ringing) when compositing adjacent tiles so
-    // tile boundaries never show faint bright/dark cubic-ringing creases during zoom scaling.
-    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'medium';
-
-    if (transition && now > 0) {
-      if (!transition.ready) {
-        // Hold seamlessly on outgoing zoom layer while incoming tiles load (zero partial chunks!)
-        drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
-        keepAnimating = true;
-      } else {
-        const p = (now - transition.startTime) / TRANSITION_MS;
-        if (p >= 1) {
-          transition = null;
-        } else if (p < 0.5) {
-          // Phase 1: outgoing layer stays 1.0, incoming layer glides 0 -> 1 on top
-          // (shared ink stays 100% solid, new detail & shifted colors fade in seamlessly)
-          const u = smoothstep(p * 2);
-          ctx.globalAlpha = 1;
-          drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
-          ctx.globalAlpha = Math.max(0.01, u);
-          for (let i = 0; i < visibleItems.length; i++) {
-            const { tx, ty, key, rect, dataTile } = visibleItems[i];
-            if (dataTile && dataTile.empty) continue;
-            const r = rasterPool.get(key);
-            if (r) {
-              rasterPool.touch(key);
-              const bmp = pickLayerCanvas(r);
-              if (bmp) ctx.drawImage(bmp, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
-            } else {
-              drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool, pickLayerCanvas);
-            }
-          }
-          ctx.globalAlpha = 1;
-          keepAnimating = true;
-        } else {
-          // Phase 2: outgoing layer dissolves 1 -> 0 underneath incoming layer at 1.0
-          // (vanishing drawings & empty tiles fade out cleanly with zero chunks!)
-          const v = smoothstep((p - 0.5) * 2);
-          ctx.globalAlpha = Math.max(0.01, 1 - v);
-          drawLayerAtZ(ctx, transition.fromZ, camera, vw, vh, dpr, true);
-          ctx.globalAlpha = 1;
-          for (let i = 0; i < visibleItems.length; i++) {
-            const { tx, ty, key, rect, dataTile } = visibleItems[i];
-            if (dataTile && dataTile.empty) continue;
-            const r = rasterPool.get(key);
-            if (r) {
-              rasterPool.touch(key);
-              const bmp = pickLayerCanvas(r);
-              if (bmp) ctx.drawImage(bmp, 0, 0, r.res, r.res, rect.x, rect.y, rect.w, rect.h);
-            } else {
-              drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool, pickLayerCanvas);
-            }
-          }
-          keepAnimating = true;
-        }
-      }
-    }
-
-    if (!transition) {
-      for (let i = 0; i < visibleItems.length; i++) {
-        const { tx, ty, key, rect, dataTile } = visibleItems[i];
-        if (dataTile && dataTile.empty) { fallbackSeen.delete(key); continue; }
-        const raster = rasterPool.get(key);
-        if (raster) {
-          rasterPool.touch(key);
-          const bmp = pickLayerCanvas(raster);
-          if (raster.fadeStart > 0 && now > 0) {
-            const rawT = (now - raster.fadeStart) / FADE_IN_MS;
-            if (rawT < 1) {
-              drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool, pickLayerCanvas);
-              ctx.globalAlpha = Math.max(0.01, smoothstep(rawT));
-              if (bmp) ctx.drawImage(bmp, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
-              ctx.globalAlpha = 1;
-              keepAnimating = true;
-              continue;
-            }
-            raster.fadeStart = 0;
-          }
-          if (bmp) ctx.drawImage(bmp, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
-        } else {
-          drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool, pickLayerCanvas);
-          fallbackSeen.add(key);
-        }
-      }
-    }
-    ctx.restore();
+    const comp = compositeVisibleTiles({
+      ctx, canvasId, z, camera, vw, vh, dpr, now,
+      visibleItems, transition, dataTiles, rasterPool, fallbackSeen, pickLayerCanvas,
+    });
+    transition = comp.transition;
+    if (comp.keepAnimating) keepAnimating = true;
 
     prevRenderedZ = z;
-
     pruneStaleQueues(z, x0, x1, y0, y1);
-    if (fetchQueue.size <= 16 && rasterQueue.size <= 12) {
+    if (!isMoving && fetchQueue.size <= 16 && rasterQueue.size <= 12) {
       for (const t of planPrefetchTargets(camera, z, x0, x1, y0, y1, vw, vh, lastCam, now)) {
         enqueueFetch(canvasId, t.z, t.x, t.y, t.priority, t.distSq, res);
       }
@@ -695,244 +673,22 @@ export function createTileStore(onTileReady, opts = {}) {
     return keepAnimating;
   }
 
-  function appendStrokeId(tile, id, sorted) {
-    const next = new Int32Array(tile.strokeIds.length + 1);
-    next.set(tile.strokeIds);
-    next[tile.strokeIds.length] = id;
-    if (sorted) next.sort();
-    tile.strokeIds = next;
-    tile.empty = false;
-  }
-
   function isTileVisible(tile) {
     return Boolean(lastViewBounds && tile.z === lastViewBounds.z
       && tile.x >= lastViewBounds.x0 && tile.x <= lastViewBounds.x1
       && tile.y >= lastViewBounds.y0 && tile.y <= lastViewBounds.y1);
   }
 
-  function applyStroke(stroke, bbox) {
-    const pts = decodeStrokePoints(stroke);
-    const box = bbox || stroke._bbox;
-    const extent = Math.max(box.maxx - box.minx, box.maxy - box.miny);
-    let changed = false;
-
-    // Pre-scan all overlapping tiles to compute unified cover metadata for a live macro stroke
-    // so every tile it touches shifts identically with zero tile-boundary seams.
-    let liveCover = stroke.cover || null;
-    if (!liveCover && stroke.q > 0) {
-      const maxFineQ = stroke.q * 0.5;
-      let minFineQ = Infinity;
-      let lSum = 0;
-      let lCnt = 0;
-      const seenFine = new Set();
-      for (const tile of dataTiles.values()) {
-        if (tile.canvasId !== canvasId || !boxesOverlap(box, tileBoxCoords(tile.z, tile.x, tile.y))) continue;
-        for (let i = 0; i < tile.strokeIds.length; i++) {
-          const fid = tile.strokeIds[i];
-          if (fid >= stroke.id || seenFine.has(fid)) continue;
-          const fs = strokeStore.get(fid);
-          if (!fs || fs.q > maxFineQ || !boxesOverlap(fs._bbox, box)) continue;
-          seenFine.add(fid);
-          if (fs.q < minFineQ) minFineQ = fs.q;
-          lSum += hexLightness(fs.color);
-          lCnt++;
-        }
-      }
-      if (lCnt > 0) {
-        liveCover = {
-          fineZ: Number(Math.log2(1 / (8 * minFineQ)).toFixed(2)),
-          fineL: Number((lSum / lCnt).toFixed(3)),
-        };
-      }
-    }
-
-    for (const tile of dataTiles.values()) {
-      if (tile.canvasId !== canvasId || !boxesOverlap(box, tileBoxCoords(tile.z, tile.x, tile.y))) continue;
-      const scale = 2 ** tile.z;
-      if (extent * scale < 0.5) { tile.complete = false; continue; }
-      if (tile.strokeIds.includes(stroke.id)) continue;
-
-      const rec = strokeStore.retain(liveCover ? { ...stroke, cover: liveCover } : stroke);
-      const inOrder = rec.id > tile.maxId;
-      appendStrokeId(tile, rec.id, !inOrder);
-      if (inOrder) tile.maxId = rec.id;
-
-      const strokes = resolveStrokes(tile);
-      const worldSize = TILE_PX / scale;
-      const echoPairs = computeLocalEchoPairs(strokes, tile.z, worldSize);
-      tile.localEchoes = echoPairs.all;
-      tile.localSafeEchoes = echoPairs.safe;
-
-      const raster = rasterPool.get(tile.key);
-      if (raster) {
-        if (!isTileVisible(tile)) {
-          rasterPool.remove(tile.key);
-        } else if (maxTimeMs === null && (rec.f || 0) === 0 && !raster.nsfwCanvas && inOrder && !partitionExcavation(strokes, tile.z, tile.x * worldSize, tile.y * worldSize).hasBuried) {
-          const tctx = raster.canvas.getContext('2d');
-          const resScale = raster.res / TILE_PX;
-          tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
-          drawStrokeIntoRect(tctx, rec, tile.x * worldSize, tile.y * worldSize, scale, TILE_CLIP);
-        } else {
-          const { sfwCanvas, nsfwCanvas } = rasterizeDualLayers(tile, raster.res, raster);
-          rasterPool.put(tile.key, { ...raster, canvas: sfwCanvas, nsfwCanvas });
-        }
-      }
-      changed = true;
-    }
-    return changed || pts.length > 0;
-  }
-
-  function applyRemove(ids, bboxes) {
-    const idSet = new Set(ids);
-    let changed = false;
-    for (const tile of dataTiles.values()) {
-      if (tile.canvasId !== canvasId) continue;
-      if (bboxes && bboxes.length > 0) {
-        const tb = tileBoxCoords(tile.z, tile.x, tile.y);
-        if (!bboxes.some((b) => boxesOverlap(b, tb))) continue;
-      }
-      const kept = [];
-      let removedAny = false;
-      for (let i = 0; i < tile.strokeIds.length; i++) {
-        const id = tile.strokeIds[i];
-        if (idSet.has(id)) { strokeStore.release(id); removedAny = true; }
-        else kept.push(id);
-      }
-      if (!removedAny) continue;
-      tile.strokeIds = kept.length > 0 ? Int32Array.from(kept) : EMPTY_I32;
-      tile.empty = kept.length === 0;
-      tile.serverEchoes = [];
-      const strokes = resolveStrokes(tile);
-      const echoPairs = computeLocalEchoPairs(strokes, tile.z, TILE_PX / (2 ** tile.z));
-      tile.localEchoes = echoPairs.all;
-      tile.localSafeEchoes = echoPairs.safe;
-      const raster = rasterPool.get(tile.key);
-      if (raster) {
-        if (tile.empty || !isTileVisible(tile)) rasterPool.remove(tile.key);
-        else {
-          const { sfwCanvas, nsfwCanvas } = rasterizeDualLayers(tile, raster.res, raster);
-          rasterPool.put(tile.key, { ...raster, canvas: sfwCanvas, nsfwCanvas });
-        }
-      }
-      changed = true;
-    }
-    return changed;
-  }
-
-  function applyRestore(strokes, bboxes) {
-    let changed = false;
-    for (let i = 0; i < strokes.length; i++) {
-      const stroke = strokes[i];
-      decodeStrokePoints(stroke);
-      const box = (bboxes && bboxes[i]) || stroke._bbox;
-      const extent = Math.max(box.maxx - box.minx, box.maxy - box.miny);
-      for (const tile of dataTiles.values()) {
-        if (tile.canvasId !== canvasId || !boxesOverlap(box, tileBoxCoords(tile.z, tile.x, tile.y))) continue;
-        const scale = 2 ** tile.z;
-        if (extent * scale < 0.5) { tile.complete = false; continue; }
-        if (tile.strokeIds.includes(stroke.id)) continue;
-        const rec = strokeStore.retain(stroke);
-        appendStrokeId(tile, rec.id, true);
-        if (rec.id > tile.maxId) tile.maxId = rec.id;
-        const tileStrokes = resolveStrokes(tile);
-        const echoPairs = computeLocalEchoPairs(tileStrokes, tile.z, TILE_PX / scale);
-        tile.localEchoes = echoPairs.all;
-        tile.localSafeEchoes = echoPairs.safe;
-        const raster = rasterPool.get(tile.key);
-        if (raster) {
-          if (!isTileVisible(tile)) rasterPool.remove(tile.key);
-          else {
-            const { sfwCanvas, nsfwCanvas } = rasterizeDualLayers(tile, raster.res, raster);
-            rasterPool.put(tile.key, { ...raster, canvas: sfwCanvas, nsfwCanvas });
-          }
-        }
-        changed = true;
-      }
-    }
-    return changed;
-  }
-
-  function applyFlags(updates, bboxes) {
-    const changedIds = strokeStore.updateFlags(updates);
-    if (changedIds.length === 0 && (!bboxes || bboxes.length === 0)) return false;
-    const idSet = new Set(changedIds);
-    let changed = false;
-
-    for (const tile of dataTiles.values()) {
-      if (tile.canvasId !== canvasId) continue;
-      let hit = false;
-      if (idSet.size > 0) {
-        const ids = tile.strokeIds;
-        for (let i = 0; i < ids.length; i++) {
-          if (idSet.has(ids[i])) { hit = true; break; }
-        }
-      }
-      if (!hit && bboxes && bboxes.length > 0 && tile.serverEchoes.length > 0) {
-        const tb = tileBoxCoords(tile.z, tile.x, tile.y);
-        if (bboxes.some((b) => boxesOverlap(b, tb))) {
-          tile.serverEchoes = [];
-          tile.complete = false;
-          changed = true;
-        }
-      }
-      if (!hit) continue;
-
-      const strokes = resolveStrokes(tile);
-      const echoPairs = computeLocalEchoPairs(strokes, tile.z, TILE_PX / (2 ** tile.z));
-      tile.localEchoes = echoPairs.all;
-      tile.localSafeEchoes = echoPairs.safe;
-      tile.serverEchoes = [];
-
-      const raster = rasterPool.get(tile.key);
-      if (raster) {
-        if (!isTileVisible(tile)) {
-          rasterPool.remove(tile.key);
-        } else {
-          const { sfwCanvas, nsfwCanvas } = rasterizeDualLayers(tile, raster.res, raster);
-          rasterPool.put(tile.key, { ...raster, canvas: sfwCanvas, nsfwCanvas });
-        }
-      }
-      changed = true;
-    }
-    return changed;
-  }
-
-  function getVisibleEchoes(camera, vw, vh) {
-    if (canvasId == null) return [];
-    const z = camera.tileZoom();
-    const tileWorld = TILE_PX / (2 ** z);
-    const tl = camera.screenToWorld(0, 0, vw, vh);
-    const br = camera.screenToWorld(vw, vh, vw, vh);
-    const x0 = Math.floor(tl.x / tileWorld);
-    const x1 = Math.floor(br.x / tileWorld);
-    const y0 = Math.floor(tl.y / tileWorld);
-    const y1 = Math.floor(br.y / tileWorld);
-    const out = [];
-    for (let ty = y0; ty <= y1; ty++) {
-      for (let tx = x0; tx <= x1; tx++) {
-        const tile = dataTiles.get(tileKey(canvasId, z, tx, ty));
-        if (!tile) continue;
-        if (tile.serverEchoes.length > 0) {
-          if (nsfwEnabled) {
-            for (let i = 0; i < tile.serverEchoes.length; i++) {
-              const e = tile.serverEchoes[i];
-              if (e.nsfwOnly) continue;
-              if (e.safeCount != null && e.safeCount < e.count) {
-                out.push({ ...e, x: e.sx ?? e.x, y: e.sy ?? e.y, count: e.safeCount });
-              } else {
-                out.push(e);
-              }
-            }
-          } else {
-            out.push(...tile.serverEchoes);
-          }
-        }
-        const loc = nsfwEnabled ? (tile.localSafeEchoes || tile.localEchoes) : tile.localEchoes;
-        if (loc && loc.length > 0) out.push(...loc);
-      }
-    }
-    return out;
-  }
+  const mutCtx = () => ({
+    canvasId,
+    dataTiles,
+    strokeStore,
+    rasterPool,
+    resolveStrokes,
+    isTileVisible,
+    rasterizeDualLayers,
+    getMaxTime: () => maxTimeMs,
+  });
 
   return {
     setCanvasId,
@@ -942,14 +698,15 @@ export function createTileStore(onTileReady, opts = {}) {
     getMaxTime: () => maxTimeMs,
     drawVisible,
     prefetchView,
-    applyStroke,
-    applyRemove,
-    applyRestore,
-    applyFlags,
+    applyStroke: (stroke, bbox) => applyStrokeToTiles(mutCtx(), stroke, bbox),
+    applyRemove: (ids, bboxes) => applyRemoveToTiles(mutCtx(), ids, bboxes),
+    applyRestore: (strokes, bboxes) => applyRestoreToTiles(mutCtx(), strokes, bboxes),
+    applyFlags: (updates, bboxes) => applyFlagsToTiles(mutCtx(), updates, bboxes),
     invalidateCompleteness() {
       for (const tile of dataTiles.values()) tile.complete = false;
     },
     trimMemory() {
+      dropActiveRasterJob();
       rasterQueue.clear();
       rasterPool.trim(null);
       releaseMacroCanvas();
@@ -958,13 +715,14 @@ export function createTileStore(onTileReady, opts = {}) {
     getStrokeRecords: () => strokeStore.values(),
     getStrokeCount: () => strokeStore.size(),
     getStrokeVersion: () => strokeStore.getVersion(),
-    getVisibleEchoes,
+    getVisibleEchoes: (camera, vw, vh) => collectTileEchoes(canvasId, dataTiles, camera, vw, vh, nsfwEnabled),
     getMemoryStats: () => ({
       dataTiles: dataTiles.size,
       strokes: strokeStore.getStats(),
       raster: rasterPool.getStats(),
       inflight: inflight.size,
       fetchQueued: fetchQueue.size,
+      ingestQueued: ingestQueue.size,
       rasterQueued: rasterQueue.size,
     }),
   };

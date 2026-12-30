@@ -2,6 +2,7 @@
 
 import { BRUSHES, BRUSH_FAMILIES, getBrush, makeRng } from '../shared/brushes/index.js';
 import { SWATCHES } from './palette.js';
+import { mountColorPicker } from './color-picker.js';
 
 const DEFAULT_COLOR = '#18181b';
 const DEFAULT_SIZE = 6;
@@ -53,7 +54,14 @@ export function createToolbar(containerEl, opts) {
   };
   const recentColors = [DEFAULT_COLOR];
   let openPanel = null; // null | 'brushes' | 'color'
+  let colorPickerCtrl = null;
   let isDarkTheme = false;
+  let handActive = false;
+  let eraserActive = false;
+  let pickerActive = false;
+  let sizeLocked = false;
+  let lockedWorldSize = null;
+  let currentZoom = 1;
 
   const bar = document.createElement('div');
   bar.className = 'toolbar ui-adaptive';
@@ -93,6 +101,16 @@ export function createToolbar(containerEl, opts) {
   const sizeVal = document.createElement('span');
   sizeVal.className = 'size-val';
   sizeWrap.append(sizeInput, sizeVal);
+
+  const lockIconUnlocked = 'M6.5 9V6.5a3.5 3.5 0 016.8-1.2M5 9h10a1.5 1.5 0 011.5 1.5v5A1.5 1.5 0 0115 17H5a1.5 1.5 0 01-1.5-1.5v-5A1.5 1.5 0 015 9z';
+  const lockIconLocked = 'M6.5 9V6.5a3.5 3.5 0 017 0V9M5 9h10a1.5 1.5 0 011.5 1.5v5A1.5 1.5 0 0115 17H5a1.5 1.5 0 01-1.5-1.5v-5A1.5 1.5 0 015 9z';
+  const sizeLockBtn = document.createElement('button');
+  sizeLockBtn.type = 'button';
+  sizeLockBtn.className = 'tb-btn size-lock-btn';
+  sizeLockBtn.appendChild(makeIcon(lockIconUnlocked));
+  sizeLockBtn.setAttribute('aria-label', 'Lock brush size to canvas when zooming');
+  sizeLockBtn.setAttribute('aria-pressed', 'false');
+  sizeLockBtn.title = 'Lock brush size to canvas when zooming (L)';
 
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
@@ -136,7 +154,7 @@ export function createToolbar(containerEl, opts) {
   inkPct.textContent = '100%';
   inkMeter.append(inkLabel, inkTrack, inkPct);
 
-  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, eraserBtn, undoBtn, handBtn, inkMeter);
+  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, sizeLockBtn, eraserBtn, undoBtn, handBtn, inkMeter);
 
   const popover = document.createElement('div');
   popover.className = 'popover ui-adaptive hidden';
@@ -151,10 +169,19 @@ export function createToolbar(containerEl, opts) {
     if (recentColors.length > 8) recentColors.pop();
   }
 
-  function selectColor(hex) {
+  function selectColor(hex, remember = true) {
     state.color = hex.toLowerCase();
-    rememberColor(state.color);
+    if (remember) rememberColor(state.color);
     syncLabels();
+  }
+
+  function isDrawModeActive() {
+    return !handActive && !eraserActive && !pickerActive;
+  }
+
+  function formatSizeLabel(sz) {
+    if (sz < 2) return `${Number(sz.toFixed(1))}px`;
+    return `${Math.round(sz)}px`;
   }
 
   function syncLabels() {
@@ -162,14 +189,30 @@ export function createToolbar(containerEl, opts) {
     brushBtn.textContent = b.name;
     colorDot.style.backgroundColor = state.color;
     colorDot.style.opacity = String(state.opacity);
-    sizeInput.value = String(state.size);
-    sizeVal.textContent = `${Math.round(state.size)}px`;
-    brushBtn.classList.toggle('active', openPanel === 'brushes');
+    sizeInput.value = String(Math.max(1, Math.min(160, Math.round(state.size))));
+    sizeVal.textContent = formatSizeLabel(state.size);
+    sizeLockBtn.classList.toggle('active', sizeLocked);
+    sizeLockBtn.setAttribute('aria-pressed', sizeLocked ? 'true' : 'false');
+    sizeLockBtn.title = sizeLocked
+      ? 'Brush size locked to canvas — click to unlock (L)'
+      : 'Lock brush size to canvas when zooming (L)';
+    brushBtn.classList.toggle('active', openPanel === 'brushes' || isDrawModeActive());
+    brushBtn.setAttribute('aria-pressed', isDrawModeActive() ? 'true' : 'false');
     colorBtn.classList.toggle('active', openPanel === 'color');
+  }
+
+  function setSizeLocked(next, zoom = currentZoom) {
+    sizeLocked = Boolean(next);
+    currentZoom = zoom > 0 ? zoom : currentZoom;
+    lockedWorldSize = sizeLocked ? state.size / currentZoom : null;
+    sizeLockBtn.textContent = '';
+    sizeLockBtn.appendChild(makeIcon(sizeLocked ? lockIconLocked : lockIconUnlocked));
+    syncLabels();
   }
 
   function closePanel() {
     openPanel = null;
+    colorPickerCtrl = null;
     popover.classList.add('hidden');
     syncLabels();
   }
@@ -211,77 +254,23 @@ export function createToolbar(containerEl, opts) {
 
   function renderColorPanel() {
     popover.textContent = '';
-    const grid = document.createElement('div');
-    grid.className = 'swatch-grid';
-    for (const hex of SWATCHES) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'swatch-btn' + (hex === state.color ? ' active' : '');
-      btn.style.backgroundColor = hex;
-      btn.setAttribute('aria-label', `Color ${hex}`);
-      btn.addEventListener('click', () => {
-        selectColor(hex);
-        renderColorPanel();
-      });
-      grid.appendChild(btn);
-    }
-    popover.appendChild(grid);
-
-    const customRow = document.createElement('div');
-    customRow.className = 'popover-row';
-    const customLbl = document.createElement('span');
-    customLbl.textContent = 'Custom';
-    const picker = document.createElement('input');
-    picker.type = 'color';
-    picker.value = state.color;
-    picker.setAttribute('aria-label', 'Custom color');
-    picker.addEventListener('input', () => selectColor(picker.value));
-    picker.addEventListener('change', () => renderColorPanel());
-    customRow.append(customLbl, picker);
-    popover.appendChild(customRow);
-
-    if (recentColors.length > 0) {
-      const recRow = document.createElement('div');
-      recRow.className = 'recent-row';
-      const recLbl = document.createElement('span');
-      recLbl.textContent = 'Recent';
-      recLbl.className = 'family-title';
-      recRow.appendChild(recLbl);
-      for (const hex of recentColors) {
-        const rb = document.createElement('button');
-        rb.type = 'button';
-        rb.className = 'recent-swatch';
-        rb.style.backgroundColor = hex;
-        rb.setAttribute('aria-label', `Recent color ${hex}`);
-        rb.addEventListener('click', () => {
-          selectColor(hex);
-          renderColorPanel();
-        });
-        recRow.appendChild(rb);
-      }
-      popover.appendChild(recRow);
-    }
-
-    const opRow = document.createElement('div');
-    opRow.className = 'popover-row';
-    const opLbl = document.createElement('span');
-    opLbl.textContent = 'Opacity';
-    const opInput = document.createElement('input');
-    opInput.type = 'range';
-    opInput.min = '5';
-    opInput.max = '100';
-    opInput.value = String(Math.round(state.opacity * 100));
-    opInput.setAttribute('aria-label', 'Opacity');
-    const opVal = document.createElement('span');
-    opVal.className = 'size-val';
-    opVal.textContent = `${Math.round(state.opacity * 100)}%`;
-    opInput.addEventListener('input', () => {
-      state.opacity = Math.max(0.05, Math.min(1, Number(opInput.value) / 100));
-      opVal.textContent = `${Math.round(state.opacity * 100)}%`;
-      syncLabels();
+    colorPickerCtrl = mountColorPicker(popover, {
+      color: state.color,
+      opacity: state.opacity,
+      swatches: SWATCHES,
+      recentColors,
+      onColorChange(hex) {
+        selectColor(hex, false);
+      },
+      onColorCommit(hex) {
+        selectColor(hex, true);
+        if (colorPickerCtrl) colorPickerCtrl.sync(null, null, recentColors);
+      },
+      onOpacityChange(nextOpacity) {
+        state.opacity = nextOpacity;
+        syncLabels();
+      },
     });
-    opRow.append(opLbl, opInput, opVal);
-    popover.appendChild(opRow);
   }
 
   function togglePanel(name) {
@@ -296,7 +285,16 @@ export function createToolbar(containerEl, opts) {
     syncLabels();
   }
 
-  brushBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePanel('brushes'); });
+  brushBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.detail > 0) brushBtn.blur();
+    if (!isDrawModeActive()) {
+      if (openPanel) closePanel();
+      if (opts.onSelectDrawTool) opts.onSelectDrawTool();
+      return;
+    }
+    togglePanel('brushes');
+  });
   colorBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePanel('color'); });
   pickerBtn.addEventListener('click', (e) => {
     if (e.detail > 0) pickerBtn.blur();
@@ -305,7 +303,13 @@ export function createToolbar(containerEl, opts) {
   });
   sizeInput.addEventListener('input', () => {
     state.size = Number(sizeInput.value);
+    if (sizeLocked) lockedWorldSize = state.size / currentZoom;
     syncLabels();
+    if (opts.onSizeChange) opts.onSizeChange(state.size);
+  });
+  sizeLockBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) sizeLockBtn.blur();
+    setSizeLocked(!sizeLocked, currentZoom);
     if (opts.onSizeChange) opts.onSizeChange(state.size);
   });
   eraserBtn.addEventListener('click', (e) => {
@@ -329,24 +333,29 @@ export function createToolbar(containerEl, opts) {
   return {
     getState() { return { ...state }; },
     setHandActive(active) {
-      const on = Boolean(active);
-      handBtn.classList.toggle('active', on);
-      handBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      handActive = Boolean(active);
+      handBtn.classList.toggle('active', handActive);
+      handBtn.setAttribute('aria-pressed', handActive ? 'true' : 'false');
+      syncLabels();
     },
     setEraserActive(active) {
-      const on = Boolean(active);
-      eraserBtn.classList.toggle('active', on);
-      eraserBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      eraserActive = Boolean(active);
+      eraserBtn.classList.toggle('active', eraserActive);
+      eraserBtn.setAttribute('aria-pressed', eraserActive ? 'true' : 'false');
+      syncLabels();
     },
     setPickerActive(active) {
-      const on = Boolean(active);
-      pickerBtn.classList.toggle('active', on);
-      pickerBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      pickerActive = Boolean(active);
+      pickerBtn.classList.toggle('active', pickerActive);
+      pickerBtn.setAttribute('aria-pressed', pickerActive ? 'true' : 'false');
+      syncLabels();
     },
     setColor(hex) {
       if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
-      selectColor(hex);
-      if (openPanel === 'color') renderColorPanel();
+      selectColor(hex, true);
+      if (openPanel === 'color' && colorPickerCtrl) {
+        colorPickerCtrl.sync(state.color, state.opacity, recentColors);
+      }
     },
     setUndoEnabled(enabled) { undoBtn.disabled = !enabled; },
     setInkRatio(ratio) {
@@ -365,8 +374,20 @@ export function createToolbar(containerEl, opts) {
       if (idx < 0) idx = SIZE_STEPS.length - 1;
       const next = Math.max(0, Math.min(SIZE_STEPS.length - 1, idx + dir));
       state.size = SIZE_STEPS[next];
+      if (sizeLocked) lockedWorldSize = state.size / currentZoom;
       syncLabels();
       if (opts.onSizeChange) opts.onSizeChange(state.size);
+    },
+    toggleSizeLock(zoom) {
+      setSizeLocked(!sizeLocked, zoom);
+      if (opts.onSizeChange) opts.onSizeChange(state.size);
+    },
+    syncZoom(zoom) {
+      if (!(zoom > 0)) return;
+      currentZoom = zoom;
+      if (!sizeLocked || lockedWorldSize == null) return;
+      state.size = Math.max(0.05, Math.min(400, lockedWorldSize * currentZoom));
+      syncLabels();
     },
     setVisible(vis) {
       containerEl.classList.toggle('hidden', !vis);

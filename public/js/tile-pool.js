@@ -98,8 +98,8 @@ export function createRasterPool(opts = {}) {
         recycleCanvas(prev.nsfwCanvas, prev.res);
       }
     }
-    const layers = entry.nsfwCanvas ? 2 : 1;
-    entry.bytes = entry.res * entry.res * 4 * layers;
+    const layers = (entry.canvas ? 1 : 0) + (entry.nsfwCanvas ? 1 : 0);
+    entry.bytes = entry.res * entry.res * 4 * Math.max(1, layers);
     entries.set(key, entry);
     activeBytes += entry.bytes;
     return entry;

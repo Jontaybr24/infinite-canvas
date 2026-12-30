@@ -57,6 +57,7 @@ const toolbar = createToolbar(toolbarWrap, {
     if (input) input.setPickerMode(!input.pickerMode);
   },
   onSelectDrawTool() {
+    if (input && input.handMode) input.setHandMode(false);
     if (input && input.eraserMode) input.setEraserMode(false);
     if (input && input.pickerMode) input.setPickerMode(false);
   },
@@ -64,6 +65,8 @@ const toolbar = createToolbar(toolbarWrap, {
     handleUndo();
   },
   onSizeChange() {
+    const s = toolbar.getState();
+    brushCursor.updateStyle(s.size, s.color, s.brush);
     if (input && input.refreshCursor) input.refreshCursor();
   },
 });
@@ -79,7 +82,10 @@ const notices = createNotices(noticesWrap, {
 
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
-    onCameraChange: () => updateZoomHint(),
+    onCameraChange() {
+      toolbar.syncZoom(camera.zoom);
+      updateZoomHint();
+    },
     onCopied: (msg) => showToast(msg, 2400),
   })
   : null;
@@ -88,6 +94,7 @@ const depthHud = coordsWrap
   ? createDepthHud(coordsWrap, stageEl, camera, renderer, {
     canClickGlint: () => Boolean(!currentCanvas || currentCanvas.state !== 'open' || (input && input.handMode)),
     onCameraChange() {
+      toolbar.syncZoom(camera.zoom);
       updateZoomHint();
       if (coordsHud) coordsHud.sync();
     },
@@ -223,7 +230,8 @@ async function handleStrokeComplete(payload) {
     renderer.rejectOptimistic(localId);
     showToast(formatRefusal(res));
     if (res.status === 409 && currentCanvas && currentCanvas.id === cid) {
-      loadInitialState();
+      toolbar.syncZoom(camera.zoom);
+loadInitialState();
     }
   }
 }
@@ -317,16 +325,16 @@ input = createInput(stageEl, camera, renderer, {
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onStepSize: (dir) => {
     toolbar.stepSize(dir);
-    const s = toolbar.getState();
-    brushCursor.updateStyle(s.size, s.color);
-    if (input && input.refreshCursor) input.refreshCursor();
+  },
+  onToggleSizeLock: () => {
+    toolbar.toggleSizeLock(camera.zoom);
   },
   onDrawHover(sx, sy) {
     if (sx == null) {
       brushCursor.hide();
     } else {
       const s = toolbar.getState();
-      brushCursor.show(sx, sy, s.size, s.color);
+      brushCursor.show(sx, sy, s.size, s.color, s.brush);
     }
   },
   onHandChange: (active) => toolbar.setHandActive(active),
@@ -372,6 +380,10 @@ input = createInput(stageEl, camera, renderer, {
     }
   },
   onCameraChange() {
+    toolbar.syncZoom(camera.zoom);
+    const s = toolbar.getState();
+    brushCursor.updateStyle(s.size, s.color, s.brush);
+    if (input && input.refreshCursor) input.refreshCursor();
     updateZoomHint();
     if (!camera.canDraw()) brushCursor.hide();
     if (coordsHud) coordsHud.sync();
@@ -435,4 +447,5 @@ window.addEventListener('resize', () => {
   updateAdaptiveContrast();
 });
 
+toolbar.syncZoom(camera.zoom);
 loadInitialState();

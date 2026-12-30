@@ -1,12 +1,14 @@
-// Per-canvas in-memory extent-sorted TypedArray spatial index & pre-encoded tile response cache.
+// Per-canvas in-memory extent-tiered spatial index & pre-encoded tile response cache.
 
 import { flagCodeFromRow } from './safety.js';
+import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-grid.js';
 
 const MAX_INDEXED_CANVASES = 2;
 const PENDING_MERGE_THRESHOLD = 256;
 const MAX_RESP_CACHE_BYTES = 12 * 1024 * 1024;
-const MAX_PAYLOAD_CACHE = 8000;
+const MAX_PAYLOAD_CACHE = 16000;
 const PK_CHUNK_SIZE = 500;
+const GRID_MIN_STROKES = 2048;
 
 function formatRowToPublic(row) {
   const ptsB64 = typeof row.pts === 'string'
@@ -38,7 +40,6 @@ function colorLightnessByte(hex) {
   const r = ((n >>> 16) & 255) / 255;
   const g = ((n >>> 8) & 255) / 255;
   const b = (n & 255) / 255;
-  // Fast perceptual lightness approximation (matches OKLCH L within ~0.04)
   const rl = r <= 0.04045 ? r / 12.92 : ((r + 0.055) / 1.055) ** 2.4;
   const gl = g <= 0.04045 ? g / 12.92 : ((g + 0.055) / 1.055) ** 2.4;
   const bl = b <= 0.04045 ? b / 12.92 : ((b + 0.055) / 1.055) ** 2.4;
@@ -58,9 +59,9 @@ function findFirstBelowExtent(extents, minExtent) {
 }
 
 export function createSpatialManager(db, stmts) {
-  const indices = new Map(); // canvasId -> index
-  const respCache = new Map(); // key -> { cid, rev, minx, maxx, miny, maxy, jsonBuf, gzBuf, bytes }
-  const payloadCache = new Map(); // strokeId -> pre-formatted public stroke object
+  const indices = new Map();
+  const respCache = new Map();
+  const payloadCache = new Map();
   let respBytes = 0;
 
   function cachePayload(pub) {
@@ -72,7 +73,6 @@ export function createSpatialManager(db, stmts) {
     }
   }
 
-  // Prepare chunked PK fetch statements lazily
   const chunkStmts = new Map();
   function getChunkStmt(len) {
     let s = chunkStmts.get(len);
@@ -116,24 +116,16 @@ export function createSpatialManager(db, stmts) {
       luma[i] = colorLightnessByte(r.color);
       flag[i] = flagCodeFromRow(r);
     }
+    const grid = n >= GRID_MIN_STROKES ? buildTieredSpatialGrid(n, minx, maxx, miny, maxy, extent, q) : null;
     const idx = {
       canvasId: canvas.id,
       strokeCount: canvas.stroke_count,
       rev: canvas.rev,
-      ids,
-      minx,
-      maxx,
-      miny,
-      maxy,
-      extent,
-      width,
-      q,
-      luma,
-      flag,
-      minQ,
+      ids, minx, maxx, miny, maxy, extent, width, q, luma, flag, minQ,
+      grid,
       pending: [],
       removedIds: new Set(),
-      coverCache: new Map(), // macroStrokeId -> { fineZ, fineL } | null
+      coverCache: new Map(),
     };
     indices.delete(canvas.id);
     indices.set(canvas.id, idx);
@@ -178,19 +170,13 @@ export function createSpatialManager(db, stmts) {
     if (stroke.q < idx.minQ) idx.minQ = stroke.q;
     idx.pending.push({
       id: stroke.id,
-      minx: bbox.minx,
-      maxx: bbox.maxx,
-      miny: bbox.miny,
-      maxy: bbox.maxy,
+      minx: bbox.minx, maxx: bbox.maxx, miny: bbox.miny, maxy: bbox.maxy,
       extent: Math.max(bbox.maxx - bbox.minx, bbox.maxy - bbox.miny),
-      width: stroke.width,
-      q: stroke.q,
+      width: stroke.width, q: stroke.q,
       luma: colorLightnessByte(stroke.color),
       flag: stroke.f || 0,
     });
-    if (idx.pending.length >= PENDING_MERGE_THRESHOLD) {
-      indices.delete(canvasId);
-    }
+    if (idx.pending.length >= PENDING_MERGE_THRESHOLD) indices.delete(canvasId);
   }
 
   function onRemoveStrokes(canvasId, ids, bboxes, updatedCanvas) {
@@ -216,7 +202,6 @@ export function createSpatialManager(db, stmts) {
 
   function onRestoreStrokes(canvasId, restoredItems, updatedCanvas) {
     for (const item of restoredItems) invalidateRespForBox(canvasId, item.bbox);
-    // Rebuild cleanly on next query when restoring
     indices.delete(canvasId);
     if (updatedCanvas) invalidateRespForBox(canvasId, null);
   }
@@ -246,32 +231,44 @@ export function createSpatialManager(db, stmts) {
 
   function getMacroCoverMeta(idx, m) {
     if (idx.coverCache.has(m.id)) return idx.coverCache.get(m.id);
-    const maxFineQ = m.q * 0.5; // fineDrawZ >= macroDrawZ + 1.0
+    const maxFineQ = m.q * 0.5;
     if (maxFineQ < idx.minQ) {
       idx.coverCache.set(m.id, null);
       return null;
     }
-    const { ids, minx, maxx, miny, maxy, q, luma, removedIds, pending } = idx;
-    const n = ids.length;
+    const { ids, minx, maxx, miny, maxy, q, luma, removedIds, pending, grid } = idx;
     const hasRemoved = removedIds.size > 0;
     const mId = m.id;
-    const bx0 = m.minx;
-    const bx1 = m.maxx;
-    const by0 = m.miny;
-    const by1 = m.maxy;
+    const bx0 = m.minx; const bx1 = m.maxx; const by0 = m.miny; const by1 = m.maxy;
     let minFineQ = Infinity;
     let lumaSum = 0;
     let count = 0;
+    let checked = 0;
 
-    for (let i = 0; i < n; i++) {
-      if (ids[i] >= mId) continue;
+    const inspectIdx = (i) => {
+      if (++checked > 2048) return false;
+      if (ids[i] >= mId) return true;
       const fq = q[i];
-      if (fq > maxFineQ) continue;
-      if (maxx[i] < bx0 || minx[i] > bx1 || maxy[i] < by0 || miny[i] > by1) continue;
-      if (hasRemoved && removedIds.has(ids[i])) continue;
+      if (fq > maxFineQ) return true;
+      if (maxx[i] < bx0 || minx[i] > bx1 || maxy[i] < by0 || miny[i] > by1) return true;
+      if (hasRemoved && removedIds.has(ids[i])) return true;
       if (fq < minFineQ) minFineQ = fq;
       lumaSum += luma[i];
       count++;
+      return count < 64;
+    };
+
+    if (grid) {
+      const stamp = nextSeenStamp(grid);
+      for (let ti = grid.tiers.length - 1; ti >= 0 && checked <= 2048 && count < 64; ti--) {
+        const grp = grid.tiers[ti];
+        if (grp.minQ > maxFineQ) continue;
+        visitTierBox(grid, grp, stamp, bx0, bx1, by0, by1, inspectIdx, { sampleOk: true });
+      }
+    } else {
+      for (let i = 0; i < ids.length; i++) {
+        if (inspectIdx(i) === false) break;
+      }
     }
     for (let i = 0; i < pending.length; i++) {
       const p = pending[i];
@@ -296,48 +293,79 @@ export function createSpatialManager(db, stmts) {
 
   function query(canvas, qMinx, qMaxx, qMiny, qMaxy, minExtent, maxStrokes, hiddenLimit = 64, tileZ = 0) {
     const idx = getIndex(canvas);
-    const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending } = idx;
+    const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending, grid } = idx;
     const n = ids.length;
-    const split = findFirstBelowExtent(extent, minExtent);
     const hasRemoved = removedIds.size > 0;
     const scale = 2 ** tileZ;
     const macroQMin = 1 / (8 * (2 ** (tileZ - 1.0)));
 
     const visibleMeta = [];
-    for (let i = 0; i < split; i++) {
-      if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
-      const id = ids[i];
-      if (hasRemoved && removedIds.has(id)) continue;
-      visibleMeta.push({
-        id,
-        minx: minx[i],
-        maxx: maxx[i],
-        miny: miny[i],
-        maxy: maxy[i],
-        extent: extent[i],
-        width: width[i],
-        q: q[i],
-        flag: flag[i],
-      });
-      if (visibleMeta.length >= maxStrokes) break;
-    }
-
     const hiddenRows = [];
-    for (let i = split; i < n; i++) {
-      if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
-      const id = ids[i];
-      if (hasRemoved && removedIds.has(id)) continue;
-      hiddenRows.push({
-        id,
-        minx: minx[i],
-        maxx: maxx[i],
-        miny: miny[i],
-        maxy: maxy[i],
-        extent: extent[i],
-        q: q[i],
-        flag: flag[i],
-      });
-      if (hiddenRows.length >= hiddenLimit) break;
+
+    if (grid) {
+      const stamp = nextSeenStamp(grid);
+      const tiers = grid.tiers;
+      for (let ti = 0; ti < tiers.length; ti++) {
+        const grp = tiers[ti];
+        const needVis = maxStrokes - visibleMeta.length;
+        const canVisible = grp.maxExt >= minExtent && needVis > 0;
+        const canHidden = grp.minExt < minExtent && hiddenRows.length < hiddenLimit;
+        if (!canVisible && !canHidden) continue;
+
+        const tierVis = canVisible ? [] : null;
+        visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, (i) => {
+          if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) return true;
+          const id = ids[i];
+          if (hasRemoved && removedIds.has(id)) return true;
+          const ext = extent[i];
+          if (ext >= minExtent) {
+            if (tierVis) {
+              tierVis.push({
+                id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
+                extent: ext, width: width[i], q: q[i], flag: flag[i],
+              });
+              return 1;
+            }
+          } else if (hiddenRows.length < hiddenLimit) {
+            hiddenRows.push({
+              id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
+              extent: ext, q: q[i], flag: flag[i],
+            });
+          }
+          if (!tierVis && hiddenRows.length >= hiddenLimit) return false;
+          return true;
+        }, { sampleOk: !canVisible && canHidden, perCellCap: canVisible && !canHidden ? needVis : 0 });
+
+        if (tierVis && tierVis.length > 0) {
+          if (tierVis.length > needVis) {
+            tierVis.sort((a, b) => (b.extent - a.extent) || (a.id - b.id));
+            tierVis.length = needVis;
+          }
+          for (let k = 0; k < tierVis.length; k++) visibleMeta.push(tierVis[k]);
+        }
+      }
+    } else {
+      const split = findFirstBelowExtent(extent, minExtent);
+      for (let i = 0; i < split; i++) {
+        if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
+        const id = ids[i];
+        if (hasRemoved && removedIds.has(id)) continue;
+        visibleMeta.push({
+          id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
+          extent: extent[i], width: width[i], q: q[i], flag: flag[i],
+        });
+        if (visibleMeta.length >= maxStrokes) break;
+      }
+      for (let i = split; i < n; i++) {
+        if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
+        const id = ids[i];
+        if (hasRemoved && removedIds.has(id)) continue;
+        hiddenRows.push({
+          id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
+          extent: extent[i], q: q[i], flag: flag[i],
+        });
+        if (hiddenRows.length >= hiddenLimit) break;
+      }
     }
 
     if (pending.length > 0) {
@@ -361,7 +389,6 @@ export function createSpatialManager(db, stmts) {
 
     visibleMeta.sort((a, b) => a.id - b.id);
 
-    // Attach globally consistent cover metadata to any covering macro stroke in this tile
     const coverById = new Map();
     let macroChecked = 0;
     for (let i = 0; i < visibleMeta.length; i++) {
@@ -374,12 +401,20 @@ export function createSpatialManager(db, stmts) {
       }
     }
 
-    // Fetch only cache-missed stroke payloads from SQLite in chunked PK queries (ascending ID order)
     const missingIds = [];
+    const hitByIndex = new Array(visibleMeta.length);
     for (let i = 0; i < visibleMeta.length; i++) {
       const id = visibleMeta[i].id;
-      if (!payloadCache.has(id)) missingIds.push(id);
+      const hit = payloadCache.get(id);
+      if (hit) {
+        payloadCache.delete(id);
+        payloadCache.set(id, hit);
+        hitByIndex[i] = hit;
+      } else {
+        missingIds.push(id);
+      }
     }
+    const fetchedById = missingIds.length > 0 ? new Map() : null;
     for (let off = 0; off < missingIds.length; off += PK_CHUNK_SIZE) {
       const end = Math.min(missingIds.length, off + PK_CHUNK_SIZE);
       const len = end - off;
@@ -387,7 +422,9 @@ export function createSpatialManager(db, stmts) {
       for (let j = 0; j < len; j++) params[j] = missingIds[off + j];
       const rows = getChunkStmt(len).all(...params);
       for (let j = 0; j < rows.length; j++) {
-        cachePayload(formatRowToPublic(rows[j]));
+        const pub = formatRowToPublic(rows[j]);
+        cachePayload(pub);
+        fetchedById.set(pub.id, pub);
       }
     }
 
@@ -395,7 +432,7 @@ export function createSpatialManager(db, stmts) {
     let pLen = 0;
     for (let i = 0; i < visibleMeta.length; i++) {
       const id = visibleMeta[i].id;
-      const base = payloadCache.get(id);
+      const base = hitByIndex[i] || (fetchedById ? fetchedById.get(id) : null);
       if (!base) continue;
       const cov = coverById.get(id);
       payloads[pLen++] = cov ? { ...base, cover: cov } : base;

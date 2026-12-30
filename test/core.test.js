@@ -21,6 +21,7 @@ import {
   countBySessionOf,
 } from '../src/strokes.js';
 import { createRateLimiter, getBudgetSnapshot } from '../src/budget.js';
+import { createSpatialManager } from '../src/spatial-index.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 
 function makeStrokePayload({ x0 = 0, y0 = 0, x1 = 10, y1 = 0, width = 6, q = 0.125, brush = 'pen', startedAt } = {}) {
@@ -429,6 +430,54 @@ test('undo returns canvas bytes and refunds ink; master remove/restore works on 
     const tOne = queryTile(dbCtx, canvas.id, 0, 0, 0, config.limits);
     assert.deepEqual(tOne.strokes.map((s) => s.id), [sSmall.stroke.id]);
     assert.ok(tOne.rev > tEmpty.rev);
+  } finally {
+    cleanup();
+  }
+});
+
+test('tiered spatial grid matches SQL tile query on >2048 strokes and preserves macro cover metadata', () => {
+  const { dbCtx, cleanup } = makeTempDb();
+  try {
+    const config = parseConfig({}, { canvasMaxBytes: 50_000_000 });
+    const now = 1_700_000_000_000;
+    const { canvas } = startCanvas(dbCtx, { title: 'Grid Test' }, now, config);
+    dbCtx.spatial = createSpatialManager(dbCtx.db, dbCtx.stmts);
+
+    // Seed 2,400 strokes across multiple scales with distinct extents (avoiding ties)
+    const enc = encodePoints([{ x: 0, y: 0, p: 0.5 }, { x: 20, y: 10, p: 0.6 }], 0, 0, 0.125);
+    dbCtx.db.exec('BEGIN');
+    for (let i = 0; i < 2400; i++) {
+      const ox = ((i * 73) % 1600) - 800;
+      const oy = ((i * 137) % 1600) - 800;
+      const span = 5 + (i % 120) * 0.77 + i * 0.0001;
+      const q = i < 200 ? 0.03125 : 0.125;
+      const minx = ox;
+      const maxx = ox + span;
+      const miny = oy;
+      const maxy = oy + span * 0.5;
+      const r = dbCtx.stmts.insertStroke.run(
+        canvas.id, 's-grid', '127.0.0.1', 'pen', '#112233', 1, 4, i, ox, oy, q, enc, span, enc.length + 48, 300, now + i,
+      );
+      dbCtx.stmts.insertStrokeRt.run(Number(r.lastInsertRowid), minx, maxx, miny, maxy, canvas.id);
+    }
+    // Add one coarse macro stroke covering fine strokes near (100, 100)
+    const mRes = dbCtx.stmts.insertStroke.run(
+      canvas.id, 's-grid', '127.0.0.1', 'round', '#000000', 1, 180, 9999, 100, 100, 0.5, enc, 400, enc.length + 48, 300, now + 5000,
+    );
+    const macroId = Number(mRes.lastInsertRowid);
+    dbCtx.stmts.insertStrokeRt.run(macroId, 0, 400, 0, 400, canvas.id);
+    dbCtx.db.exec(`UPDATE canvases SET stroke_count = 2401, bytes = ${2401 * 64}, rev = 1 WHERE id = ${canvas.id}`);
+    dbCtx.db.exec('COMMIT');
+
+    const gridTile = queryTile(dbCtx, canvas.id, 0, 0, 0, config.limits);
+    const sqlTile = queryTile({ ...dbCtx, spatial: null }, canvas.id, 0, 0, 0, config.limits);
+    assert.deepEqual(
+      gridTile.strokes.map((s) => s.id),
+      sqlTile.strokes.map((s) => s.id),
+      'tiered spatial grid must return identical strokes to SQL query',
+    );
+    const macroInTile = gridTile.strokes.find((s) => s.id === macroId);
+    assert.ok(macroInTile && macroInTile.cover && macroInTile.cover.fineZ >= 1, 'macro stroke on gridded canvas should detect buried fine strokes');
   } finally {
     cleanup();
   }

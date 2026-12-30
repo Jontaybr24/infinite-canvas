@@ -20,6 +20,7 @@ import {
 const MOD_ALLOWED_ASSETS = new Set([
   'admin.css',
   'mod.js',
+  'mod-hit.js',
   'moderate.js',
   'flagged-panel.js',
 ]);

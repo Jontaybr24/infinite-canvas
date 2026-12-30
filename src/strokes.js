@@ -1,9 +1,12 @@
 // Stroke validation, storage, tile queries, undo, and moderation remove/restore.
 
-import { drawZoomFromQ, toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
+import { toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
 import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
 import { checkScheduledClose, formatCanvas } from './canvases.js';
+import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
+
+export { extractTileEchoes };
 
 export function formatPublicStroke(row) {
   let ptsB64;
@@ -195,163 +198,6 @@ export function addStroke(dbCtx, opts) {
     dbCtx.spatial.onAddStroke(canvasId, txResult.stroke, txResult.bbox, txResult.canvas);
   }
   return txResult;
-}
-
-function rowsOverlap(a, b) {
-  return a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
-}
-
-// Spatial-grid O(N) buried-drawing detector (8x8 tile grid matching output clustering).
-export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, tileOriginX = null, tileOriginY = null) {
-  const vn = visibleRows.length;
-  const hn = hiddenRows.length;
-  if (vn === 0 && hn === 0) return [];
-
-  let minQ = Infinity;
-  let maxQ = 0;
-  let baseX = tileOriginX;
-  let baseY = tileOriginY;
-  for (let i = 0; i < vn; i++) {
-    const q = visibleRows[i].q;
-    if (q < minQ) minQ = q;
-    if (q > maxQ) maxQ = q;
-  }
-  for (let i = 0; i < hn; i++) {
-    const q = hiddenRows[i].q;
-    if (q < minQ) minQ = q;
-    if (q > maxQ) maxQ = q;
-  }
-
-  const canHaveBuried = vn > 0 && maxQ >= minQ * 4;
-  if (!canHaveBuried && hn === 0) return [];
-
-  const cellSize = Math.max(1e-6, tileWorld / 8);
-  const buckets = new Map();
-  let grid = null;
-
-  if (canHaveBuried) {
-    if (baseX === null || baseY === null) {
-      let gx0 = Infinity;
-      let gy0 = Infinity;
-      for (let i = 0; i < vn; i++) {
-        if (visibleRows[i].minx < gx0) gx0 = visibleRows[i].minx;
-        if (visibleRows[i].miny < gy0) gy0 = visibleRows[i].miny;
-      }
-      baseX = Number.isFinite(gx0) ? gx0 : 0;
-      baseY = Number.isFinite(gy0) ? gy0 : 0;
-    }
-
-    // Collect potential covering macro strokes (q >= minQ * 4) into an 8x8 spatial grid
-    const macroThreshold = minQ * 4;
-    grid = new Array(64);
-    for (let i = 0; i < vn; i++) {
-      const m = visibleRows[i];
-      if (m.q < macroThreshold) continue;
-      const cx0 = Math.max(0, Math.min(7, Math.floor((m.minx - baseX) / cellSize)));
-      const cx1 = Math.max(0, Math.min(7, Math.floor((m.maxx - baseX) / cellSize)));
-      const cy0 = Math.max(0, Math.min(7, Math.floor((m.miny - baseY) / cellSize)));
-      const cy1 = Math.max(0, Math.min(7, Math.floor((m.maxy - baseY) / cellSize)));
-      for (let cy = cy0; cy <= cy1; cy++) {
-        const rowOff = cy * 8;
-        for (let cx = cx0; cx <= cx1; cx++) {
-          const ci = rowOff + cx;
-          let list = grid[ci];
-          if (!list) {
-            list = [];
-            grid[ci] = list;
-          }
-          list.push(m);
-        }
-      }
-    }
-  }
-
-  function addCandidate(r, buried, macroDrawZ) {
-    const cx = (r.minx + r.maxx) * 0.5;
-    const cy = (r.miny + r.maxy) * 0.5;
-    const key = `${Math.floor(cx / cellSize)}:${Math.floor(cy / cellSize)}`;
-    const drawZ = Math.log2(drawZoomFromQ(r.q));
-    const desiredZ = Math.max(tileZ + 2, Math.min(10, Math.round(drawZ)));
-    const isFlagged = typeof r.flag === 'number' ? r.flag > 0 : flagCodeFromRow(r) > 0;
-    let b = buckets.get(key);
-    if (!b) {
-      b = { sx: 0, sy: 0, count: 0, safeSx: 0, safeSy: 0, safeCount: 0, targetZ: desiredZ, buried, macroDrawZ };
-      buckets.set(key, b);
-    }
-    b.sx += cx;
-    b.sy += cy;
-    b.count += 1;
-    if (!isFlagged) {
-      b.safeSx += cx;
-      b.safeSy += cy;
-      b.safeCount += 1;
-    }
-    if (desiredZ > b.targetZ) b.targetZ = desiredZ;
-    if (buried) b.buried = true;
-    if (macroDrawZ !== null && (b.macroDrawZ === null || macroDrawZ < b.macroDrawZ)) {
-      b.macroDrawZ = macroDrawZ;
-    }
-  }
-
-  function findCoveringMacroZ(s) {
-    if (!grid) return null;
-    const cx = Math.max(0, Math.min(7, Math.floor(((s.minx + s.maxx) * 0.5 - baseX) / cellSize)));
-    const cy = Math.max(0, Math.min(7, Math.floor(((s.miny + s.maxy) * 0.5 - baseY) / cellSize)));
-    const list = grid[cy * 8 + cx];
-    if (!list) return null;
-    const needQ = s.q * 4;
-    let coverMacroZ = null;
-    // list is in ascending id order; walk from newest macro downward
-    for (let j = list.length - 1; j >= 0; j--) {
-      const m = list[j];
-      if (m.id <= s.id) break;
-      if (m.q >= needQ && rowsOverlap(s, m)) {
-        const mz = Math.log2(drawZoomFromQ(m.q));
-        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
-      }
-    }
-    return coverMacroZ;
-  }
-
-  if (canHaveBuried) {
-    const fineCeiling = maxQ * 0.25;
-    for (let i = 0; i < vn; i++) {
-      const s = visibleRows[i];
-      if (s.q > fineCeiling) continue;
-      const mz = findCoveringMacroZ(s);
-      if (mz !== null) addCandidate(s, true, mz);
-    }
-  }
-
-  for (let i = 0; i < hn; i++) {
-    const s = hiddenRows[i];
-    const mz = canHaveBuried ? findCoveringMacroZ(s) : null;
-    addCandidate(s, mz !== null, mz);
-  }
-
-  if (buckets.size === 0) return [];
-  return Array.from(buckets.values())
-    .sort((a, b) => (Number(b.buried) - Number(a.buried)) || (b.count - a.count))
-    .slice(0, 8)
-    .map((b) => {
-      const e = {
-        x: b.sx / b.count,
-        y: b.sy / b.count,
-        targetZ: b.targetZ,
-        count: b.count,
-        buried: b.buried,
-        macroDrawZ: b.macroDrawZ,
-      };
-      if (b.safeCount === 0) {
-        e.safeCount = 0;
-        e.nsfwOnly = true;
-      } else if (b.safeCount < b.count) {
-        e.safeCount = b.safeCount;
-        e.sx = b.safeSx / b.safeCount;
-        e.sy = b.safeSy / b.safeCount;
-      }
-      return e;
-    });
 }
 
 export function queryTile(dbCtx, canvasId, z, x, y, limits) {
