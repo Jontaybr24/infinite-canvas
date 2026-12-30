@@ -15,6 +15,7 @@ import {
   extractTileEchoes,
   queryFaceSnap,
   queryTile,
+  queryVolumeShell,
   undoStroke,
 } from './strokes.js';
 import {
@@ -384,6 +385,52 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
             || !Number.isFinite(span) || span <= 0 || !Number.isFinite(key)) continue;
           const buf = getFaceSnapBuf(cid, x, y, span);
           if (buf) entries.push({ key: key >>> 0, buf });
+        }
+        const packed = encodeBinaryBatch(entries);
+        const rawBuf = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
+        sendBody(req, res, 200, 'application/octet-stream', rawBuf, { 'Cache-Control': 'no-store' }, false);
+        return;
+      }
+
+      if (pathname === '/api/volume-batch' && method === 'GET') {
+        const qStr = url.searchParams.get('q') || '';
+        const parts = qStr.split(',').filter(Boolean).slice(0, 24);
+        const entries = [];
+        for (let i = 0; i < parts.length; i++) {
+          const segs = parts[i].split(':');
+          if (segs.length < 4) continue;
+          const cid = Number(segs[0]);
+          const x = Number(segs[1]);
+          const y = Number(segs[2]);
+          const z = Number(segs[3]);
+          const key = segs.length >= 5 ? Number(segs[4]) : i;
+          const isOrigin = segs[5] === '1';
+          if (!Number.isInteger(cid) || cid <= 0 || !Number.isFinite(x) || !Number.isFinite(y)
+            || !Number.isFinite(z) || !Number.isFinite(key)) continue;
+          const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
+          if (!canvasRow) continue;
+          const zc = Math.max(-12, Math.min(12, z));
+          const qz = Math.round(zc * 2); // 0.5-zoom cache bucket
+          const step = Math.max(0.5, 180 / (2 ** zc));
+          const rx = Math.round(x / step);
+          const ry = Math.round(y / step);
+          const revKey = `vb3d${isOrigin ? 'o' : ''}:${canvasRow.rev}`;
+          let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, revKey, qz, rx, ry) : null;
+          if (!cached) {
+            const cap = isOrigin ? 260 : 170;
+            const vol = queryVolumeShell(dbCtx, cid, x, y, zc, cap);
+            if (!vol) continue;
+            const u8 = encodeBinaryTile(vol);
+            const rawBuf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+            if (dbCtx.spatial) {
+              const half = 1200 / (2 ** Math.max(-12, zc - 3.2));
+              dbCtx.spatial.putCachedResponse(cid, revKey, qz, rx, ry, {
+                minx: x - half, maxx: x + half, miny: y - half, maxy: y + half,
+              }, rawBuf, null, null);
+            }
+            cached = { jsonBuf: rawBuf };
+          }
+          entries.push({ key: key >>> 0, buf: cached.jsonBuf });
         }
         const packed = encodeBinaryBatch(entries);
         const rawBuf = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);

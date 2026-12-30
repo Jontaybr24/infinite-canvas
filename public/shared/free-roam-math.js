@@ -6,6 +6,7 @@ import { getSolid, matMulVec, matToQuat, quatAxisAngle, quatMul, quatNorm, quatS
 const FLAT_SOLID = Object.freeze({
   name: 'flat',
   radius: Math.SQRT2,
+  centerDist: 0,
   inradius: 0,
   faceInradius: 1,
   faces: Object.freeze([
@@ -19,6 +20,55 @@ const FLAT_SOLID = Object.freeze({
     }),
   ]),
 });
+
+// 1 unit in 3D volume space = 360 world px at z=0.
+// Every face plane at draw-zoom `drawZ` sits at radial shell `centerDist * 2^(-drawZ)` along its
+// outward normal `n`, so largest drawings (negative drawZ) form the outer faceted surface of the
+// shape and smallest drawings (positive drawZ) nest into the center (0, 0, 0).
+export const VOLUME_WORLD_UNIT = 360;
+
+export function shapeCenterDist(shape) {
+  if (!shape) return 0.35;
+  const r = Number(shape.centerDist ?? shape.inradius ?? 0);
+  return r > 0 ? r : 0.35;
+}
+
+export function volumeShellRadius(solidName, drawZ) {
+  const sh = getFreeRoamShape(solidName);
+  return shapeCenterDist(sh) * (2 ** (-drawZ));
+}
+
+export function strokePointTo3D(face, wx, wy, drawZ, centerDist) {
+  const baseR = centerDist > 0 ? centerDist : 0.35;
+  const r = baseR * (2 ** (-drawZ));
+  const u = wx / VOLUME_WORLD_UNIT;
+  const v = wy / VOLUME_WORLD_UNIT;
+  return [
+    r * face.n[0] + u * face.U[0] + v * face.V[0],
+    r * face.n[1] + u * face.U[1] + v * face.V[1],
+    r * face.n[2] + u * face.U[2] + v * face.V[2],
+  ];
+}
+
+export function volume3DToFaceLocal(face, p3, centerDist) {
+  const baseR = centerDist > 0 ? centerDist : 0.35;
+  const u = v3Dot(p3, face.U);
+  const v = v3Dot(p3, face.V);
+  const r = Math.max(1e-5, v3Dot(p3, face.n));
+  const z = Math.max(-11, Math.min(11, -Math.log2(r / baseR)));
+  return { wx: u * VOLUME_WORLD_UNIT, wy: v * VOLUME_WORLD_UNIT, z };
+}
+
+// Exact view-space near-plane clip for a 3D segment [a, b]; returns [a', b'] or null if behind near.
+export function clipSegmentNear3D(a, b, near) {
+  const az = a[2];
+  const bz = b[2];
+  if (az < near && bz < near) return null;
+  if (az >= near && bz >= near) return [a, b];
+  const t = (near - az) / (bz - az);
+  const mid = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, near];
+  return az < near ? [mid, b] : [a, mid];
+}
 
 export function getFreeRoamShape(solidName) {
   if (!solidName || solidName === 'flat') return FLAT_SOLID;
@@ -259,18 +309,25 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
   function computeFacePose(faceIdx = activeFaceIdx, dist = baseDist) {
     const sh = getFreeRoamShape(solidName);
     const target = sh.faces[faceIdx] || sh.faces[0];
-    const d = Math.max(0.22, Math.min(24, dist));
+    const d = Math.max(0.0004, Math.min(8192, dist));
+    const shellScale = d / baseDist;
+    const baseR = shapeCenterDist(sh);
+    const shellCenter = [
+      target.n[0] * baseR * shellScale,
+      target.n[1] * baseR * shellScale,
+      target.n[2] * baseR * shellScale,
+    ];
     const R = target.U;
     const D = target.V;
     const F = [-target.n[0], -target.n[1], -target.n[2]];
     return {
       faceIndex: target.index,
       pos: [
-        target.c[0] - F[0] * d,
-        target.c[1] - F[1] * d,
-        target.c[2] - F[2] * d,
+        shellCenter[0] - F[0] * d,
+        shellCenter[1] - F[1] * d,
+        shellCenter[2] - F[2] * d,
       ],
-      pivot: [...target.c],
+      pivot: shellCenter,
       q: matToQuat([R[0], R[1], R[2], D[0], D[1], D[2], F[0], F[1], F[2]]),
       dist: d,
     };
@@ -310,7 +367,13 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
   }
 
   function getZoomOffset() {
-    return Math.log2(baseDist / Math.max(0.15, getDistance()));
+    return Math.log2(baseDist / Math.max(1e-5, getDistance()));
+  }
+
+  // Dynamic near plane proportional to current distance so flying from outer shell (z=-12) to
+  // micro center (z=+12) never clips strokes prematurely or loses depth precision.
+  function getNear() {
+    return Math.max(1e-5, Math.min(state.near, getDistance() * 0.015));
   }
 
   // Orient camera to face the active face upright from its outward normal (XYZW quaternion convention matching solids.js)
@@ -329,7 +392,7 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
 
   function projectPoint(p3, vw, vh, M = viewMatrix()) {
     const vp = worldToView(p3, M);
-    if (vp[2] <= state.near) return null;
+    if (vp[2] <= getNear()) return null;
     const fLen = (Math.min(vw, vh) * 0.5) / Math.tan((state.fovDeg * Math.PI) / 360);
     return {
       sx: vw * 0.5 + (vp[0] / vp[2]) * fLen,
@@ -378,7 +441,7 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
     const M = viewMatrix();
     const fwd = [M[6], M[7], M[8]];
     const dist = getDistance();
-    const nextDist = Math.max(0.22, Math.min(24, dist * Math.exp(amount)));
+    const nextDist = Math.max(0.0004, Math.min(8192, dist * Math.exp(amount)));
     const delta = dist - nextDist;
     for (let i = 0; i < 3; i++) state.pos[i] += fwd[i] * delta;
   }
@@ -459,6 +522,7 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
     slerpPose,
     getDistance,
     getZoomOffset,
+    getNear,
     getMostAlignedFace,
     viewMatrix,
     worldToView,

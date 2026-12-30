@@ -352,6 +352,51 @@ export function queryFaceSnap(dbCtx, canvasId, cx, cy, spanW, maxStrokes = 220) 
   };
 }
 
+// Multi-scale 3D volume query: fetches strokes spanning outer shell -> active zoom -> inner center
+// for a single face plane so 3D Volume Free Roam shows large surface art & nested center art together.
+export function queryVolumeShell(dbCtx, canvasId, cx, cy, zCenter, maxStrokes = 180) {
+  const canvas = dbCtx.stmts.getCanvasById.get(canvasId);
+  if (!canvas) return null;
+  const zc = Math.max(-12, Math.min(12, Number.isFinite(zCenter) ? zCenter : 0));
+  // 3 concentric bands: outer enclosing shell (z - 3), active shell (z), inner core (z + 2.5)
+  const bands = [
+    { z: Math.max(-12, zc - 3.2), cap: Math.round(maxStrokes * 0.34), spanMult: 2.8, minPx: 6.0 },
+    { z: zc, cap: Math.round(maxStrokes * 0.44), spanMult: 2.2, minPx: 3.5 },
+    { z: Math.min(12, zc + 2.4), cap: Math.round(maxStrokes * 0.28), spanMult: 1.8, minPx: 2.8 },
+  ];
+  const seen = new Set();
+  const strokes = [];
+  for (let bi = 0; bi < bands.length && strokes.length < maxStrokes; bi++) {
+    const b = bands[bi];
+    const scale = 2 ** b.z;
+    const half = (360 * b.spanMult) / scale;
+    const minx = cx - half;
+    const maxx = cx + half;
+    const miny = cy - half;
+    const maxy = cy + half;
+    const minExtent = b.minPx / scale;
+    let batch;
+    if (dbCtx.spatial) {
+      const res = dbCtx.spatial.query(
+        canvas, minx, maxx, miny, maxy, minExtent, b.cap, 0, Math.round(b.z),
+        { binary: true, skipEchoes: true, skipCover: true },
+      );
+      batch = res.payloads;
+    } else {
+      const rows = dbCtx.stmts.queryTile.all(canvasId, minx, maxx, miny, maxy, minExtent, b.cap);
+      batch = rows.map(formatPublicStroke);
+    }
+    for (let i = 0; i < batch.length && strokes.length < maxStrokes; i++) {
+      const s = batch[i];
+      if (seen.has(s.id)) continue;
+      seen.add(s.id);
+      strokes.push(s);
+    }
+  }
+  strokes.sort((a, b) => a.id - b.id);
+  return { rev: canvas.rev, strokes, echoes: [], complete: strokes.length < maxStrokes };
+}
+
 function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, limits }) {
   const scheduledClosed = checkScheduledClose(dbCtx, nowMs, limits);
   return dbCtx.tx(() => {

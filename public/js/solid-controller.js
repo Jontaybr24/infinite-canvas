@@ -54,13 +54,12 @@ export function createSolidController({
   async function ensureRoamLoaded() {
     if (roamView) return roamView;
     if (!roamPromise) {
-      roamPromise = Promise.all([import('./free-roam-3d.js'), ensureSharedTextures()]).then(([{ createFreeRoamView }, tex]) => {
+      roamPromise = import('./free-roam-3d.js').then(({ createFreeRoamView }) => {
         roamView = createFreeRoamView({
           stageEl,
           camera,
           renderer,
           solidState,
-          sharedTextures: tex,
           onExit() {
             syncUi();
           },
