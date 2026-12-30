@@ -447,6 +447,7 @@ export function createTileStore(onTileReady, opts = {}) {
             pumpFetches();
           }).catch(() => {
             for (const it of batchItems) inflight.delete(it.key);
+            if (groupCid === canvasId && onTileReady) onTileReady();
             pumpFetches();
           });
         }
@@ -496,13 +497,23 @@ export function createTileStore(onTileReady, opts = {}) {
         strokeStore.releaseList(job.ids.subarray(0, job.cursor));
       }
     }
+    const staleByCtrl = new Map();
+    const keepCtrls = new Set();
     for (const [k, inf] of inflight) {
       const farZoom = Math.abs(inf.z - z) > 1;
       const farPan = inf.z === z && (inf.x < x0 - 3 || inf.x > x1 + 3 || inf.y < y0 - 3 || inf.y > y1 + 3);
       if (farZoom || farPan) {
-        inf.ctrl.abort();
-        inflight.delete(k);
+        let arr = staleByCtrl.get(inf.ctrl);
+        if (!arr) { arr = []; staleByCtrl.set(inf.ctrl, arr); }
+        arr.push(k);
+      } else {
+        keepCtrls.add(inf.ctrl);
       }
+    }
+    for (const [ctrl, keys] of staleByCtrl) {
+      if (keepCtrls.has(ctrl)) continue;
+      ctrl.abort();
+      for (let i = 0; i < keys.length; i++) inflight.delete(keys[i]);
     }
   }
 

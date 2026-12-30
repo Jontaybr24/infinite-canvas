@@ -461,7 +461,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           return;
         }
         const batchKey = coords.map((c) => `${c.x}:${c.y}`).join(',');
-        const batchRev = `vb2:${canvasRow.rev}`;
+        const batchRev = `vb3:${canvasRow.rev}`;
         let cachedBatch = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, batchRev, z, batchKey, 0) : null;
         if (!cachedBatch) {
           let sharedStrokes;
@@ -480,18 +480,13 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
             batchTiles = new Array(qb.tileBoxes.length);
             for (let i = 0; i < qb.tileBoxes.length; i++) {
               const tb = qb.tileBoxes[i];
-              let idxs = tb.vis;
-              if (idxs.length > qb.maxPerTile) {
-                idxs.sort((a, b) => (qb.sharedMeta[b].extent - qb.sharedMeta[a].extent) || (qb.sharedMeta[a].id - qb.sharedMeta[b].id));
-                idxs.length = qb.maxPerTile;
-                idxs.sort((a, b) => a - b);
-              }
+              const idxs = tb.vis;
               const visMeta = new Array(idxs.length);
               for (let j = 0; j < idxs.length; j++) visMeta[j] = qb.sharedMeta[idxs[j]];
               const echoes = extractTileEchoes(visMeta, tb.hidden, z, qb.tw, tb.x0, tb.y0);
               batchTiles[i] = {
                 x: tb.x, y: tb.y,
-                complete: idxs.length < qb.maxPerTile && tb.hidden.length === 0,
+                complete: Boolean(tb.complete),
                 echoes,
                 indices: idxs,
               };

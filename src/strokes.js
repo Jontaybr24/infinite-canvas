@@ -279,6 +279,7 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits, opts = null) {
   let payloadRows;
   let payloadJsons = null;
   let hiddenRows;
+  let incomplete = false;
   let preformatted = false;
   if (dbCtx.spatial) {
     const res = dbCtx.spatial.query(
@@ -294,6 +295,7 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits, opts = null) {
     payloadRows = res.payloads;
     payloadJsons = res.payloadJsons || null;
     hiddenRows = res.hiddenRows;
+    incomplete = Boolean(res.incomplete);
     preformatted = Boolean(res.preformatted);
   } else {
     const rows = dbCtx.stmts.queryTile.all(
@@ -306,7 +308,7 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits, opts = null) {
   }
 
   const echoes = skipEchoes ? [] : extractTileEchoes(metaRows, hiddenRows, z, tileWorld, minx, miny);
-  const complete = payloadRows.length < maxStrokes && hiddenRows.length === 0;
+  const complete = !skipEchoes && !incomplete && payloadRows.length < maxStrokes && hiddenRows.length === 0;
 
   return {
     rev: canvas.rev,

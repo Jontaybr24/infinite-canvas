@@ -570,6 +570,7 @@ export function createSpatialManager(db, stmts) {
 
     const visibleIdx = [];
     const hiddenRows = [];
+    let hasMoreHidden = false;
 
     if (grid) {
       const stamp = nextSeenStamp(grid);
@@ -582,6 +583,7 @@ export function createSpatialManager(db, stmts) {
         if (!canVisible && !canHidden) continue;
 
         const tierVis = canVisible ? [] : null;
+        const probeOpts = { sampleOk: !canVisible && canHidden, perCellCap: canVisible && !canHidden ? needVis : 0, saturated: false };
         visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, (i) => {
           if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) return true;
           const id = ids[i];
@@ -600,7 +602,8 @@ export function createSpatialManager(db, stmts) {
           }
           if (!tierVis && hiddenRows.length >= effHiddenLimit) return false;
           return true;
-        }, { sampleOk: !canVisible && canHidden, perCellCap: canVisible && !canHidden ? needVis : 0 });
+        }, probeOpts);
+        if (probeOpts.saturated) hasMoreHidden = true;
 
         if (tierVis && tierVis.length > 0) {
           if (tierVis.length > needVis) {
@@ -815,7 +818,14 @@ export function createSpatialManager(db, stmts) {
     payloads.length = pLen;
     if (payloadJsons) payloadJsons.length = pLen;
 
-    return { visibleMeta, payloads, payloadJsons, hiddenRows, preformatted: true };
+    return {
+      visibleMeta,
+      payloads,
+      payloadJsons,
+      hiddenRows,
+      incomplete: hasMoreHidden || visibleIds.length >= maxStrokes || hiddenRows.length > 0,
+      preformatted: true,
+    };
   }
 
   function queryNeighborhoodIds(canvas, qMinx, qMaxx, qMiny, qMaxy, qMin, qMax, limit = 120, cx = null, cy = null) {
@@ -909,101 +919,229 @@ export function createSpatialManager(db, stmts) {
     }
   }
 
-  // Single-pass deduplicated viewport tile-batch query: scans union bbox ONCE, fetches missing
-  // SQLite payloads ONCE, and partitions stroke indices across all requested tiles in O(N).
+  // Single-pass deduplicated viewport tile-batch query: scans each extent tier ONCE for all
+  // requested tiles with exact per-tile caps & hidden/completeness tracking (zero cross-tile
+  // starvation and zero false complete=true flags!), then fetches missing SQLite payloads ONCE.
   function queryTileBatch(canvas, z, coords, limits) {
     const scale = 2 ** z;
     const tw = limits.TILE_PX / scale;
     const minExtent = limits.TILE_MIN_EXTENT_PX / scale;
     const maxPerTile = limits.TILE_MAX_STROKES;
-    let uMinx = Infinity, uMaxx = -Infinity, uMiny = Infinity, uMaxy = -Infinity;
     const tileBoxes = new Array(coords.length);
     for (let i = 0; i < coords.length; i++) {
       const x0 = coords[i].x * tw;
       const y0 = coords[i].y * tw;
-      const x1 = x0 + tw;
-      const y1 = y0 + tw;
-      if (x0 < uMinx) uMinx = x0;
-      if (x1 > uMaxx) uMaxx = x1;
-      if (y0 < uMiny) uMiny = y0;
-      if (y1 > uMaxy) uMaxy = y1;
-      tileBoxes[i] = { x: coords[i].x, y: coords[i].y, x0, x1, y0, y1, vis: [], hidden: [] };
+      tileBoxes[i] = {
+        x: coords[i].x, y: coords[i].y,
+        x0, x1: x0 + tw, y0, y1: y0 + tw,
+        visIdx: [], tierVis: [], vis: [], hidden: [],
+        overflow: false, hasHidden: false, hasMoreHidden: false, complete: false,
+      };
     }
 
     const idx = getIndex(canvas);
     const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending, grid } = idx;
     const hasRemoved = removedIds.size > 0;
-    const unionMax = Math.min(12000, maxPerTile * Math.min(4, coords.length));
     const macroQMin = 1 / (8 * (2 ** (z - 1.0)));
+    const HIDDEN_CAP = 32;
 
-    const unionIdx = [];
-    const unionHidden = [];
     if (grid) {
       const stamp = nextSeenStamp(grid);
       for (let ti = 0; ti < grid.tiers.length; ti++) {
         const grp = grid.tiers[ti];
-        const needVis = unionMax - unionIdx.length;
-        const canVis = grp.maxExt >= minExtent && needVis > 0;
-        const canHid = grp.minExt < minExtent && unionHidden.length < 128;
-        if (!canVis && !canHid) continue;
-        const tierVis = canVis ? [] : null;
-        visitTierBox(grid, grp, stamp, uMinx, uMaxx, uMiny, uMaxy, (i) => {
-          if (maxx[i] < uMinx || minx[i] > uMaxx || maxy[i] < uMiny || miny[i] > uMaxy) return true;
-          const id = ids[i];
-          if (hasRemoved && removedIds.has(id)) return true;
+        const tierCanVis = grp.maxExt >= minExtent;
+        const tierCanHid = grp.minExt < minExtent;
+        if (!tierCanVis && !tierCanHid) continue;
+
+        const activeVis = [];
+        const activeHid = [];
+        let aMinx = Infinity, aMaxx = -Infinity, aMiny = Infinity, aMaxy = -Infinity;
+        for (let t = 0; t < tileBoxes.length; t++) {
+          const tb = tileBoxes[t];
+          let active = false;
+          if (tierCanVis && !tb.overflow && tb.visIdx.length < maxPerTile) {
+            activeVis.push(tb);
+            active = true;
+          }
+          if (tierCanHid && !tb.hasMoreHidden && tb.hidden.length < HIDDEN_CAP) {
+            activeHid.push(tb);
+            active = true;
+          }
+          if (active) {
+            if (tb.x0 < aMinx) aMinx = tb.x0;
+            if (tb.x1 > aMaxx) aMaxx = tb.x1;
+            if (tb.y0 < aMiny) aMiny = tb.y0;
+            if (tb.y1 > aMaxy) aMaxy = tb.y1;
+          }
+        }
+        if (activeVis.length === 0 && activeHid.length === 0) continue;
+
+        const wantVis = activeVis.length > 0;
+        const wantHid = activeHid.length > 0;
+        const probeOpts = {
+          sampleOk: !wantVis && wantHid,
+          perCellCap: 0,
+          saturated: false,
+          onSaturatedCell(cx0, cx1, cy0, cy1) {
+            for (let t = 0; t < activeHid.length; t++) {
+              const tb = activeHid[t];
+              if (cx1 >= tb.x0 && cx0 <= tb.x1 && cy1 >= tb.y0 && cy0 <= tb.y1) {
+                tb.hasMoreHidden = true;
+              }
+            }
+          },
+        };
+        visitTierBox(grid, grp, stamp, aMinx, aMaxx, aMiny, aMaxy, (i) => {
+          const sx0 = minx[i], sx1 = maxx[i], sy0 = miny[i], sy1 = maxy[i];
+          if (sx1 < aMinx || sx0 > aMaxx || sy1 < aMiny || sy0 > aMaxy) return true;
+          if (hasRemoved && removedIds.has(ids[i])) return true;
           if (extent[i] >= minExtent) {
-            if (tierVis) { tierVis.push(i); return 1; }
-          } else if (unionHidden.length < 128) {
-            unionHidden.push(i);
+            if (wantVis) {
+              for (let t = 0; t < activeVis.length; t++) {
+                const tb = activeVis[t];
+                if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
+                  tb.tierVis.push(i);
+                }
+              }
+            }
+          } else if (wantHid) {
+            for (let t = 0; t < activeHid.length; t++) {
+              const tb = activeHid[t];
+              if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
+                tb.hasHidden = true;
+                if (tb.hidden.length < HIDDEN_CAP) {
+                  tb.hidden.push({
+                    id: ids[i], minx: sx0, maxx: sx1, miny: sy0, maxy: sy1,
+                    extent: extent[i], q: q[i], flag: flag[i],
+                  });
+                }
+              }
+            }
           }
-          if (!tierVis && unionHidden.length >= 128) return false;
           return true;
-        }, { sampleOk: !canVis && canHid, perCellCap: canVis && !canHid ? needVis : 0 });
-        if (tierVis && tierVis.length > 0) {
-          if (tierVis.length > needVis) {
-            tierVis.sort((a, b) => (extent[b] - extent[a]) || (ids[a] - ids[b]));
-            tierVis.length = needVis;
+        }, probeOpts);
+
+        for (let t = 0; t < activeVis.length; t++) {
+          const tb = activeVis[t];
+          const tv = tb.tierVis;
+          if (tv.length === 0) continue;
+          const rem = maxPerTile - tb.visIdx.length;
+          if (tv.length > rem) {
+            tv.sort((a, b) => (extent[b] - extent[a]) || (ids[a] - ids[b]));
+            tv.length = rem;
+            tb.overflow = true;
           }
-          for (let k = 0; k < tierVis.length; k++) unionIdx.push(tierVis[k]);
+          for (let k = 0; k < tv.length; k++) tb.visIdx.push(tv[k]);
+          tv.length = 0;
         }
       }
     } else {
       const split = findFirstBelowExtent(extent, minExtent);
-      for (let i = 0; i < split && unionIdx.length < unionMax; i++) {
-        if (maxx[i] < uMinx || minx[i] > uMaxx || maxy[i] < uMiny || miny[i] > uMaxy) continue;
-        if (hasRemoved && removedIds.has(ids[i])) continue;
-        unionIdx.push(i);
+      let uMinx = Infinity, uMaxx = -Infinity, uMiny = Infinity, uMaxy = -Infinity;
+      for (let t = 0; t < tileBoxes.length; t++) {
+        const tb = tileBoxes[t];
+        if (tb.x0 < uMinx) uMinx = tb.x0;
+        if (tb.x1 > uMaxx) uMaxx = tb.x1;
+        if (tb.y0 < uMiny) uMiny = tb.y0;
+        if (tb.y1 > uMaxy) uMaxy = tb.y1;
       }
-      for (let i = split; i < ids.length && unionHidden.length < 128; i++) {
-        if (maxx[i] < uMinx || minx[i] > uMaxx || maxy[i] < uMiny || miny[i] > uMaxy) continue;
+      for (let i = 0; i < split; i++) {
+        const sx0 = minx[i], sx1 = maxx[i], sy0 = miny[i], sy1 = maxy[i];
+        if (sx1 < uMinx || sx0 > uMaxx || sy1 < uMiny || sy0 > uMaxy) continue;
         if (hasRemoved && removedIds.has(ids[i])) continue;
-        unionHidden.push(i);
+        for (let t = 0; t < tileBoxes.length; t++) {
+          const tb = tileBoxes[t];
+          if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
+            if (tb.visIdx.length < maxPerTile) tb.visIdx.push(i);
+            else tb.overflow = true;
+          }
+        }
+      }
+      for (let i = split; i < ids.length; i++) {
+        const sx0 = minx[i], sx1 = maxx[i], sy0 = miny[i], sy1 = maxy[i];
+        if (sx1 < uMinx || sx0 > uMaxx || sy1 < uMiny || sy0 > uMaxy) continue;
+        if (hasRemoved && removedIds.has(ids[i])) continue;
+        for (let t = 0; t < tileBoxes.length; t++) {
+          const tb = tileBoxes[t];
+          if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
+            tb.hasHidden = true;
+            if (tb.hidden.length < HIDDEN_CAP) {
+              tb.hidden.push({
+                id: ids[i], minx: sx0, maxx: sx1, miny: sy0, maxy: sy1,
+                extent: extent[i], q: q[i], flag: flag[i],
+              });
+            }
+          }
+        }
       }
     }
 
-    unionIdx.sort((a, b) => ids[a] - ids[b]);
-
-    // Merge any pending newly-added strokes
-    const items = [];
-    for (let i = 0; i < unionIdx.length; i++) {
-      const k = unionIdx[i];
-      items.push({
-        id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
-        extent: extent[k], width: width[k], q: q[k], flag: flag[k],
-      });
-    }
+    // Merge pending newly-added strokes per tile
+    const pendingByTile = pending.length > 0 ? tileBoxes.map(() => []) : null;
     if (pending.length > 0) {
-      let added = false;
       for (let i = 0; i < pending.length; i++) {
         const p = pending[i];
         if (hasRemoved && removedIds.has(p.id)) continue;
-        if (p.maxx < uMinx || p.minx > uMaxx || p.maxy < uMiny || p.miny > uMaxy) continue;
-        if (p.extent >= minExtent) { items.push(p); added = true; }
+        for (let t = 0; t < tileBoxes.length; t++) {
+          const tb = tileBoxes[t];
+          if (p.maxx < tb.x0 || p.minx > tb.x1 || p.maxy < tb.y0 || p.miny > tb.y1) continue;
+          if (p.extent >= minExtent) {
+            pendingByTile[t].push(p);
+          } else {
+            tb.hasHidden = true;
+            if (tb.hidden.length < HIDDEN_CAP) tb.hidden.push(p);
+          }
+        }
       }
-      if (added) items.sort((a, b) => a.id - b.id);
     }
 
-    // Fetch missing payloads ONCE for the entire union!
+    // Build deduplicated union of exact winning strokes across all tiles
+    const itemById = new Map();
+    const tileItemIds = new Array(tileBoxes.length);
+    for (let t = 0; t < tileBoxes.length; t++) {
+      const tb = tileBoxes[t];
+      const pend = pendingByTile ? pendingByTile[t] : null;
+      let merged;
+      if (pend && pend.length > 0) {
+        merged = new Array(tb.visIdx.length + pend.length);
+        for (let j = 0; j < tb.visIdx.length; j++) {
+          const k = tb.visIdx[j];
+          merged[j] = {
+            id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
+            extent: extent[k], width: width[k], q: q[k], flag: flag[k],
+          };
+        }
+        for (let j = 0; j < pend.length; j++) merged[tb.visIdx.length + j] = pend[j];
+        if (merged.length > maxPerTile) {
+          merged.sort((a, b) => (b.extent - a.extent) || (a.id - b.id));
+          merged.length = maxPerTile;
+          tb.overflow = true;
+        }
+        merged.sort((a, b) => a.id - b.id);
+      } else {
+        tb.visIdx.sort((a, b) => ids[a] - ids[b]);
+        merged = new Array(tb.visIdx.length);
+        for (let j = 0; j < tb.visIdx.length; j++) {
+          const k = tb.visIdx[j];
+          merged[j] = {
+            id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
+            extent: extent[k], width: width[k], q: q[k], flag: flag[k],
+          };
+        }
+      }
+      const idList = new Array(merged.length);
+      for (let j = 0; j < merged.length; j++) {
+        const it = merged[j];
+        idList[j] = it.id;
+        if (!itemById.has(it.id)) itemById.set(it.id, it);
+      }
+      tileItemIds[t] = idList;
+      tb.complete = !tb.overflow && !tb.hasHidden && !tb.hasMoreHidden && idList.length < maxPerTile;
+    }
+
+    const items = Array.from(itemById.values()).sort((a, b) => a.id - b.id);
+
+    // Fetch missing payloads ONCE for the entire deduplicated union!
     const missingIds = [];
     const hitByIndex = new Array(items.length);
     for (let i = 0; i < items.length; i++) {
@@ -1037,6 +1175,7 @@ export function createSpatialManager(db, stmts) {
     const tinyThreshold = 20.0 / scale;
     const sharedStrokes = [];
     const sharedMeta = [];
+    const sharedIdxById = new Map();
     let macroChecked = 0;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
@@ -1056,25 +1195,15 @@ export function createSpatialManager(db, stmts) {
       const sIdx = sharedStrokes.length;
       sharedStrokes.push(cov ? { ...baseObj, cover: cov } : baseObj);
       sharedMeta.push(it);
-      for (let t = 0; t < tileBoxes.length; t++) {
-        const tb = tileBoxes[t];
-        if (it.maxx >= tb.x0 && it.minx <= tb.x1 && it.maxy >= tb.y0 && it.miny <= tb.y1) {
-          tb.vis.push(sIdx);
-        }
-      }
+      sharedIdxById.set(it.id, sIdx);
     }
 
-    for (let i = 0; i < unionHidden.length; i++) {
-      const k = unionHidden[i];
-      const h = {
-        id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
-        extent: extent[k], q: q[k], flag: flag[k],
-      };
-      for (let t = 0; t < tileBoxes.length; t++) {
-        const tb = tileBoxes[t];
-        if (tb.hidden.length < 32 && h.maxx >= tb.x0 && h.minx <= tb.x1 && h.maxy >= tb.y0 && h.miny <= tb.y1) {
-          tb.hidden.push(h);
-        }
+    for (let t = 0; t < tileBoxes.length; t++) {
+      const tb = tileBoxes[t];
+      const idList = tileItemIds[t];
+      for (let j = 0; j < idList.length; j++) {
+        const sIdx = sharedIdxById.get(idList[j]);
+        if (sIdx !== undefined) tb.vis.push(sIdx);
       }
     }
 

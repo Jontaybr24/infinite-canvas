@@ -124,6 +124,9 @@ const toolbar = createToolbar(toolbarWrap, {
   onTogglePicker() {
     if (input) input.setPickerMode(!input.pickerMode);
   },
+  onCycleZAxis() {
+    if (input) input.cycleZAxisMode();
+  },
   onSelectDrawTool() {
     if (input && input.handMode) input.setHandMode(false);
     if (input && input.eraserMode) input.setEraserMode(false);
@@ -320,9 +323,10 @@ async function handleStrokeComplete(payload) {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   const rootId = currentCanvas.id;
   const face = solidState.activeFaceKey();
-  const body = face ? { ...payload, face } : payload;
+  const { zGroupId, ...wirePayload } = payload;
+  const body = face ? { ...wirePayload, face } : wirePayload;
   const localId = `local-${localSeq++}`;
-  renderer.addOptimistic(localId, { id: -localSeq, ...payload });
+  renderer.addOptimistic(localId, { id: -localSeq, ...wirePayload });
 
   const res = await postStroke(rootId, body);
   if (res.data && res.data.me) updateMe(res.data.me);
@@ -340,7 +344,7 @@ async function handleStrokeComplete(payload) {
         renderer.onFlags(res.data.flagUpdates, null);
       }
     }
-    ownStrokes.push({ id: res.data.stroke.id, at: Date.now(), sheetId, face });
+    ownStrokes.push({ id: res.data.stroke.id, at: Date.now(), sheetId, face, zGroupId: zGroupId || 0 });
     ownStrokeIds.add(res.data.stroke.id);
     if (ownStrokes.length > 100) {
       const oldest = ownStrokes.shift();
@@ -360,23 +364,36 @@ async function handleStrokeComplete(payload) {
 async function handleUndo() {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   pruneOwnStrokes();
-  const entry = ownStrokes.pop();
-  if (entry) ownStrokeIds.delete(entry.id);
-  pruneOwnStrokes();
-  if (!entry) return;
-  const res = await deleteStroke(entry.id);
-  if (res.ok) {
-    const undoneSheetId = (res.data && res.data.canvasId) || entry.sheetId;
-    if (solidState.isForActiveSheet(undoneSheetId)) {
-      renderer.onRemove([entry.id], null);
-    } else {
-      showToast('Undone on another face', 2600);
+  const first = ownStrokes.pop();
+  if (!first) return;
+  const batch = [first];
+  ownStrokeIds.delete(first.id);
+  if (first.zGroupId) {
+    while (ownStrokes.length > 0 && ownStrokes[ownStrokes.length - 1].zGroupId === first.zGroupId) {
+      const next = ownStrokes.pop();
+      ownStrokeIds.delete(next.id);
+      batch.push(next);
     }
-    if (solidCtrl && undoneSheetId) solidCtrl.onLiveEvent('remove', undoneSheetId, { ids: [entry.id], bboxes: null });
-    if (res.data && res.data.me) updateMe(res.data.me);
-  } else if (res.data && res.data.error) {
-    showToast(res.data.error);
   }
+  pruneOwnStrokes();
+  let otherFaceCount = 0;
+  for (const entry of batch) {
+    const res = await deleteStroke(entry.id);
+    if (res.ok) {
+      const undoneSheetId = (res.data && res.data.canvasId) || entry.sheetId;
+      if (solidState.isForActiveSheet(undoneSheetId)) {
+        renderer.onRemove([entry.id], null);
+      } else {
+        otherFaceCount++;
+      }
+      if (solidCtrl && undoneSheetId) solidCtrl.onLiveEvent('remove', undoneSheetId, { ids: [entry.id], bboxes: null });
+      if (res.data && res.data.me) updateMe(res.data.me);
+    } else if (res.data && res.data.error) {
+      showToast(res.data.error);
+      break;
+    }
+  }
+  if (otherFaceCount > 0) showToast('Undone on another face', 2600);
 }
 
 renderer.setOverlayDraw((ctx) => {
@@ -477,6 +494,7 @@ input = createInput(stageEl, camera, renderer, {
     }
   },
   onHandChange: (active) => toolbar.setHandActive(active),
+  onZAxisChange: (mode) => toolbar.setZAxisMode(mode),
   onEraserChange: (active) => {
     if (active) ensureEraserMod();
     toolbar.setEraserActive(active);

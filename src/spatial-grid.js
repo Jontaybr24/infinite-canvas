@@ -114,7 +114,7 @@ export function nextSeenStamp(grid) {
   return grid.stamp;
 }
 
-function probeCellMap(seen, stamp, cellMap, cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, perCellCap = 0) {
+function probeCellMap(seen, stamp, cellMap, cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, perCellCap = 0, satOpts = null) {
   const inv = 1 / cellSize;
   const cx0 = Math.floor(qMinx * inv);
   const cx1 = Math.floor(qMaxx * inv);
@@ -124,6 +124,12 @@ function probeCellMap(seen, stamp, cellMap, cellSize, qMinx, qMaxx, qMiny, qMaxy
     for (let cx = cx0; cx <= cx1; cx++) {
       const list = cellMap.get(cellKey(cx, cy));
       if (!list) continue;
+      if (satOpts && list.length >= SAMPLE_PER_CELL) {
+        satOpts.saturated = true;
+        if (satOpts.onSaturatedCell) {
+          satOpts.onSaturatedCell(cx * cellSize, (cx + 1) * cellSize, cy * cellSize, (cy + 1) * cellSize);
+        }
+      }
       let cellAccepted = 0;
       for (let i = 0; i < list.length; i++) {
         const idx = list[i];
@@ -162,21 +168,23 @@ export function visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, onInd
       seen[idx] = stamp;
       if (onIndex(idx) === false) return false;
     }
-    return probeCellMap(seen, stamp, grp.cells, grp.cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, perCellCap);
+    return probeCellMap(seen, stamp, grp.cells, grp.cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, perCellCap, null);
   }
 
   if (sampleOk) {
+    const pad = grp.maxExt;
+    const pMinx = qMinx - pad, pMaxx = qMaxx + pad, pMiny = qMiny - pad, pMaxy = qMaxy + pad;
     const cInv = 1 / grp.coarseSize;
-    const ccCount = (Math.floor(qMaxx * cInv) - Math.floor(qMinx * cInv) + 1)
-      * (Math.floor(qMaxy * cInv) - Math.floor(qMiny * cInv) + 1);
+    const ccCount = (Math.floor(pMaxx * cInv) - Math.floor(pMinx * cInv) + 1)
+      * (Math.floor(pMaxy * cInv) - Math.floor(pMiny * cInv) + 1);
     if (ccCount <= MAX_PROBE_CELLS) {
-      return probeCellMap(seen, stamp, grp.coarseCells, grp.coarseSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, 0);
+      return probeCellMap(seen, stamp, grp.coarseCells, grp.coarseSize, pMinx, pMaxx, pMiny, pMaxy, onIndex, 0, opts);
     }
     const mInv = 1 / grp.megaSize;
-    const mcCount = (Math.floor(qMaxx * mInv) - Math.floor(qMinx * mInv) + 1)
-      * (Math.floor(qMaxy * mInv) - Math.floor(qMiny * mInv) + 1);
+    const mcCount = (Math.floor(pMaxx * mInv) - Math.floor(pMinx * mInv) + 1)
+      * (Math.floor(pMaxy * mInv) - Math.floor(pMiny * mInv) + 1);
     if (mcCount <= MAX_PROBE_CELLS) {
-      return probeCellMap(seen, stamp, grp.megaCells, grp.megaSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, 0);
+      return probeCellMap(seen, stamp, grp.megaCells, grp.megaSize, pMinx, pMaxx, pMiny, pMaxy, onIndex, 0, opts);
     }
   }
 

@@ -93,6 +93,7 @@ export function createToolbar(containerEl, opts) {
   let handActive = false;
   let eraserActive = false;
   let pickerActive = false;
+  let zAxisMode = 'off'; // 'off' | 'in' | 'out'
   let sizeLocked = false;
   let lockedWorldSize = null;
   let currentZoom = 1;
@@ -155,6 +156,12 @@ export function createToolbar(containerEl, opts) {
   undoBtn.disabled = true;
   undoBtn.setAttribute('aria-label', 'Undo last stroke');
 
+  const zAxisBtn = document.createElement('button');
+  zAxisBtn.type = 'button';
+  zAxisBtn.className = 'tb-btn z-axis-btn';
+  zAxisBtn.setAttribute('aria-label', 'Draw along Z-axis so scale drops with zoom');
+  zAxisBtn.setAttribute('aria-pressed', 'false');
+
   const eraserBtn = document.createElement('button');
   eraserBtn.type = 'button';
   eraserBtn.className = 'tb-btn';
@@ -197,7 +204,7 @@ export function createToolbar(containerEl, opts) {
   inkPct.textContent = '100%';
   inkMeter.append(inkLabel, inkTrack, inkPct);
 
-  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, sizeLockBtn, eraserBtn, undoBtn, handBtn, shapeBtn, inkMeter);
+  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, sizeLockBtn, zAxisBtn, eraserBtn, undoBtn, handBtn, shapeBtn, inkMeter);
 
   const popover = document.createElement('div');
   popover.className = 'popover ui-adaptive hidden';
@@ -239,6 +246,16 @@ export function createToolbar(containerEl, opts) {
     sizeLockBtn.title = sizeLocked
       ? 'Brush size locked to canvas — click to unlock (L)'
       : 'Lock brush size to canvas when zooming (L)';
+    zAxisBtn.textContent = zAxisMode === 'in' ? 'Z In' : zAxisMode === 'out' ? 'Z Out' : 'Z-Axis';
+    zAxisBtn.classList.toggle('active', zAxisMode !== 'off');
+    zAxisBtn.classList.toggle('z-in', zAxisMode === 'in');
+    zAxisBtn.classList.toggle('z-out', zAxisMode === 'out');
+    zAxisBtn.setAttribute('aria-pressed', zAxisMode !== 'off' ? 'true' : 'false');
+    zAxisBtn.title = zAxisMode === 'in'
+      ? 'Z-Axis In: zooms in while drawing so scale drops with zoom — click for Z Out (Z)'
+      : zAxisMode === 'out'
+        ? 'Z-Axis Out: zooms out while drawing so scale grows with zoom — click to turn off (Z)'
+        : 'Draw along the Z-axis so stroke scale drops with zoom (Z) — or scroll while drawing';
     brushBtn.classList.toggle('active', openPanel === 'brushes' || isDrawModeActive());
     brushBtn.setAttribute('aria-pressed', isDrawModeActive() ? 'true' : 'false');
     colorBtn.classList.toggle('active', openPanel === 'color');
@@ -391,6 +408,11 @@ export function createToolbar(containerEl, opts) {
     setSizeLocked(!sizeLocked, currentZoom);
     if (opts.onSizeChange) opts.onSizeChange(state.size);
   });
+  zAxisBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) zAxisBtn.blur();
+    if (openPanel) closePanel();
+    if (opts.onCycleZAxis) opts.onCycleZAxis();
+  });
   eraserBtn.addEventListener('click', (e) => {
     if (e.detail > 0) eraserBtn.blur();
     if (opts.onToggleEraser) opts.onToggleEraser();
@@ -432,6 +454,10 @@ export function createToolbar(containerEl, opts) {
       pickerActive = Boolean(active);
       pickerBtn.classList.toggle('active', pickerActive);
       pickerBtn.setAttribute('aria-pressed', pickerActive ? 'true' : 'false');
+      syncLabels();
+    },
+    setZAxisMode(mode) {
+      zAxisMode = mode === 'in' || mode === 'out' ? mode : 'off';
       syncLabels();
     },
     setColor(hex) {

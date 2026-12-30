@@ -6,6 +6,15 @@ import { brushCursorDiameter } from './brush-cursor.js';
 const MAX_POINTS = 2000;
 const MAX_STROKE_BYTES = 8 * 1024 - 64; // stay safely under 8 KB server limit + row overhead
 const MAX_DURATION_MS = 60_000;
+export const Z_SLICE_OCTAVES = 0.34; // ~21% scale drop per Z-axis slice (visually seamless & under 4/s rate limit)
+export const Z_SLICE_MIN_MS = 260;
+const Z_DIVE_RATE_OCTAVES_PER_SEC = 1.1;
+
+export function shouldSliceZStroke(startZoom, curZoom, elapsedMs, stepOctaves = Z_SLICE_OCTAVES, minMs = Z_SLICE_MIN_MS) {
+  if (!(startZoom > 0) || !(curZoom > 0)) return false;
+  if (elapsedMs < minMs) return false;
+  return Math.abs(Math.log2(curZoom / startZoom)) >= stepOctaves - 1e-9;
+}
 
 export function fitPointsToByteBudget(pts, ox, oy, q, baseTol, maxPoints = MAX_POINTS, maxBytes = MAX_STROKE_BYTES) {
   let tol = Math.max(1e-7, baseTol);
@@ -46,6 +55,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let handMode = false;
   let eraserMode = false;
   let pickerMode = false;
+  let zAxisMode = 'off'; // 'off' | 'in' | 'out'
   let spaceHeld = false;
   let readOnly = Boolean(opts.readOnly);
 
@@ -59,6 +69,12 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
   let activePoints = null;
   let activeMeta = null;
+  let activeZGroupId = 0;
+  let zGroupSeq = 1;
+  let lastSliceAt = 0;
+  let lastDrawScreen = null;
+  let zDiveRaf = 0;
+  let zDiveLastTime = 0;
   let lastSpeedP = 0.5;
   let lastMoveTime = 0;
   let lastScreenPt = null;
@@ -99,25 +115,25 @@ export function createInput(canvasEl, camera, renderer, opts) {
     }
   }
 
+  function stopZDiveLoop() {
+    if (zDiveRaf) {
+      cancelAnimationFrame(zDiveRaf);
+      zDiveRaf = 0;
+    }
+    zDiveLastTime = 0;
+  }
+
   function cancelActiveStroke() {
+    stopZDiveLoop();
     activePoints = null;
     activeMeta = null;
+    activeZGroupId = 0;
+    lastDrawScreen = null;
     drawPointerId = null;
     renderer.setLiveStroke(null);
   }
 
-  function finishActiveStroke() {
-    if (!activePoints || !activeMeta || activePoints.length === 0) {
-      cancelActiveStroke();
-      return;
-    }
-    const pts = activePoints;
-    const meta = activeMeta;
-    activePoints = null;
-    activeMeta = null;
-    drawPointerId = null;
-    renderer.setLiveStroke(null);
-
+  function emitSlicePayload(pts, meta, zGroupId) {
     const tol = 0.3 / meta.drawZoom;
     const ox = pts[0].x;
     const oy = pts[0].y;
@@ -135,7 +151,86 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pts: toBase64(bytes),
       startedAt: meta.startedAt,
     };
+    if (zGroupId) payload.zGroupId = zGroupId;
     if (opts.onStrokeComplete) opts.onStrokeComplete(payload);
+  }
+
+  function finishActiveStroke() {
+    stopZDiveLoop();
+    if (!activePoints || !activeMeta || activePoints.length === 0) {
+      cancelActiveStroke();
+      return;
+    }
+    const pts = activePoints;
+    const meta = activeMeta;
+    const grp = activeZGroupId;
+    activePoints = null;
+    activeMeta = null;
+    activeZGroupId = 0;
+    lastDrawScreen = null;
+    drawPointerId = null;
+    renderer.setLiveStroke(null);
+    emitSlicePayload(pts, meta, grp);
+  }
+
+  function onDrawZoomTick(now = performance.now()) {
+    if (mode !== 'draw' || !activePoints || !activeMeta || !lastDrawScreen) return;
+    const { vw, vh } = renderer.size;
+    const w = camera.screenToWorld(lastDrawScreen.sx, lastDrawScreen.sy, vw, vh);
+    const prev = activePoints[activePoints.length - 1];
+    const p = prev ? prev.p : 0.65;
+    if (!prev || Math.hypot(w.x - prev.x, w.y - prev.y) * camera.zoom >= 0.4) {
+      activePoints.push({ x: w.x, y: w.y, p });
+    }
+    if (!camera.canDraw()) {
+      finishActiveStroke();
+      mode = 'idle';
+      updateCursor();
+      return;
+    }
+    if (shouldSliceZStroke(activeMeta.drawZoom, camera.zoom, now - lastSliceAt)) {
+      if (!activeZGroupId) activeZGroupId = zGroupSeq++;
+      const finishPts = activePoints;
+      const finishMeta = activeMeta;
+      const nextZoom = camera.zoom;
+      const nextWidth = Math.max(0.05, Math.min(400, finishMeta.baseScreenSize)) / nextZoom;
+      emitSlicePayload(finishPts, finishMeta, activeZGroupId);
+      lastSliceAt = now;
+      activePoints = [{ x: w.x, y: w.y, p }];
+      activeMeta = {
+        ...finishMeta,
+        width: nextWidth,
+        drawZoom: nextZoom,
+        seed: randomSeed(),
+        startedAt: Date.now(),
+      };
+    }
+    renderer.setLiveStroke({ ...activeMeta, pts: activePoints });
+  }
+
+  function startZDiveLoop() {
+    if (zDiveRaf || zAxisMode === 'off') return;
+    zDiveLastTime = performance.now();
+    const step = (now) => {
+      zDiveRaf = 0;
+      if (mode !== 'draw' || zAxisMode === 'off' || !activeMeta || !lastDrawScreen) return;
+      const dt = Math.min(0.05, Math.max(0.004, (now - zDiveLastTime) * 0.001));
+      zDiveLastTime = now;
+      const dir = zAxisMode === 'in' ? 1 : -1;
+      const factor = 2 ** (dir * Z_DIVE_RATE_OCTAVES_PER_SEC * dt);
+      const { vw, vh } = renderer.size;
+      const beforeZoom = camera.zoom;
+      camera.zoomAtScreen(factor, lastDrawScreen.sx, lastDrawScreen.sy, vw, vh);
+      if (Math.abs(camera.zoom - beforeZoom) > 1e-12) {
+        renderer.scheduleDraw(true);
+        if (opts.onCameraChange) opts.onCameraChange();
+      }
+      onDrawZoomTick(now);
+      if (mode === 'draw' && zAxisMode !== 'off' && camera.canDraw()) {
+        zDiveRaf = requestAnimationFrame(step);
+      }
+    };
+    zDiveRaf = requestAnimationFrame(step);
   }
 
   function computePressure(e, sx, sy, now) {
@@ -225,22 +320,29 @@ export function createInput(canvasEl, camera, renderer, opts) {
     const { vw, vh } = renderer.size;
     const w = camera.screenToWorld(sx, sy, vw, vh);
     lastScreenPt = null;
-    const p = computePressure(e, sx, sy, performance.now());
-    const worldWidth = Math.max(0.05, Math.min(400, style.size)) / camera.zoom;
+    const now = performance.now();
+    const p = computePressure(e, sx, sy, now);
+    const baseScreenSize = Math.max(0.05, Math.min(400, style.size));
+    const worldWidth = baseScreenSize / camera.zoom;
 
     mode = 'draw';
     drawPointerId = e.pointerId;
+    lastDrawScreen = { sx, sy };
+    lastSliceAt = now;
+    activeZGroupId = zAxisMode !== 'off' ? zGroupSeq++ : 0;
     activePoints = [{ x: w.x, y: w.y, p }];
     activeMeta = {
       brush: style.brush,
       color: style.color,
       opacity: style.opacity,
       width: worldWidth,
+      baseScreenSize,
       seed: randomSeed(),
       drawZoom: camera.zoom,
       startedAt: Date.now(),
     };
     renderer.setLiveStroke({ ...activeMeta, pts: activePoints });
+    if (zAxisMode !== 'off') startZDiveLoop();
     updateCursor();
   }
 
@@ -307,11 +409,13 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (mode === 'draw' && e.pointerId === drawPointerId && activePoints && activeMeta) {
       const now = performance.now();
       const { vw, vh } = renderer.size;
+      lastDrawScreen = { sx, sy };
       const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
       const events = coalesced && coalesced.length > 0 ? coalesced : [e];
       for (const ce of events) {
         const cx = ce.clientX - rect.left;
         const cy = ce.clientY - rect.top;
+        lastDrawScreen = { sx: cx, sy: cy };
         const w = camera.screenToWorld(cx, cy, vw, vh);
         const prev = activePoints[activePoints.length - 1];
         if (Math.hypot(w.x - prev.x, w.y - prev.y) * camera.zoom < 0.7) continue;
@@ -403,6 +507,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       // Trackpad pinch: 1:1 instant response
       const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
       camera.zoomAtScreen(Math.exp(-dy * 0.01), sx, sy, vw, vh);
+      if (mode === 'draw') onDrawZoomTick();
       renderer.scheduleDraw(true);
       updateCursor();
       if (opts.onCameraChange) opts.onCameraChange();
@@ -411,6 +516,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
       camera.smoothZoomAtScreen(Math.exp(-dy * 0.0018), sx, sy, vw, vh, {
         onFrame() {
+          if (mode === 'draw') onDrawZoomTick();
           renderer.scheduleDraw(true);
           updateCursor();
           if (opts.onCameraChange) opts.onCameraChange();
@@ -448,6 +554,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     else if (k === 'h') { e.preventDefault(); setHandMode(!handMode); }
     else if (k === 'e' && !readOnly) { e.preventDefault(); setEraserMode(!eraserMode); }
     else if (k === 'i' && !readOnly) { e.preventDefault(); setPickerMode(!pickerMode); }
+    else if (k === 'z' && !readOnly) { e.preventDefault(); cycleZAxisMode(); }
     else if (k === 'l' && !readOnly && opts.onToggleSizeLock) { e.preventDefault(); opts.onToggleSizeLock(); }
     else if (k === 'escape' && pickerMode) { e.preventDefault(); setPickerMode(false); }
     else if (k === '0') {
@@ -458,8 +565,11 @@ export function createInput(canvasEl, camera, renderer, opts) {
       if (opts.onCameraChange) opts.onCameraChange();
     } else if (k === '+' || k === '=') {
       e.preventDefault();
-      camera.smoothZoomAtScreen(1.4, vw * 0.5, vh * 0.5, vw, vh, {
+      const anchorX = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sx : vw * 0.5;
+      const anchorY = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sy : vh * 0.5;
+      camera.smoothZoomAtScreen(1.4, anchorX, anchorY, vw, vh, {
         onFrame() {
+          if (mode === 'draw') onDrawZoomTick();
           renderer.scheduleDraw(true);
           updateCursor();
           if (opts.onCameraChange) opts.onCameraChange();
@@ -467,8 +577,11 @@ export function createInput(canvasEl, camera, renderer, opts) {
       });
     } else if (k === '-') {
       e.preventDefault();
-      camera.smoothZoomAtScreen(1 / 1.4, vw * 0.5, vh * 0.5, vw, vh, {
+      const anchorX = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sx : vw * 0.5;
+      const anchorY = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sy : vh * 0.5;
+      camera.smoothZoomAtScreen(1 / 1.4, anchorX, anchorY, vw, vh, {
         onFrame() {
+          if (mode === 'draw') onDrawZoomTick();
           renderer.scheduleDraw(true);
           updateCursor();
           if (opts.onCameraChange) opts.onCameraChange();
@@ -536,6 +649,25 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (opts.onPickerChange) opts.onPickerChange(pickerMode);
   }
 
+  function setZAxisMode(next) {
+    const val = next === 'in' || next === 'out' ? next : 'off';
+    zAxisMode = val;
+    if (zAxisMode !== 'off') {
+      if (handMode) setHandMode(false);
+      if (eraserMode) setEraserMode(false);
+      if (pickerMode) setPickerMode(false);
+      if (mode === 'draw') startZDiveLoop();
+    } else {
+      stopZDiveLoop();
+    }
+    updateCursor();
+    if (opts.onZAxisChange) opts.onZAxisChange(zAxisMode);
+  }
+
+  function cycleZAxisMode() {
+    setZAxisMode(zAxisMode === 'off' ? 'in' : zAxisMode === 'in' ? 'out' : 'off');
+  }
+
   function onPointerLeave() {
     if (mode === 'idle' && opts.onEraseHover) opts.onEraseHover(null, null, false);
     if (mode === 'idle' && opts.onPickCancel) opts.onPickCancel();
@@ -559,11 +691,14 @@ export function createInput(canvasEl, camera, renderer, opts) {
       if (readOnly && mode === 'draw') cancelActiveStroke();
       if (readOnly && eraserMode) setEraserMode(false);
       if (readOnly && pickerMode) setPickerMode(false);
+      if (readOnly && zAxisMode !== 'off') setZAxisMode('off');
       updateCursor();
     },
     setHandMode,
     setEraserMode,
     setPickerMode,
+    setZAxisMode,
+    cycleZAxisMode,
     finishBeforeLift() {
       if (mode === 'draw') {
         finishActiveStroke();
@@ -589,7 +724,9 @@ export function createInput(canvasEl, camera, renderer, opts) {
     get handMode() { return handMode; },
     get eraserMode() { return eraserMode; },
     get pickerMode() { return pickerMode; },
+    get zAxisMode() { return zAxisMode; },
     destroy() {
+      stopZDiveLoop();
       canvasEl.removeEventListener('pointerdown', onPointerDown);
       canvasEl.removeEventListener('pointermove', onPointerMove);
       canvasEl.removeEventListener('pointerup', onPointerUp);

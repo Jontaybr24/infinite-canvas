@@ -36,6 +36,7 @@ import {
 import { SOLIDS, getSolid } from '../public/shared/solids.js';
 import { createStrokeStore, drawStrokeIntoRect } from '../public/js/stroke-store.js';
 import { createSolidState } from '../public/js/solid-state.js';
+import { Z_SLICE_MIN_MS, Z_SLICE_OCTAVES, shouldSliceZStroke } from '../public/js/input.js';
 
 function rawGet(port, urlPath, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -499,6 +500,79 @@ test('3D Volume radial zoom shells, intersecting dihedral planes, Origin-only sh
     assert.equal(decoded[1].tile.strokes.length, 1);
     const cubeStrokeId = rc1.json.stroke ? rc1.json.stroke.id : rc1.json.id;
     assert.equal(decoded[1].tile.strokes[0].id, cubeStrokeId, 'Cube batch contains cube-1 stroke and never tetrahedron-1');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('tile-batch never starves per-tile hidden/completeness flags across multi-tile viewports, and Z-axis slicing scales with zoom', async () => {
+  // 1) Z-axis stroke slicing math: stays under 4/sec server rate limit and triggers on zoom scale drop
+  assert.equal(shouldSliceZStroke(1, 1.1, 500), false, 'tiny zoom delta should not slice prematurely');
+  assert.equal(shouldSliceZStroke(1, 2.0, 100), false, 'rapid zoom inside min slice interval waits for rate pacing');
+  assert.equal(shouldSliceZStroke(1, 2 ** Z_SLICE_OCTAVES, Z_SLICE_MIN_MS), true, 'zooming in by Z_SLICE_OCTAVES slices cleanly');
+  assert.equal(shouldSliceZStroke(4, 4 / (2 ** Z_SLICE_OCTAVES), Z_SLICE_MIN_MS), true, 'zooming out by Z_SLICE_OCTAVES slices cleanly');
+  assert.ok(1000 / Z_SLICE_MIN_MS < 4.0, 'Z-axis slice cadence stays safely below 4 strokes/sec rate limit');
+
+  // 2) Multi-tile tile-batch completeness parity: tile A having >150 sub-pixel strokes must NEVER starve tile B into complete=true!
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-batch-comp-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'strong-master-pass-123' }, dataDir: dir });
+  try {
+    const started = startCanvas(app.dbCtx, { title: 'Batch Completeness', closesAt: null }, Date.now(), app.config);
+    const rootId = started.canvas.id;
+    const { port } = await app.listen(0, '127.0.0.1');
+
+    // Insert 2,100 strokes directly into DB (> GRID_MIN_STROKES so tiered spatial grid is active!):
+    // - 1,900 tiny strokes in tile(0,0) at z=-1 ([0..1024, 0..1024], extent=0.4 < minExtent=1.0)
+    // - 10 tiny strokes in tile(1,0) at z=-1 ([1024..2048, 0..1024], extent=0.4 < minExtent=1.0)
+    // - 200 visible strokes across tile(0,0) & tile(1,0)
+    const now = Date.now();
+    const tinyQ = 1 / (8 * 16);
+    const visQ = 1 / 8;
+    const insertOne = (ox, oy, span, q, w) => {
+      const pts = [{ x: ox, y: oy, p: 0.5 }, { x: ox + span, y: oy + span * 0.5, p: 0.5 }];
+      const bytes = encodePoints(pts, ox, oy, q);
+      const ext = span + 2 * w;
+      const r = app.dbCtx.stmts.insertStroke.run(
+        rootId, 'seed-batch-test', '127.0.0.1', 'pen', '#18181b', 1, w, 1, ox, oy, q,
+        bytes, ext, bytes.length + 48, 250, now,
+      );
+      app.dbCtx.stmts.insertStrokeRt.run(Number(r.lastInsertRowid), ox - w, ox + span + w, oy - w, oy + span * 0.5 + w, rootId);
+    };
+    app.dbCtx.tx(() => {
+      for (let i = 0; i < 1900; i++) insertOne(10 + (i % 900), 10 + Math.floor(i / 900) * 10, 0.25, tinyQ, 0.05);
+      for (let i = 0; i < 10; i++) insertOne(1100 + i * 20, 100, 0.25, tinyQ, 0.05);
+      for (let i = 0; i < 100; i++) insertOne(20 + i * 8, 50, 20, visQ, 4);
+      for (let i = 0; i < 100; i++) insertOne(1050 + i * 8, 50, 20, visQ, 4);
+      app.dbCtx.db.prepare('UPDATE canvases SET stroke_count = 2110, total_strokes = 2110, rev = rev + 1 WHERE id = ?').run(rootId);
+    });
+
+    // Request tile-batch at z=-1 covering tile(0,0), tile(1,0), and empty tile(2,0)
+    const bRes = await rawGet(port, `/api/canvases/${rootId}/tile-batch?z=-1&tiles=0:0,1:0,2:0`);
+    assert.equal(bRes.status, 200);
+    const bTiles = decodeDeduplicatedTileBatch(new Uint8Array(bRes.buf.buffer, bRes.buf.byteOffset, bRes.buf.byteLength));
+    const t0 = bTiles.find((t) => t.x === 0 && t.y === 0).tile;
+    const t1 = bTiles.find((t) => t.x === 1 && t.y === 0).tile;
+    const t2 = bTiles.find((t) => t.x === 2 && t.y === 0).tile;
+
+    assert.equal(t0.strokes.length, 100, 'tile(0,0) gets all 100 visible strokes');
+    assert.equal(t1.strokes.length, 100, 'tile(1,0) gets all 100 visible strokes');
+    assert.equal(t0.complete, false, 'tile(0,0) has hidden fine strokes so complete MUST be false');
+    assert.equal(t1.complete, false, 'tile(1,0) MUST NOT be starved by tile(0,0) hidden cap — complete MUST be false so zooming in loads its fine drawings!');
+    assert.equal(t2.strokes.length, 0);
+    assert.equal(t2.complete, true, 'truly empty tile(2,0) can still synthesize complete=true');
+
+    // Verify zooming in to z=+2 on tile(1,0) area ([1024..1536]) loads those 10 tiny drawings!
+    const z2Res = await rawGet(port, `/api/canvases/${rootId}/tile-batch?z=2&tiles=8:0,9:0,10:0`);
+    assert.equal(z2Res.status, 200);
+    const z2Tiles = decodeDeduplicatedTileBatch(new Uint8Array(z2Res.buf.buffer, z2Res.buf.byteOffset, z2Res.buf.byteLength));
+    const fineIds = new Set();
+    for (const e of z2Tiles) {
+      for (const s of e.tile.strokes) {
+        if (s.q === tinyQ) fineIds.add(s.id);
+      }
+    }
+    assert.equal(fineIds.size, 10, 'zooming into tile(1,0) loads all 10 fine drawings');
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

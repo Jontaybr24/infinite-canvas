@@ -38,32 +38,36 @@ function easeOutCubic(t) {
   return 1 - (1 - u) ** 3;
 }
 
-function decodeVolumeStroke(raw, face, inradius) {
+function decodeVolumeStroke(raw, face, centerDist, endZ = null) {
   const reach = BRUSH_META_MAP[raw.brush]?.reach ?? 0.8;
   const dec = decodeRelativeCompact(raw.ptsBytes || raw.pts, raw.ox, raw.oy, raw.q, raw.width, reach);
   const drawZ = Math.log2(drawZoomFromQ(raw.q));
+  const targetEndZ = endZ != null ? endZ : drawZ;
   const rel = dec.relPts;
   const n = dec.count;
   // Subsample long polylines cleanly to <= 36 3D points for 60 fps perspective projection
   const stride = n > 36 ? Math.ceil(n / 36) : 1;
   const outCount = stride === 1 ? n : Math.ceil((n - 1) / stride) + 1;
   const p3 = new Float32Array(outCount * 3);
+  const denom = Math.max(1, n - 1);
   let cx = 0, cy = 0, cz = 0;
   let k = 0;
   for (let i = 0; i < n; i += stride) {
     const j = i * 3;
-    const pt = strokePointTo3D(face, raw.ox + rel[j], raw.oy + rel[j + 1], drawZ, inradius);
+    const zAt = drawZ + (targetEndZ - drawZ) * (i / denom);
+    const pt = strokePointTo3D(face, raw.ox + rel[j], raw.oy + rel[j + 1], zAt, centerDist);
     p3[k * 3] = pt[0]; p3[k * 3 + 1] = pt[1]; p3[k * 3 + 2] = pt[2];
     cx += pt[0]; cy += pt[1]; cz += pt[2];
     k++;
   }
   if (stride > 1 && (n - 1) % stride !== 0) {
     const j = (n - 1) * 3;
-    const pt = strokePointTo3D(face, raw.ox + rel[j], raw.oy + rel[j + 1], drawZ, inradius);
+    const pt = strokePointTo3D(face, raw.ox + rel[j], raw.oy + rel[j + 1], targetEndZ, centerDist);
     p3[k * 3] = pt[0]; p3[k * 3 + 1] = pt[1]; p3[k * 3 + 2] = pt[2];
     cx += pt[0]; cy += pt[1]; cz += pt[2];
     k++;
   }
+  const endIdx = (n - 1) * 3;
   const inv = k > 0 ? 1 / k : 1;
   return {
     id: raw.id,
@@ -72,6 +76,11 @@ function decodeVolumeStroke(raw, face, inradius) {
     color: raw.color,
     opacity: Math.max(0.05, Math.min(1, (raw.opacity ?? 1) * (BRUSH_ALPHA[raw.brush] ?? 1))),
     width3D: Math.max(1e-5, raw.width / VOLUME_WORLD_UNIT),
+    worldWidth: raw.width,
+    ox: raw.ox,
+    oy: raw.oy,
+    ex: n > 0 ? raw.ox + rel[endIdx] : raw.ox,
+    ey: n > 0 ? raw.oy + rel[endIdx + 1] : raw.oy,
     drawZ,
     t: raw.t ?? null,
     f: raw.f || 0,
@@ -81,6 +90,27 @@ function decodeVolumeStroke(raw, face, inradius) {
     cy: cy * inv,
     cz: cz * inv,
   };
+}
+
+// Smoothly connect consecutive Z-axis slices on a face into continuous tapering 3D radial curves
+function decodeVolumeStrokesForFace(rawStrokes, face, centerDist) {
+  const n = rawStrokes.length;
+  const decoded = new Array(n);
+  for (let i = 0; i < n; i++) {
+    decoded[i] = decodeVolumeStroke(rawStrokes[i], face, centerDist);
+  }
+  for (let i = 0; i + 1 < n; i++) {
+    const a = decoded[i];
+    const b = decoded[i + 1];
+    if (a.brush !== b.brush || a.color !== b.color) continue;
+    const dz = Math.abs(b.drawZ - a.drawZ);
+    if (dz < 0.06 || dz > 1.2) continue;
+    const tol = Math.max(a.worldWidth, b.worldWidth) * 3.0;
+    if (Math.hypot(b.ox - a.ex, b.oy - a.ey) > tol) continue;
+    // Re-project slice `a` ramping smoothly along the Z-axis right into slice `b`'s radial depth!
+    decoded[i] = decodeVolumeStroke(rawStrokes[i], face, centerDist, b.drawZ);
+  }
+  return decoded;
 }
 
 export function createFreeRoamView({ stageEl, camera, renderer, solidState, onExit, onLandAt }) {
@@ -342,10 +372,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
         const face = myFaces[fi];
         if (!face || !entry.tile) continue;
         const rawStrokes = entry.tile.strokes || [];
-        const decoded = new Array(rawStrokes.length);
-        for (let j = 0; j < rawStrokes.length; j++) {
-          decoded[j] = decodeVolumeStroke(rawStrokes[j], face, myCenterDist);
-        }
+        const decoded = decodeVolumeStrokesForFace(rawStrokes, face, myCenterDist);
         faceVolumes.set(fi, { sheetId: solidState.sheetIdFor(mySolid, fi), strokes: decoded });
       }
       renderer.scheduleDraw();
