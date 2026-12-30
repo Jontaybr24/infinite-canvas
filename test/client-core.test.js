@@ -1003,6 +1003,63 @@ test('NSFW detector achieves >= 95% offensive word recall, < 3% harmless word FP
   assert.equal(analyzeStrokesForNsfw(eyes).length, 0, 'pair of eyes with pupils must stay safe');
   assert.equal(analyzeStrokesForNsfw(simpleBoobs).length, 0, 'simple boobs without detail must stay safe');
 
+  const scissors = [
+    mk(circle(-22, 40, 18)), mk(circle(22, 40, 18)),
+    mk([[-14, 24], [14, -70]]), mk([[14, 24], [-14, -70]]),
+  ];
+  const scissorsOpen = [
+    mk(circle(-22, 40, 18)), mk(circle(22, 40, 18)),
+    mk([[-12, 24], [0, -10], [20, -75]]), mk([[12, 24], [0, -10], [-20, -75]]),
+  ];
+  const bee = [
+    mk(circle(-22, -26, 18)), mk(circle(22, -26, 18)),
+    mk([[-22, -16], [-24, 28], [-12, 56], [0, 68], [12, 56], [24, 28], [22, -16]]),
+    mk([[-20, 4], [20, 4]]), mk([[-22, 22], [22, 22]]), mk([[-16, 40], [16, 40]]),
+  ];
+  assert.equal(analyzeStrokesForNsfw(scissors).length, 0, 'scissors doodle must stay safe');
+  assert.equal(analyzeStrokesForNsfw(scissorsOpen).length, 0, 'open scissors doodle must stay safe');
+  assert.equal(analyzeStrokesForNsfw(bee).length, 0, 'striped bee doodle must stay safe');
+
+  // Lowercase handwritten offensive recall + harmless lowercase words (including noodle)
+  const lowerG = {
+    a: [[[28, 32], [18, 26], [7, 32], [6, 48], [16, 60], [28, 54]], [[28, 28], [28, 60]]],
+    b: [[[6, 2], [6, 60]], [[6, 34], [18, 26], [29, 34], [28, 50], [18, 60], [6, 58]]],
+    c: [[[28, 32], [18, 26], [8, 34], [6, 48], [14, 60], [29, 56]]],
+    d: [[[28, 2], [28, 60]], [[28, 34], [16, 26], [6, 34], [6, 50], [16, 60], [28, 56]]],
+    e: [[[6, 44], [28, 43], [26, 31], [16, 26], [6, 34], [6, 50], [15, 60], [28, 57]]],
+    f: [[[27, 6], [18, 2], [12, 12], [12, 60]], [[4, 28], [25, 28]]],
+    g: [[[27, 32], [17, 26], [7, 34], [7, 48], [17, 57], [27, 50]], [[27, 28], [27, 76], [18, 86], [7, 81]]],
+    h: [[[6, 2], [6, 60]], [[6, 38], [16, 27], [27, 32], [28, 46], [28, 60]]],
+    i: [[[15, 28], [15, 60]], [[15, 14], [16, 15]]],
+    k: [[[6, 2], [6, 60]], [[27, 28], [7, 44]], [[12, 41], [28, 60]]],
+    l: [[[15, 2], [15, 60]]],
+    n: [[[6, 60], [6, 28], [17, 26], [28, 35], [28, 60]]],
+    o: [[[17, 26], [28, 34], [28, 50], [18, 60], [8, 56], [5, 40], [10, 28], [17, 26]]],
+    p: [[[6, 26], [6, 85]], [[6, 32], [19, 26], [29, 35], [27, 50], [17, 59], [6, 56]]],
+    r: [[[6, 60], [6, 28]], [[6, 36], [16, 27], [26, 29]]],
+    s: [[[26, 30], [17, 26], [7, 32], [9, 40], [23, 46], [26, 55], [16, 60], [6, 56]]],
+    t: [[[15, 8], [15, 56], [23, 60]], [[5, 28], [26, 28]]],
+    u: [[[6, 28], [6, 52], [14, 60], [25, 55], [28, 28], [28, 60]]],
+    w: [[[3, 28], [9, 60]], [[9, 60], [17, 38]], [[17, 38], [24, 60]], [[24, 60], [31, 28]]],
+    x: [[[6, 28], [28, 60]], [[28, 28], [6, 60]]],
+    y: [[[6, 28], [17, 56]], [[28, 28], [13, 84], [6, 86]]],
+  };
+  const makeLower = (word) => {
+    const out = [];
+    let x = 0;
+    for (const ch of word) {
+      for (const raw of (lowerG[ch] || [])) out.push(mk(raw.map(([px, py]) => [x + px, py])));
+      x += 38;
+    }
+    return out;
+  };
+  for (const lw of ['fuck', 'bitch', 'dick', 'penis', 'boobs', 'slut', 'whore', 'nigga', 'faggot']) {
+    assert.ok(analyzeStrokesForNsfw(makeLower(lw)).length >= 1, `lowercase "${lw}" must be detected`);
+  }
+  for (const ls of ['noodle', 'peace', 'shit', 'rocket', 'book', 'peacock', 'cocktail']) {
+    assert.equal(analyzeStrokesForNsfw(makeLower(ls)).length, 0, `lowercase harmless "${ls}" must stay safe`);
+  }
+
   const wash = mk([[-30, 35], [280, 35]], { brush: 'watercolor', color: '#38bdf8', opacity: 0.45, width: 120 });
   const fuckOnWash = analyzeStrokesForNsfw([wash, ...wobblyWord('FUCK')]);
   const flaggedIds = new Set(fuckOnWash.flatMap((r) => r.strokeIds));

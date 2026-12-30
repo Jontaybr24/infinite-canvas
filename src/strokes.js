@@ -223,12 +223,14 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
 
   let metaRows;
   let payloadRows;
+  let payloadJsons = null;
   let hiddenRows;
   let preformatted = false;
   if (dbCtx.spatial) {
     const res = dbCtx.spatial.query(canvas, minx, maxx, miny, maxy, minExtent, limits.TILE_MAX_STROKES, 64, z);
     metaRows = res.visibleMeta;
     payloadRows = res.payloads;
+    payloadJsons = res.payloadJsons || null;
     hiddenRows = res.hiddenRows;
     preformatted = Boolean(res.preformatted);
   } else {
@@ -248,6 +250,7 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
     rev: canvas.rev,
     state: canvas.state,
     strokes: preformatted ? payloadRows : payloadRows.map(formatPublicStroke),
+    payloadJsons,
     echoes,
     complete,
   };

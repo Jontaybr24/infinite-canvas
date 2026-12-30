@@ -2,6 +2,7 @@
 
 import { createStrokeStore } from '../public/js/stroke-store.js';
 import { analyzeStrokesForNsfw } from '../public/js/nsfw-filter.js';
+import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 
 export const CURRENT_SAFETY_VERSION = '2';
 
@@ -59,26 +60,33 @@ function buildFlagMap(regions) {
   return map;
 }
 
-function mergeSeedBoxes(seeds) {
+function mergeSeedBoxes(seeds, tight = false) {
   if (!seeds || seeds.length === 0) return [];
   const expanded = [];
   for (let i = 0; i < seeds.length; i++) {
     const s = seeds[i];
     if (!s || !Number.isFinite(s.minx) || !Number.isFinite(s.q) || s.q <= 0) continue;
     const ext = Math.max(s.maxx - s.minx, s.maxy - s.miny, 1e-4);
-    // worldPerScreenPx at drawZoom is 8 * q; pad ~240 screen px (covers full words & shapes at that scale)
-    const scalePad = Math.max(ext * 3.2, 240 * 8 * s.q);
-    const pad = Math.min(scalePad, Math.max(ext * 8, 420 * 8 * s.q));
+    // worldPerScreenPx at drawZoom is 8 * q; covers wide words (up to ~560 px) while staying local.
+    const corePad = tight
+      ? Math.min(Math.max(ext * 3.2, 360 * 8 * s.q), Math.max(ext * 6, 560 * 8 * s.q))
+      : Math.min(Math.max(ext * 3.5, 420 * 8 * s.q), Math.max(ext * 8, 620 * 8 * s.q));
+    const outerPad = tight ? corePad : corePad * 1.5;
     expanded.push({
-      minx: s.minx - pad,
-      maxx: s.maxx + pad,
-      miny: s.miny - pad,
-      maxy: s.maxy + pad,
+      cx: (s.minx + s.maxx) * 0.5,
+      cy: (s.miny + s.maxy) * 0.5,
+      coreMinx: s.minx - corePad,
+      coreMaxx: s.maxx + corePad,
+      coreMiny: s.miny - corePad,
+      coreMaxy: s.maxy + corePad,
+      minx: s.minx - outerPad,
+      maxx: s.maxx + outerPad,
+      miny: s.miny - outerPad,
+      maxy: s.maxy + outerPad,
       qMin: s.q / 4.2,
       qMax: s.q * 4.2,
     });
   }
-  // Merge overlapping regions in similar scale bands to avoid duplicate neighborhood scans
   const merged = [];
   for (let i = 0; i < expanded.length; i++) {
     const cur = expanded[i];
@@ -88,6 +96,10 @@ function mergeSeedBoxes(seeds) {
       const scaleOverlap = cur.qMin <= m.qMax && cur.qMax >= m.qMin;
       const boxOverlap = cur.maxx >= m.minx && cur.minx <= m.maxx && cur.maxy >= m.miny && cur.miny <= m.maxy;
       if (scaleOverlap && boxOverlap) {
+        if (cur.coreMinx < m.coreMinx) m.coreMinx = cur.coreMinx;
+        if (cur.coreMaxx > m.coreMaxx) m.coreMaxx = cur.coreMaxx;
+        if (cur.coreMiny < m.coreMiny) m.coreMiny = cur.coreMiny;
+        if (cur.coreMaxy > m.coreMaxy) m.coreMaxy = cur.coreMaxy;
         if (cur.minx < m.minx) m.minx = cur.minx;
         if (cur.maxx > m.maxx) m.maxx = cur.maxx;
         if (cur.miny < m.miny) m.miny = cur.miny;
@@ -105,7 +117,70 @@ function mergeSeedBoxes(seeds) {
 }
 
 export function createSafetyManager(dbCtx) {
-  function applyEvaluatedRows(canvasId, rows, flagMap) {
+  const rowChunkStmts = new Map();
+  const rowCache = new Map(); // strokeId -> { row, rec } LRU to avoid re-decoding crowded neighbors
+  const MAX_ROW_CACHE = 4000;
+  const cacheStore = createStrokeStore();
+
+  function cacheRowEntry(row) {
+    let entry = rowCache.get(row.id);
+    if (entry) {
+      rowCache.delete(row.id);
+      entry.row = row;
+      rowCache.set(row.id, entry);
+      return entry;
+    }
+    const rec = rowToRecord(cacheStore, row);
+    rec._nsfwFeat = extractStrokeFeatures(rec);
+    entry = { row, rec };
+    rowCache.set(row.id, entry);
+    while (rowCache.size > MAX_ROW_CACHE) {
+      const oldestId = rowCache.keys().next().value;
+      rowCache.delete(oldestId);
+      cacheStore.release(oldestId);
+    }
+    return entry;
+  }
+
+  function fetchFullRowsByIds(ids) {
+    const out = [];
+    const missing = [];
+    for (let i = 0; i < ids.length; i++) {
+      const hit = rowCache.get(ids[i]);
+      if (hit) {
+        rowCache.delete(ids[i]);
+        rowCache.set(ids[i], hit);
+        out.push(hit.row);
+      } else {
+        missing.push(ids[i]);
+      }
+    }
+    for (let off = 0; off < missing.length; off += 200) {
+      const slice = missing.slice(off, off + 200);
+      let stmt = rowChunkStmts.get(slice.length);
+      if (!stmt) {
+        const ph = new Array(slice.length).fill('?').join(',');
+        stmt = dbCtx.db.prepare(`
+          SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
+                 s.ox, s.oy, s.q, s.pts, s.created_at,
+                 s.flag, s.flag_reason, s.flag_score, s.flag_override,
+                 rt.minx, rt.maxx, rt.miny, rt.maxy
+          FROM strokes s
+          JOIN strokes_rt rt ON rt.id = s.id
+          WHERE s.id IN (${ph}) AND s.removed_at IS NULL
+        `);
+        rowChunkStmts.set(slice.length, stmt);
+      }
+      const rows = stmt.all(...slice);
+      for (let i = 0; i < rows.length; i++) {
+        cacheRowEntry(rows[i]);
+        out.push(rows[i]);
+      }
+    }
+    return out;
+  }
+
+  function applyEvaluatedRows(canvasId, rows, flagMap, canClearFn = null) {
     const effectiveChanges = [];
     let anyDbChange = false;
 
@@ -113,16 +188,21 @@ export function createSafetyManager(dbCtx) {
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
         const next = flagMap.get(r.id) || null;
+        // Never unflag a boundary-clipped stroke in the outer halo outside core regions
+        if (!next && r.flag != null && canClearFn && !canClearFn(r)) continue;
         const nextFlag = next ? next.flag : null;
         const nextReason = next ? next.reason : null;
         const nextScore = next ? next.score : null;
 
+        const prevEff = flagCodeFromRow(r);
         if (r.flag !== nextFlag || r.flag_reason !== nextReason) {
           dbCtx.stmts.updateStrokeFlag.run(nextFlag, nextReason, nextScore, r.id);
+          r.flag = nextFlag;
+          r.flag_reason = nextReason;
+          r.flag_score = nextScore;
           anyDbChange = true;
         }
 
-        const prevEff = flagCodeFromRow(r);
         const nextEff = r.flag_override === 'safe' ? 0 : flagCodeFromCategory(nextFlag);
         if (prevEff !== nextEff) {
           effectiveChanges.push({
@@ -151,37 +231,68 @@ export function createSafetyManager(dbCtx) {
     };
   }
 
-  function evaluateNeighborhood(canvasId, seeds) {
-    const regions = mergeSeedBoxes(seeds);
+  function evaluateNeighborhood(canvasId, seeds, opts = {}) {
+    const allowClear = opts.allowClear !== false;
+    const regions = mergeSeedBoxes(seeds, !allowClear);
     if (regions.length === 0) return { updates: [], bboxes: [], rev: 0 };
 
+    const canvasRow = dbCtx.stmts.getCanvasById.get(canvasId);
     const rowMap = new Map();
+    const fastIds = new Set();
+    let usedFastGrid = false;
+    const limit = allowClear ? 180 : 80;
+
     for (let i = 0; i < regions.length; i++) {
       const reg = regions[i];
-      const rows = dbCtx.stmts.queryNeighborhoodStrokes.all(
-        canvasId,
-        reg.minx,
-        reg.maxx,
-        reg.miny,
-        reg.maxy,
-        reg.qMin,
-        reg.qMax,
-      );
-      for (let k = 0; k < rows.length; k++) {
-        if (!rowMap.has(rows[k].id)) rowMap.set(rows[k].id, rows[k]);
+      const gridIds = dbCtx.spatial && canvasRow
+        ? dbCtx.spatial.queryNeighborhoodIds(
+          canvasRow, reg.minx, reg.maxx, reg.miny, reg.maxy, reg.qMin, reg.qMax, limit, reg.cx, reg.cy,
+        )
+        : null;
+      if (gridIds !== null) {
+        usedFastGrid = true;
+        for (let k = 0; k < gridIds.length; k++) fastIds.add(gridIds[k]);
+      } else {
+        const rows = dbCtx.stmts.queryNeighborhoodStrokes.all(
+          canvasId, reg.minx, reg.maxx, reg.miny, reg.maxy, reg.qMin, reg.qMax,
+        );
+        for (let k = 0; k < rows.length; k++) {
+          if (!rowMap.has(rows[k].id)) rowMap.set(rows[k].id, rows[k]);
+        }
+      }
+    }
+    if (usedFastGrid && fastIds.size > 0) {
+      const loaded = fetchFullRowsByIds(Array.from(fastIds));
+      for (let k = 0; k < loaded.length; k++) {
+        if (!rowMap.has(loaded[k].id)) rowMap.set(loaded[k].id, loaded[k]);
       }
     }
     if (rowMap.size === 0) return { updates: [], bboxes: [], rev: 0 };
 
     const rows = Array.from(rowMap.values()).sort((a, b) => a.id - b.id);
-    const store = createStrokeStore();
     const records = new Array(rows.length);
-    for (let i = 0; i < rows.length; i++) records[i] = rowToRecord(store, rows[i]);
+    for (let i = 0; i < rows.length; i++) records[i] = cacheRowEntry(rows[i]).rec;
     const detected = analyzeStrokesForNsfw(records);
     const flagMap = buildFlagMap(detected);
-    store.clear();
 
-    return applyEvaluatedRows(canvasId, rows, flagMap);
+    // Adding a nearby stroke must NEVER un-hide an already-flagged drawing;
+    // only removals/undos inside coreBox or moderator Mark Safe can clear flags.
+    const canClear = (r) => {
+      if (!allowClear) return false;
+      for (let i = 0; i < regions.length; i++) {
+        const reg = regions[i];
+        if (
+          r.q >= reg.qMin && r.q <= reg.qMax
+          && r.maxx >= reg.coreMinx && r.minx <= reg.coreMaxx
+          && r.maxy >= reg.coreMiny && r.miny <= reg.coreMaxy
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    return applyEvaluatedRows(canvasId, rows, flagMap, canClear);
   }
 
   function backfillCanvas(canvasId) {
@@ -232,6 +343,8 @@ export function createSafetyManager(dbCtx) {
         if (!row || row.canvas_id !== cid || row.removed_at != null) continue;
         const prevEff = flagCodeFromRow(row);
         dbCtx.stmts.setStrokeFlagOverride.run('safe', id, cid);
+        const cached = rowCache.get(id);
+        if (cached) cached.row.flag_override = 'safe';
         safeIds.push(id);
         if (prevEff !== 0) {
           effectiveChanges.push({

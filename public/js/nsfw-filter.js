@@ -113,17 +113,21 @@ function clusterByScaleAndSpace(items) {
 
     const contained = (it.minx >= o.minx && it.maxx <= o.maxx && it.miny >= o.miny && it.maxy <= o.maxy)
       || (o.minx >= it.minx && o.maxx <= it.maxx && o.miny >= it.miny && o.maxy <= it.maxy);
+    const yOverlap = Math.min(it.maxy, o.maxy) - Math.max(it.miny, o.miny);
     let pairPad = extRatio <= 4.5
-      ? Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4) + Math.min(it.width, o.width) * 1.5
+      ? Math.min(Math.max(it.extent, o.extent) * 0.62, Math.min(it.extent, o.extent) * 1.45) + Math.min(it.width, o.width) * 1.5
       : Math.min(it.extent, o.extent) * 0.45 + Math.min(it.width, o.width) * 1.5;
     if (it.isDot || o.isDot) {
       pairPad = Math.max(pairPad, Math.max(it.extent, o.extent) * 0.85);
     }
+    const xPad = yOverlap > 0 && extRatio <= 3.0 && !it.isWash && !o.isWash
+      ? Math.max(pairPad, Math.min(it.extent, o.extent) * 1.08 + Math.min(it.width, o.width) * 1.5)
+      : pairPad;
     if (
       contained
       || (
-        it.maxx + pairPad >= o.minx
-        && it.minx - pairPad <= o.maxx
+        it.maxx + xPad >= o.minx
+        && it.minx - xPad <= o.maxx
         && it.maxy + pairPad >= o.miny
         && it.miny - pairPad <= o.maxy
       )
@@ -181,7 +185,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
   const items = [];
   for (const rec of records) {
     if (!rec) continue;
-    const f = extractStrokeFeatures(rec);
+    const f = rec._nsfwFeat || extractStrokeFeatures(rec);
     f.drawZ = rec.q > 0 ? Math.log2(drawZoomFromQ(rec.q)) : 0;
     items.push(f);
   }

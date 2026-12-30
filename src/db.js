@@ -258,8 +258,8 @@ export function openDb(dataDir) {
         AND rt.maxy >= ? AND rt.miny <= ?
         AND s.removed_at IS NULL
         AND s.q >= ? AND s.q <= ?
-      ORDER BY s.id ASC
-      LIMIT 240
+      ORDER BY s.id DESC
+      LIMIT 320
     `),
     loadFlaggedStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,

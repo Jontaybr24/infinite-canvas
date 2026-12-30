@@ -115,6 +115,49 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
   const lobeDist = Math.max(1e-6, twinSpan - avgExt);
   if (!hasTipClosure && shaftW > lobeDist * 0.82) return { score: 0, coreIndices: null };
 
+  // Reject crossed/splayed scissor blades when there is no closed rounded tip
+  if (!hasTipClosure && matchedIdx.length >= 2) {
+    let crossedCount = 0;
+    for (let mi = 0; mi < matchedIdx.length; mi++) {
+      const f = feats[matchedIdx[mi]];
+      const p0 = f.pts[0];
+      const p1 = f.pts[f.pts.length - 1];
+      const v0 = (p0.x - mx) * ax + (p0.y - my) * ay - meanV;
+      const v1 = (p1.x - mx) * ax + (p1.y - my) * ay - meanV;
+      if (v0 * v1 < -((shaftW * 0.14) ** 2)) crossedCount++;
+    }
+    if (crossedCount >= 2) return { score: 0, coreIndices: null };
+  }
+
+  // Reject striped bodies (bees, banded rockets, ladders) with >= 2 perpendicular interior stripes
+  let interiorCrossStripes = 0;
+  for (let k = 0; k < feats.length; k++) {
+    if (k === skipA || k === skipB || matchedIdx.includes(k)) continue;
+    const f = feats[k];
+    if (f.isDot || f.isWash || f.isRoundLobe) continue;
+    let cUMin = Infinity; let cUMax = -Infinity; let cVMin = Infinity; let cVMax = -Infinity;
+    for (let i = 0; i < f.pts.length; i++) {
+      const dx = f.pts[i].x - mx;
+      const dy = f.pts[i].y - my;
+      const u = dx * px + dy * py;
+      const v = dx * ax + dy * ay;
+      if (u < cUMin) cUMin = u;
+      if (u > cUMax) cUMax = u;
+      if (v < cVMin) cVMin = v;
+      if (v > cVMax) cVMax = v;
+    }
+    const cUSpan = cUMax - cUMin;
+    const cVSpan = cVMax - cVMin;
+    if (
+      cUMin >= uMax * 0.10 && cUMax <= uMax * 0.86
+      && cVSpan >= shaftW * 0.52 && cUSpan <= cVSpan * 0.55
+      && cVMin <= meanV && cVMax >= meanV
+    ) {
+      interiorCrossStripes++;
+    }
+  }
+  if (interiorCrossStripes >= 2) return { score: 0, coreIndices: null };
+
   for (let k = 0; k < feats.length; k++) {
     if (k === skipA || k === skipB || matchedIdx.includes(k)) continue;
     const f = feats[k];
@@ -176,11 +219,21 @@ function detectMultiStrokePhallic(feats, boost) {
 
 function detectSilhouettePhallic(feats, boost) {
   const active = feats.filter((f) => !f.isWash);
-  if (active.length === 0 || active.length > 10) return 0;
+  // Single/few-stroke continuous outlines only (complex multi-stroke figures use detectMultiStrokePhallic)
+  if (active.length === 0 || active.length > 3) return 0;
   const pts = [];
   for (let i = 0; i < active.length; i++) {
     const p = active[i].pts;
-    for (let j = 0; j < p.length; j++) pts.push(p[j]);
+    for (let j = 0; j < p.length; j++) {
+      pts.push(p[j]);
+      if (j + 1 < p.length) {
+        // Interpolate midpoint samples so long segments never skip across profile bins
+        pts.push({
+          x: (p[j].x + p[j + 1].x) * 0.5,
+          y: (p[j].y + p[j + 1].y) * 0.5,
+        });
+      }
+    }
   }
   if (pts.length < 18) return 0;
 
@@ -244,7 +297,7 @@ function detectSilhouettePhallic(feats, boost) {
 
   const baseSpan = Math.max(getSpan(0), getSpan(1), getSpan(2));
   const baseRatio = baseSpan / Math.max(shaftMean, 1e-6);
-  if (baseRatio < 1.52 || baseRatio > 3.5 || getSpan(9) > shaftMean * 1.18) return 0;
+  if (baseRatio < 1.48 || baseRatio > 3.5 || getSpan(9) > shaftMean * 1.24) return 0;
 
   if (getSpan(8) < shaftMean * 0.72 && getSpan(9) < shaftMean * 0.42 && getSpan(7) > getSpan(8) * 1.18) return 0;
   if (getSpan(0) > getSpan(1) * 1.12 && getSpan(0) > getSpan(2) * 1.28) return 0;
@@ -292,7 +345,7 @@ function detectSilhouettePhallic(feats, boost) {
   if (Math.abs(leftReach - rightReach) / Math.max(baseSpan, 1e-6) > 0.32) return 0;
 
   const lobeFloor = Math.max(leftLobeMinT, rightLobeMinT);
-  if (!(Number.isFinite(lobeFloor) && lobeFloor < 0.12 && centerMinT > lobeFloor + 0.032)) return 0;
+  if (!(Number.isFinite(lobeFloor) && lobeFloor < 0.12 && centerMinT > lobeFloor + 0.018)) return 0;
   return Math.min(0.95, 0.78 + boost);
 }
 

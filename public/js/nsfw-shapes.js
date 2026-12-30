@@ -114,7 +114,7 @@ export function detectAnatomicalPairCluster(feats) {
         const inB = f.cx >= b.minx && f.cx <= b.maxx && f.cy >= b.miny && f.cy <= b.maxy && f.extent < b.extent * 0.85;
         if (inA) aInsideTotal++;
         if (inB) bInsideTotal++;
-        if (f.extent > avgExt * 0.28) continue;
+        if (f.extent > avgExt * 0.28 || f.aspect > 2.4) continue;
         if (Math.hypot(f.cx - a.cx, f.cy - a.cy) <= a.extent * 0.34) {
           aInner++;
           if (f.pinkAccent) innerPink = true;

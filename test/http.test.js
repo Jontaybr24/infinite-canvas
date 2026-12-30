@@ -759,6 +759,18 @@ test('server-side Safe Mode flags complete drawings at every zoom, broadcasts li
       }
     }
 
+    // Drawing a small harmless mark right beside a flagged drawing must NEVER un-hide any stroke of it
+    const nearbyPost = await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, {
+      body: mkPoly([[296, 120], [302, 160]]),
+    });
+    assert.equal(nearbyPost.status, 201);
+    const tileNear = await reqJson(port, 'GET', `/api/canvases/${cid}/tiles/0/0/0`);
+    for (const s of tileNear.json.strokes) {
+      if (postedIds.includes(s.id)) {
+        assert.equal(s.f, 1, `nearby stroke must not un-hide flagged stroke ${s.id}`);
+      }
+    }
+
     // Flagged review API agrees 100% with server Safe Mode
     const report1 = await reqJson(port, 'GET', `/master/api/canvases/${cid}/flagged`, { cookie });
     assert.equal(report1.status, 200);
@@ -784,6 +796,76 @@ test('server-side Safe Mode flags complete drawings at every zoom, broadcasts li
     }
     const report2 = await reqJson(port, 'GET', `/master/api/canvases/${cid}/flagged`, { cookie });
     assert.equal(report2.json.totalCount, 0);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('moderator login cannot reset master login lockout, and /mod is disabled when MASTER_PASSWORD is empty', async () => {
+  // 1) /mod/* returns 404 when MASTER_PASSWORD is empty
+  const dirOff = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-modoff-'));
+  const appOff = createApp({ env: { MASTER_PASSWORD: '' }, dataDir: dirOff });
+  const { port: portOff } = await appOff.listen(0, '127.0.0.1');
+  try {
+    assert.equal((await reqJson(portOff, 'GET', '/mod/login')).status, 404);
+    assert.equal((await reqJson(portOff, 'GET', '/mod/matrix.js')).status, 404);
+    assert.equal((await reqJson(portOff, 'POST', '/mod/login', { body: { username: 'a', password: 'b' } })).status, 404);
+  } finally {
+    await appOff.close();
+    fs.rmSync(dirOff, { recursive: true, force: true });
+  }
+
+  // 2) 4 wrong /master/login tries + 1 valid /mod/login + 1 wrong /master/login MUST still trigger 429 on master!
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-lockiso-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'master-secret-xyz' }, dataDir: dir });
+  const { port } = await app.listen(0, '127.0.0.1');
+  try {
+    const origin = `http://127.0.0.1:${port}`;
+    const mLogin = await reqJson(port, 'POST', '/master/login', {
+      body: { password: 'master-secret-xyz' },
+      headers: { Origin: origin },
+    });
+    assert.equal(mLogin.status, 200);
+    const mCookie = extractCookie(mLogin.headers, 'master');
+    const inv = await reqJson(port, 'POST', '/master/api/moderators/invite', {
+      body: { label: 'locktest' },
+      cookie: mCookie,
+      headers: { Origin: origin },
+    });
+    assert.equal(inv.status, 201);
+    const accept = await reqJson(port, 'POST', inv.json.invitePath, {
+      body: { username: 'modlock', password: 'modpassword123', confirm: 'modpassword123' },
+      headers: { Origin: origin },
+    });
+    assert.equal(accept.status, 201);
+
+    // 4 wrong master guesses
+    for (let i = 0; i < 4; i++) {
+      const r = await reqJson(port, 'POST', '/master/login', {
+        body: { password: `wrong-${i}` },
+        headers: { Origin: origin },
+      });
+      assert.equal(r.status, 401);
+    }
+    // Valid moderator login from the same IP must NOT clear master failure counter
+    const okMod = await reqJson(port, 'POST', '/mod/login', {
+      body: { username: 'modlock', password: 'modpassword123' },
+      headers: { Origin: origin },
+    });
+    assert.equal(okMod.status, 200);
+
+    // 5th wrong master guess fails, 6th MUST be locked out with 429!
+    const fifth = await reqJson(port, 'POST', '/master/login', {
+      body: { password: 'wrong-5' },
+      headers: { Origin: origin },
+    });
+    assert.equal(fifth.status, 401);
+    const sixth = await reqJson(port, 'POST', '/master/login', {
+      body: { password: 'wrong-6' },
+      headers: { Origin: origin },
+    });
+    assert.equal(sixth.status, 429, 'moderator sign-in must not reset master login lockout');
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

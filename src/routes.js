@@ -159,12 +159,15 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, canvasRow.rev, z, x, y) : null;
         if (!cached) {
           const tile = queryTile(dbCtx, cid, z, x, y, limits);
-          const jsonBuf = Buffer.from(JSON.stringify({
-            rev: tile.rev,
-            strokes: tile.strokes,
-            echoes: tile.echoes,
-            complete: tile.complete,
-          }), 'utf8');
+          const jsonStr = tile.payloadJsons
+            ? `{"rev":${tile.rev},"strokes":[${tile.payloadJsons.join(',')}],"echoes":${JSON.stringify(tile.echoes)},"complete":${tile.complete ? 'true' : 'false'}}`
+            : JSON.stringify({
+              rev: tile.rev,
+              strokes: tile.strokes,
+              echoes: tile.echoes,
+              complete: tile.complete,
+            });
+          const jsonBuf = Buffer.from(jsonStr, 'utf8');
           const gzBuf = jsonBuf.length >= 512 ? zlib.gzipSync(jsonBuf, { level: 1 }) : null;
           if (dbCtx.spatial) {
             const tileWorld = limits.TILE_PX / (2 ** z);
@@ -227,7 +230,8 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           return;
         }
         // Evaluate local safety neighborhood immediately so Safe Mode stays 100% server-authoritative
-        const flagRes = safetyMgr.evaluateNeighborhood(cid, [{ ...result.bbox, q: result.stroke.q }]);
+        // (allowClear: false ensures adding nearby ink can never un-hide an already-flagged drawing)
+        const flagRes = safetyMgr.evaluateNeighborhood(cid, [{ ...result.bbox, q: result.stroke.q }], { allowClear: false });
         if (flagRes.updates.length > 0) {
           for (let i = 0; i < flagRes.updates.length; i++) {
             if (flagRes.updates[i].id === result.stroke.id && flagRes.updates[i].f > 0) {

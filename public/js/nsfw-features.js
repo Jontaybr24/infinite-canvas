@@ -161,12 +161,12 @@ export function extractStrokeFeatures(rec) {
     && (isClosed || pathLen >= extent * 2.15);
   const isCurvedLobe = isRoundLobe || (
     !isDot
-    && pathLen >= extent * 1.42
+    && pathLen >= extent * 1.52
     && aspect <= 2.05
-    && rCv <= 0.44
+    && rCv <= 0.42
     && sharpTurns === 0
-    && endDist / Math.max(pathLen, 1e-6) <= 0.88
-    && sagittaRatio >= 0.16
+    && endDist / Math.max(pathLen, 1e-6) <= 0.72
+    && sagittaRatio >= 0.28
   );
   const isWash = (rec.opacity != null && rec.opacity <= 0.65 && WASH_BRUSHES.has(rec.brush))
     || (WASH_BRUSHES.has(rec.brush) && (rec.width || 1) >= extent * 0.18);

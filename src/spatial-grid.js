@@ -47,6 +47,7 @@ export function buildTieredSpatialGrid(n, minx, maxx, miny, maxy, extent, q) {
         minExt: ext,
         maxExt: ext,
         minQ: q ? q[i] : Infinity,
+        maxQ: q ? q[i] : -Infinity,
         minx: minx[i],
         maxx: maxx[i],
         miny: miny[i],
@@ -62,6 +63,7 @@ export function buildTieredSpatialGrid(n, minx, maxx, miny, maxy, extent, q) {
     if (ext < grp.minExt) grp.minExt = ext;
     if (ext > grp.maxExt) grp.maxExt = ext;
     if (q && q[i] < grp.minQ) grp.minQ = q[i];
+    if (q && q[i] > grp.maxQ) grp.maxQ = q[i];
     if (minx[i] < grp.minx) grp.minx = minx[i];
     if (maxx[i] > grp.maxx) grp.maxx = maxx[i];
     if (miny[i] < grp.miny) grp.miny = miny[i];

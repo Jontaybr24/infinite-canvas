@@ -185,7 +185,12 @@ export function createAuth(config, nowFn) {
   const masterDigest = masterEnabled ? sha256(config.masterPassword) : null;
   const masterTokens = new Map(); // sha256Hex -> expiresAt
   const modTokens = new Map(); // sha256Hex -> { modId, username, expiresAt }
-  const failedLogins = new Map(); // ipKey -> number[] timestamps
+  // Isolate lockout buckets per portal so signing into a mod account can NEVER reset master lockout
+  const failedLogins = {
+    master: new Map(), // ipKey -> number[]
+    mod: new Map(),    // ipKey -> number[]
+    invite: new Map(), // ipKey -> number[]
+  };
 
   function appendSetCookie(res, cookieStr) {
     const prev = res.getHeader('Set-Cookie');
@@ -223,20 +228,21 @@ export function createAuth(config, nowFn) {
     return true;
   }
 
-  function pruneFailed(ipKey, nowMs) {
-    const list = failedLogins.get(ipKey);
+  function pruneFailed(scope, ipKey, nowMs) {
+    const bucket = failedLogins[scope];
+    const list = bucket.get(ipKey);
     if (!list) return [];
     const cutoff = nowMs - config.limits.LOGIN_WINDOW_MS;
     const kept = list.filter((ts) => ts > cutoff);
-    if (kept.length === 0) failedLogins.delete(ipKey);
-    else failedLogins.set(ipKey, kept);
+    if (kept.length === 0) bucket.delete(ipKey);
+    else bucket.set(ipKey, kept);
     return kept;
   }
 
   function attemptMasterLogin(req, res, password, ipKey) {
     if (!masterEnabled) return { ok: false, status: 404, error: 'Not found' };
     const nowMs = nowFn();
-    const attempts = pruneFailed(ipKey, nowMs);
+    const attempts = pruneFailed('master', ipKey, nowMs);
     if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
       const oldest = attempts[0];
       const retryAfter = Math.max(
@@ -252,11 +258,11 @@ export function createAuth(config, nowFn) {
 
     if (!match) {
       attempts.push(nowMs);
-      failedLogins.set(ipKey, attempts);
+      failedLogins.master.set(ipKey, attempts);
       return { ok: false, status: 401, error: 'Wrong password' };
     }
 
-    failedLogins.delete(ipKey);
+    failedLogins.master.delete(ipKey);
     const token = crypto.randomBytes(32).toString('hex');
     const hash = sha256(token).toString('hex');
     const maxAgeSec = Math.floor(config.limits.MASTER_COOKIE_MS / 1000);
@@ -323,7 +329,7 @@ export function createAuth(config, nowFn) {
 
   function attemptModLogin(req, res, username, password, ipKey, dbCtx) {
     const nowMs = nowFn();
-    const attempts = pruneFailed(ipKey, nowMs);
+    const attempts = pruneFailed('mod', ipKey, nowMs);
     if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
       const oldest = attempts[0];
       const retryAfter = Math.max(
@@ -339,11 +345,11 @@ export function createAuth(config, nowFn) {
 
     if (!valid) {
       attempts.push(nowMs);
-      failedLogins.set(ipKey, attempts);
+      failedLogins.mod.set(ipKey, attempts);
       return { ok: false, status: 401, error: 'Invalid credentials' };
     }
 
-    failedLogins.delete(ipKey);
+    failedLogins.mod.delete(ipKey);
     createModSession(req, res, row);
     return { ok: true, moderator: { id: row.id, username: row.username } };
   }
@@ -367,9 +373,9 @@ export function createAuth(config, nowFn) {
     }
   }
 
-  function checkAuthLockout(ipKey) {
+  function checkAuthLockout(ipKey, scope = 'invite') {
     const nowMs = nowFn();
-    const attempts = pruneFailed(ipKey, nowMs);
+    const attempts = pruneFailed(scope, ipKey, nowMs);
     if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
       const oldest = attempts[0];
       const retryAfter = Math.max(
@@ -381,15 +387,15 @@ export function createAuth(config, nowFn) {
     return { locked: false, retryAfter: 0 };
   }
 
-  function recordAuthFailure(ipKey) {
+  function recordAuthFailure(ipKey, scope = 'invite') {
     const nowMs = nowFn();
-    const attempts = pruneFailed(ipKey, nowMs);
+    const attempts = pruneFailed(scope, ipKey, nowMs);
     attempts.push(nowMs);
-    failedLogins.set(ipKey, attempts);
+    failedLogins[scope].set(ipKey, attempts);
   }
 
-  function clearAuthFailures(ipKey) {
-    failedLogins.delete(ipKey);
+  function clearAuthFailures(ipKey, scope = 'invite') {
+    failedLogins[scope].delete(ipKey);
   }
 
   return {

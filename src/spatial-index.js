@@ -5,8 +5,8 @@ import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-g
 
 const MAX_INDEXED_CANVASES = 2;
 const PENDING_MERGE_THRESHOLD = 256;
-const MAX_RESP_CACHE_BYTES = 12 * 1024 * 1024;
-const MAX_PAYLOAD_CACHE = 16000;
+const MAX_RESP_CACHE_BYTES = 48 * 1024 * 1024;
+const MAX_PAYLOAD_CACHE = 32000;
 const PK_CHUNK_SIZE = 500;
 const GRID_MIN_STROKES = 2048;
 
@@ -66,7 +66,7 @@ export function createSpatialManager(db, stmts) {
 
   function cachePayload(pub) {
     if (payloadCache.has(pub.id)) payloadCache.delete(pub.id);
-    payloadCache.set(pub.id, pub);
+    payloadCache.set(pub.id, { pub, json: JSON.stringify(pub) });
     while (payloadCache.size > MAX_PAYLOAD_CACHE) {
       const oldest = payloadCache.keys().next().value;
       payloadCache.delete(oldest);
@@ -423,23 +423,98 @@ export function createSpatialManager(db, stmts) {
       const rows = getChunkStmt(len).all(...params);
       for (let j = 0; j < rows.length; j++) {
         const pub = formatRowToPublic(rows[j]);
-        cachePayload(pub);
-        fetchedById.set(pub.id, pub);
+        const entry = { pub, json: JSON.stringify(pub) };
+        if (payloadCache.has(pub.id)) payloadCache.delete(pub.id);
+        payloadCache.set(pub.id, entry);
+        while (payloadCache.size > MAX_PAYLOAD_CACHE) {
+          payloadCache.delete(payloadCache.keys().next().value);
+        }
+        fetchedById.set(pub.id, entry);
       }
     }
 
     const payloads = new Array(visibleMeta.length);
+    const payloadJsons = new Array(visibleMeta.length);
     let pLen = 0;
     for (let i = 0; i < visibleMeta.length; i++) {
       const id = visibleMeta[i].id;
-      const base = hitByIndex[i] || (fetchedById ? fetchedById.get(id) : null);
-      if (!base) continue;
+      const entry = hitByIndex[i] || (fetchedById ? fetchedById.get(id) : null);
+      if (!entry) continue;
       const cov = coverById.get(id);
-      payloads[pLen++] = cov ? { ...base, cover: cov } : base;
+      if (cov) {
+        const merged = { ...entry.pub, cover: cov };
+        payloads[pLen] = merged;
+        payloadJsons[pLen] = `${entry.json.slice(0, -1)},"cover":${JSON.stringify(cov)}}`;
+      } else {
+        payloads[pLen] = entry.pub;
+        payloadJsons[pLen] = entry.json;
+      }
+      pLen++;
     }
     payloads.length = pLen;
+    payloadJsons.length = pLen;
 
-    return { visibleMeta, payloads, hiddenRows, preformatted: true };
+    return { visibleMeta, payloads, payloadJsons, hiddenRows, preformatted: true };
+  }
+
+  function queryNeighborhoodIds(canvas, qMinx, qMaxx, qMiny, qMaxy, qMin, qMax, limit = 120, cx = null, cy = null) {
+    if (!canvas || canvas.stroke_count < GRID_MIN_STROKES) return null;
+    const idx = getIndex(canvas);
+    const { ids, minx, maxx, miny, maxy, q, removedIds, pending, grid } = idx;
+    const hasRemoved = removedIds.size > 0;
+    const hasCenter = Number.isFinite(cx) && Number.isFinite(cy);
+    const matched = [];
+    const seenIds = new Set();
+
+    const pushMatch = (id, x0, x1, y0, y1) => {
+      if (seenIds.has(id)) return;
+      seenIds.add(id);
+      if (hasCenter) {
+        const dx = (x0 + x1) * 0.5 - cx;
+        const dy = (y0 + y1) * 0.5 - cy;
+        matched.push({ id, d2: dx * dx + dy * dy });
+      } else {
+        matched.push({ id, d2: -id });
+      }
+    };
+
+    const consider = (i) => {
+      const sq = q[i];
+      if (sq < qMin || sq > qMax) return true;
+      if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) return true;
+      const id = ids[i];
+      if (hasRemoved && removedIds.has(id)) return true;
+      pushMatch(id, minx[i], maxx[i], miny[i], maxy[i]);
+      return true;
+    };
+
+    if (grid) {
+      const stamp = nextSeenStamp(grid);
+      const tiers = grid.tiers;
+      for (let ti = 0; ti < tiers.length; ti++) {
+        const grp = tiers[ti];
+        if (grp.maxQ < qMin || grp.minQ > qMax) continue;
+        visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, consider);
+      }
+    } else {
+      for (let i = 0; i < ids.length; i++) consider(i);
+    }
+
+    for (let i = 0; i < pending.length; i++) {
+      const p = pending[i];
+      if (p.q < qMin || p.q > qMax) continue;
+      if (hasRemoved && removedIds.has(p.id)) continue;
+      if (p.maxx < qMinx || p.minx > qMaxx || p.maxy < qMiny || p.miny > qMaxy) continue;
+      pushMatch(p.id, p.minx, p.maxx, p.miny, p.maxy);
+    }
+
+    if (matched.length > limit) {
+      matched.sort((a, b) => a.d2 - b.d2);
+      matched.length = limit;
+    }
+    const out = new Array(matched.length);
+    for (let i = 0; i < matched.length; i++) out[i] = matched[i].id;
+    return out;
   }
 
   function getCachedResponse(cid, rev, z, x, y) {
@@ -482,6 +557,7 @@ export function createSpatialManager(db, stmts) {
 
   return {
     query,
+    queryNeighborhoodIds,
     onAddStroke,
     onRemoveStrokes,
     onRestoreStrokes,

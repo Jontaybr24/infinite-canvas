@@ -98,6 +98,10 @@ export function createModHandler({
   }
 
   return async function handleMod(req, res, pathname) {
+    if (!auth.masterEnabled) {
+      sendJson(req, res, 404, { error: 'Not found' });
+      return;
+    }
     const method = req.method;
 
     // Public matrix backdrop script (visual only, no secrets)

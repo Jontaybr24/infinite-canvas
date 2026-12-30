@@ -56,15 +56,15 @@ function strokesTouchForGlyph(a, b) {
     const stem = aDot ? b : a;
     if (
       stem.w <= Math.max(stem.h * 0.65, stem.width * 2.2)
-      && dot.cy <= stem.miny + stem.h * 0.35
-      && stem.miny - dot.maxy <= Math.max(stem.h * 0.55, stem.width * 2.6)
-      && Math.abs(dot.cx - stem.cx) <= Math.max(stem.w * 1.15, stem.h * 0.32, stem.width * 2.4)
+      && dot.cy <= stem.miny + Math.max(stem.width * 1.2, stem.h * 0.12)
+      && stem.miny - dot.maxy <= Math.max(stem.h * 1.65, stem.width * 4.0)
+      && Math.abs(dot.cx - stem.cx) <= Math.max(stem.w * 1.15, stem.h * 0.28, stem.width * 2.2)
     ) {
       return true;
     }
   }
 
-  const tol = Math.min(Math.min(a.width, b.width) * 1.15, maxExt * 0.15) + minExt * 0.05;
+  const tol = Math.max(Math.min(a.width, b.width) * 1.3, Math.min(maxExt * 0.13, minExt * 0.24));
   if (
     a.maxx + tol < b.minx || a.minx - tol > b.maxx
     || a.maxy + tol < b.miny || a.miny - tol > b.maxy
@@ -89,7 +89,8 @@ function strokesTouchForGlyph(a, b) {
   const inkXOverlap = xOverlap + (a.width + b.width) * 0.5;
   if (inkXOverlap < -tol * 0.35) return false;
   if (
-    a.h > a.w * 1.8 && b.h > b.w * 1.8
+    d > Math.max(a.width, b.width) * 1.1
+    && a.h > a.w * 1.8 && b.h > b.w * 1.8
     && xOverlap < Math.min(a.w, b.w) * 0.2
     && Math.abs(a.cx - b.cx) > Math.max(a.w, b.w) * 0.75
   ) {
@@ -145,6 +146,10 @@ function groupGlyphs(feats) {
 
 function splitRowIntoWords(row) {
   const words = [];
+  let rowH = 0;
+  for (let i = 0; i < row.length; i++) {
+    if (row[i].h > rowH) rowH = row[i].h;
+  }
   let start = 0;
   for (let i = 1; i <= row.length; i++) {
     let split = i === row.length;
@@ -152,9 +157,9 @@ function splitRowIntoWords(row) {
       const prev = row[i - 1];
       const cur = row[i];
       const maxH = Math.max(prev.h, cur.h);
-      const minH = Math.max(Math.min(prev.h, cur.h), 1e-6);
+      const refH = Math.max(maxH, rowH * 0.68);
       const gap = cur.minx - prev.maxx;
-      if (gap > maxH * 0.62 || Math.abs(cur.cy - prev.cy) > minH * 0.9) {
+      if (gap > refH * 0.78 || Math.abs(cur.cy - prev.cy) > refH * 1.05) {
         split = true;
       }
     }
@@ -172,10 +177,11 @@ function scoreWordToken(token, word, category) {
   if (token.length !== len) return null;
 
   const isHate = category === 'hate';
-  const minLetter = len <= 3 ? 0.72 : (isHate ? 0.62 : 0.58);
-  const minAvg = len <= 3 ? 0.78 : (isHate ? 0.73 : 0.70);
-  const maxGapToTop = len <= 3 ? 0.055 : (isHate ? 0.085 : 0.095);
-  const minExact = len <= 3 ? 2 : Math.max(len - 1, Math.ceil(len * 0.72));
+  const isLong = len >= 6;
+  const minLetter = len <= 3 ? 0.72 : (isLong ? 0.56 : (isHate ? 0.60 : 0.58));
+  const minAvg = len <= 3 ? 0.78 : (isLong ? 0.69 : (isHate ? 0.72 : 0.70));
+  const maxGapToTop = len <= 3 ? 0.055 : (isLong ? 0.13 : (isHate ? 0.105 : 0.095));
+  const minExact = len <= 3 ? 2 : (isLong ? Math.max(len - 3, Math.ceil(len * 0.50)) : Math.max(len - 1, Math.ceil(len * 0.72)));
 
   let sum = 0;
   let exactTopCount = 0;
@@ -185,7 +191,8 @@ function scoreWordToken(token, word, category) {
     const targetCh = word[k];
     const sc = cls.scores ? (cls.scores[targetCh] ?? 0) : (cls.ch === targetCh ? cls.score : 0);
     const gap = Math.max(0, cls.score - sc);
-    if (cls.ch === targetCh || gap <= 0.025) {
+    const nearTol = len >= 5 ? 0.045 : 0.03;
+    if (cls.ch === targetCh || gap <= nearTol) {
       exactTopCount++;
     } else if (gap > maxGapToTop) {
       return null;
@@ -195,10 +202,10 @@ function scoreWordToken(token, word, category) {
     sum += sc;
   }
   if (exactTopCount < minExact) return null;
-  if (totalGap > len * (len <= 3 ? 0.032 : 0.038)) return null;
+  if (totalGap > len * (len <= 3 ? 0.032 : (isLong ? 0.072 : 0.042))) return null;
   const avg = sum / len;
   if (avg < minAvg) return null;
-  if (exactTopCount < len && avg < (isHate ? 0.75 : 0.73)) return null;
+  if (exactTopCount < len && avg < (isLong ? 0.71 : (isHate ? 0.74 : 0.73))) return null;
 
   let minx = Infinity;
   let maxx = -Infinity;
@@ -269,11 +276,11 @@ export function detectProfanityRegions(feats) {
       const dy = Math.abs(g.cy - last.cy);
       if (
         Math.abs((last.drawZ ?? 0) - (g.drawZ ?? 0)) <= 1.2
-        && hRatio <= 3.5
+        && hRatio <= 4.6
         && dx > 0
-        && gap >= -maxH * 0.65
+        && gap >= -maxH * 0.78
         && gap <= maxH * 1.15
-        && dy <= Math.min(maxH * 0.9, minH * 2.4)
+        && dy <= Math.min(maxH * 1.15, minH * 2.9)
       ) {
         const d = Math.hypot(Math.max(0, gap) * 0.5, dy * 2.5);
         if (d < bestDist) { bestDist = d; bestRow = row; }
