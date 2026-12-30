@@ -51,18 +51,46 @@ function groupFlaggedRows(rows) {
     if (ra !== rb) parent[ra] = rb;
   };
 
+  const grid = new Map();
+  const tryPair = (i, j) => {
+    const a = rows[i];
+    const b = rows[j];
+    if (a.flag !== b.flag) return;
+    if (Math.abs(drawZs[i] - drawZs[j]) > 1.8) return;
+    const pad = Math.min(Math.max(exts[i], exts[j]) * 0.75, 160 * 8 * Math.max(a.q, b.q)) + Math.max(a.width, b.width) * 2;
+    if (
+      a.maxx + pad >= b.minx && a.minx - pad <= b.maxx
+      && a.maxy + pad >= b.miny && a.miny - pad <= b.maxy
+    ) {
+      union(i, j);
+    }
+  };
+
   for (let i = 0; i < n; i++) {
     const a = rows[i];
-    for (let j = i + 1; j < n; j++) {
-      const b = rows[j];
-      if (a.flag !== b.flag) continue;
-      if (Math.abs(drawZs[i] - drawZs[j]) > 1.8) continue;
-      const pad = Math.min(Math.max(exts[i], exts[j]) * 0.75, 160 * 8 * Math.max(a.q, b.q)) + Math.max(a.width, b.width) * 2;
-      if (
-        a.maxx + pad >= b.minx && a.minx - pad <= b.maxx
-        && a.maxy + pad >= b.miny && a.miny - pad <= b.maxy
-      ) {
-        union(i, j);
+    const zb = Math.round(drawZs[i]);
+    const pad = Math.min(exts[i] * 0.75, 160 * 8 * a.q) + a.width * 2;
+    for (let dz = -1; dz <= 1; dz++) {
+      const bz = zb + dz;
+      const cell = Math.max(1e-4, 256 / (2 ** bz));
+      const x0 = Math.floor((a.minx - pad) / cell);
+      const x1 = Math.floor((a.maxx + pad) / cell);
+      const y0 = Math.floor((a.miny - pad) / cell);
+      const y1 = Math.floor((a.maxy + pad) / cell);
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > 64) continue;
+      for (let cy = y0; cy <= y1; cy++) {
+        for (let cx = x0; cx <= x1; cx++) {
+          const key = `${a.flag}:${bz}:${cx}:${cy}`;
+          const bucket = grid.get(key);
+          if (bucket) {
+            for (let k = 0; k < bucket.length; k++) tryPair(i, bucket[k]);
+          }
+          if (dz === 0) {
+            let own = bucket;
+            if (!own) { own = []; grid.set(key, own); }
+            if (own.length < 256) own.push(i);
+          }
+        }
       }
     }
   }
