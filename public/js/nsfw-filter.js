@@ -238,35 +238,55 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     const tint = averageTintRgb(feats);
 
     if (explicitFlag) {
-      regions.push({ minx, maxx, miny, maxy, score: 1, reason: 'flagged', drawZ, strokeIds, tint });
+      regions.push({ minx, maxx, miny, maxy, score: 1, category: 'nsfw', reason: 'flagged', drawZ, strokeIds, tint });
       continue;
     }
 
     let bestScore = 0;
     let bestReason = null;
+    let bestCategory = 'nsfw';
     let coreIndices = null;
 
     if (feats.length <= 60) {
-      const phallic = detectPhallicCluster(feats);
-      if (phallic.score > bestScore) {
-        bestScore = phallic.score;
-        bestReason = 'shape';
-        coreIndices = phallic.coreIndices;
+      // Check hate symbols FIRST so swastikas are always flagged separately as category: 'hate'
+      const sSwas = detectSwastikaCluster(feats);
+      if (sSwas >= threshold) {
+        bestScore = sSwas;
+        bestReason = 'hate_symbol';
+        bestCategory = 'hate';
+        coreIndices = null;
       }
 
-      const sPair = detectAnatomicalPairCluster(feats);
-      if (sPair > bestScore) { bestScore = sPair; bestReason = 'anatomy'; coreIndices = null; }
+      if (bestCategory !== 'hate') {
+        const phallic = detectPhallicCluster(feats);
+        if (phallic.score > bestScore) {
+          bestScore = phallic.score;
+          bestReason = 'shape';
+          bestCategory = 'nsfw';
+          coreIndices = phallic.coreIndices;
+        }
 
-      const sSwas = detectSwastikaCluster(feats);
-      if (sSwas > bestScore) { bestScore = sSwas; bestReason = 'symbol'; coreIndices = null; }
+        const sPair = detectAnatomicalPairCluster(feats);
+        if (sPair > bestScore) {
+          bestScore = sPair;
+          bestReason = 'anatomy';
+          bestCategory = 'nsfw';
+          coreIndices = null;
+        }
+      }
     }
 
     if (bestScore >= threshold) {
-      regions.push({ minx, maxx, miny, maxy, score: bestScore, reason: bestReason, drawZ, strokeIds, tint });
+      regions.push({
+        minx, maxx, miny, maxy,
+        score: bestScore,
+        category: bestCategory,
+        reason: bestReason,
+        drawZ,
+        strokeIds,
+        tint,
+      });
 
-      // When explicit anatomy is embedded inside a much larger figure, also emit a tighter
-      // core region so zooming in on the explicit sub-area keeps it veiled until you zoom
-      // past the core itself (while still letting nested finer SFW art shine through!).
       if (coreIndices && coreIndices.length >= 2 && coreIndices.length < feats.length) {
         let cMinX = Infinity;
         let cMaxX = -Infinity;
@@ -293,6 +313,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
             miny: cMinY,
             maxy: cMaxY,
             score: bestScore,
+            category: bestCategory,
             reason: bestReason,
             drawZ: cZSum / coreIndices.length,
             strokeIds: coreIds,
@@ -314,6 +335,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
             miny: th.miny,
             maxy: th.maxy,
             score: th.score,
+            category: th.category || 'nsfw',
             reason: th.reason,
             drawZ,
             strokeIds: th.strokeIds,
@@ -357,10 +379,22 @@ export function computeVeilVisibility(region, camera, vw, vh) {
   return smallIn * deepOut;
 }
 
-// Returns the Set of stroke IDs that should be omitted when rasterizing a tile at integer zoom `tileZ`.
-// Hides flagged drawings only while their general silhouette is recognizable at `tileZ`, leaving
-// deep-zoomed macro backgrounds (and any nested/neighboring SFW art) completely untouched.
+// Returns ALL flagged stroke IDs regardless of zoom scale so users in Safe Mode NEVER see
+// even a 1 px trace of flagged items when zoomed far out OR zoomed deep inside.
+export function getAllFlaggedStrokeIds(regions) {
+  if (!regions || regions.length === 0) return null;
+  const hidden = new Set();
+  for (let i = 0; i < regions.length; i++) {
+    const sids = regions[i].strokeIds;
+    if (!sids) continue;
+    for (let k = 0; k < sids.length; k++) hidden.add(sids[k]);
+  }
+  return hidden.size > 0 ? hidden : null;
+}
+
+// Legacy alias kept for scale-aware queries; Safe Mode uses getAllFlaggedStrokeIds for 100% invisibility.
 export function getHiddenStrokeIdsForZoom(regions, tileZ) {
+  if (tileZ == null) return getAllFlaggedStrokeIds(regions);
   if (!regions || regions.length === 0) return null;
   const scale = 2 ** tileZ;
   let hidden = null;
@@ -370,13 +404,26 @@ export function getHiddenStrokeIdsForZoom(regions, tileZ) {
     const rawMax = Math.max(r.maxx - r.minx, r.maxy - r.miny) * scale;
     if (rawMax < 10) continue;
     const zoomPast = tileZ - (r.drawZ ?? 0);
-    // Once zoomed deep inside a macro drawing (> 2.5 zoom levels past drawZ and > 2800 px wide),
-    // its overall silhouette is no longer recognizable so don't hide it.
     if (zoomPast >= 2.5 && rawMax > 2800) continue;
     if (!hidden) hidden = new Set();
     for (let k = 0; k < r.strokeIds.length; k++) hidden.add(r.strokeIds[k]);
   }
   return hidden;
+}
+
+// Partition a stroke list cleanly into separate SFW and NSFW layers.
+export function splitSfwNsfwLayers(strokes, flaggedIds) {
+  if (!flaggedIds || flaggedIds.size === 0) {
+    return { sfw: strokes, nsfw: [], hasNsfw: false };
+  }
+  const sfw = [];
+  const nsfw = [];
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i];
+    if (flaggedIds.has(s.id)) nsfw.push(s);
+    else sfw.push(s);
+  }
+  return { sfw, nsfw, hasNsfw: nsfw.length > 0 };
 }
 
 function mergeScreenRects(rects) {

@@ -10,7 +10,7 @@ function formatRowToPublic(row) {
   const ptsB64 = typeof row.pts === 'string'
     ? row.pts
     : Buffer.from(row.pts.buffer, row.pts.byteOffset, row.pts.byteLength).toString('base64');
-  return {
+  const out = {
     id: row.id,
     seq: row.id,
     brush: row.brush,
@@ -23,6 +23,8 @@ function formatRowToPublic(row) {
     q: row.q,
     pts: ptsB64,
   };
+  if (row.created_at != null) out.t = row.created_at;
+  return out;
 }
 
 function colorLightnessByte(hex) {
@@ -73,7 +75,7 @@ export function createSpatialManager(db, stmts) {
     if (!s) {
       const ph = new Array(len).fill('?').join(',');
       s = db.prepare(`
-        SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts
+        SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at
         FROM strokes
         WHERE id IN (${ph})
       `);

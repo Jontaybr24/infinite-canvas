@@ -239,6 +239,8 @@ export function createRenderer(canvasEl, camera) {
     setOverlayDraw(fn) { overlayDraw = fn; scheduleDraw(); },
     setNsfwFilterEnabled,
     isNsfwFilterEnabled: () => nsfwFilterEnabled,
+    setMaxTime(tsMs) { tileStore.setMaxTime(tsMs); scheduleDraw(); },
+    getMaxTime: () => tileStore.getMaxTime(),
     get size() { return { vw, vh }; },
   };
 }

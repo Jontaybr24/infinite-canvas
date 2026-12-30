@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Moderator Sign In — Infinite Canvas</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body class="matrix-page matrix-blue">
+  <canvas id="matrix-bg" class="matrix-canvas" data-theme="blue" aria-hidden="true"></canvas>
+  <main class="matrix-card">
+    <div class="brand-lockup portal-brand">
+      <img class="brand-logo" src="/logo.svg" alt="" width="48" height="48" aria-hidden="true">
+      <div>
+        <p class="matrix-kicker">Infinite Canvas // Mod Node</p>
+        <h1>Moderator Sign In</h1>
+      </div>
+    </div>
+    <form method="post" action="/mod/login">
+      <label class="matrix-label" for="mod-user">Username</label>
+      <input id="mod-user" class="matrix-input" name="username" type="text" autocomplete="username" minlength="3" maxlength="32" required autofocus>
+      <label class="matrix-label" for="mod-pw">Password</label>
+      <input id="mod-pw" class="matrix-input" name="password" type="password" autocomplete="current-password" required>
+      <button class="matrix-btn" type="submit">Enter Mod Deck</button>
+    </form>
+  </main>
+  <script type="module" src="/mod/matrix.js"></script>
+</body>
+</html>

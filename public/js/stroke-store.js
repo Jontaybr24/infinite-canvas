@@ -199,6 +199,7 @@ function makeRecord(raw) {
     ox: raw.ox,
     oy: raw.oy,
     q: raw.q,
+    t: raw.t ?? raw.createdAt ?? null,
     cover: raw.cover || null,
     _relPts: relPts,
     _ptCount: ptCount,

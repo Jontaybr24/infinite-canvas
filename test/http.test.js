@@ -513,3 +513,175 @@ test('admin pages, JS gating, form login/logout, session-count, and public pages
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('master purple Matrix login, moderator one-time invites, permissions, revocation, flagged API, timeRange, IPv6 /64 lockout, and 3000-ID restore', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-http-mod-'));
+  let now = 1_750_000_000_000;
+  const app = createApp({
+    env: { MASTER_PASSWORD: 'master-pass', TRUST_PROXY: '1' },
+    dataDir: dir,
+    now: () => now,
+  });
+  const { port } = await app.listen(0, '127.0.0.1');
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    // /master/login serves purple neon Matrix page; /mod/login serves blue neon Matrix page
+    const masterLoginHtml = await reqJson(port, 'GET', '/master/login');
+    assert.equal(masterLoginHtml.status, 200);
+    assert.match(masterLoginHtml.text, /matrix-purple/);
+    assert.match(masterLoginHtml.text, /\/master\/matrix\.js/);
+    assert.equal(masterLoginHtml.headers['x-robots-tag'], 'noindex');
+
+    const modLoginHtml = await reqJson(port, 'GET', '/mod/login');
+    assert.equal(modLoginHtml.status, 200);
+    assert.match(modLoginHtml.text, /matrix-blue/);
+    assert.match(modLoginHtml.text, /\/mod\/matrix\.js/);
+    assert.equal(modLoginHtml.headers['x-robots-tag'], 'noindex');
+
+    // Unauthenticated /master and /mod routes return 404
+    for (const p of ['/master', '/master/admin.js', '/mod', '/mod/mod.js', '/mod/api/overview']) {
+      const r = await reqJson(port, 'GET', p);
+      assert.equal(r.status, 404, `${p} must be 404 when signed out`);
+    }
+
+    // IPv6 /64 rotation shares login lockout on /master/login
+    for (let i = 1; i <= 5; i++) {
+      const bad = await reqJson(port, 'POST', '/master/login', {
+        body: { password: 'nope' },
+        headers: { Origin: origin, 'X-Forwarded-For': `2001:db8:cafe:1234::${i}` },
+      });
+      assert.equal(bad.status, 401);
+    }
+    const lockedV6 = await reqJson(port, 'POST', '/master/login', {
+      body: { password: 'master-pass' },
+      headers: { Origin: origin, 'X-Forwarded-For': '2001:db8:cafe:1234::9999' },
+    });
+    assert.equal(lockedV6.status, 429, 'rotating suffix inside same IPv6 /64 must still hit lockout');
+
+    // Master form login from another IP redirects 303 -> /master
+    const mLogin = await reqJson(port, 'POST', '/master/login', {
+      body: 'password=master-pass',
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Forwarded-For': '198.51.100.5',
+      },
+    });
+    assert.equal(mLogin.status, 303);
+    assert.equal(mLogin.headers.location, '/master');
+    const masterCookie = extractCookie(mLogin.headers, 'master');
+    assert.ok(masterCookie.startsWith('master='));
+
+    // Start a canvas, add a stroke, verify GET /api/canvases/:id includes timeRange and tile includes t + v2 ETag
+    const cRes = await reqJson(port, 'POST', '/master/api/canvases', {
+      body: { title: 'Time & Mod Canvas' },
+      cookie: masterCookie,
+      headers: { Origin: origin },
+    });
+    const cid = cRes.json.canvas.id;
+    const sRes = await reqJson(port, 'POST', `/api/canvases/${cid}/strokes`, {
+      body: makeStroke({ x0: 10, y0: 10, x1: 60, y1: 10 }),
+    });
+    assert.equal(sRes.status, 201);
+    assert.equal(sRes.json.stroke.t, now);
+
+    const meta = await reqJson(port, 'GET', `/api/canvases/${cid}`);
+    assert.equal(meta.status, 200);
+    assert.equal(meta.json.canvas.timeRange.minAt, now);
+    assert.equal(meta.json.canvas.timeRange.maxAt, now);
+
+    const tile = await reqJson(port, 'GET', `/api/canvases/${cid}/tiles/0/0/0`);
+    assert.equal(tile.status, 200);
+    assert.equal(tile.json.strokes[0].t, now);
+
+    // Master creates a one-time moderator invite
+    const inv = await reqJson(port, 'POST', '/master/api/moderators/invite', {
+      body: { label: 'Alice' },
+      cookie: masterCookie,
+      headers: { Origin: origin },
+    });
+    assert.equal(inv.status, 201);
+    assert.match(inv.json.invitePath, /^\/mod\/invite\/[0-9a-f]{48}$/);
+
+    // Invite page renders blue Matrix form
+    const invPage = await reqJson(port, 'GET', inv.json.invitePath);
+    assert.equal(invPage.status, 200);
+    assert.match(invPage.text, /matrix-blue/);
+    assert.match(invPage.text, /Alice/);
+
+    // Redeem one-time invite -> creates moderator + sets mod cookie
+    const redeem = await reqJson(port, 'POST', inv.json.invitePath, {
+      body: { username: 'alice_mod', password: 'strong-password-1', confirm: 'strong-password-1' },
+      headers: { Origin: origin, 'X-Forwarded-For': '198.51.100.77' },
+    });
+    assert.equal(redeem.status, 201);
+    const modCookie = extractCookie(redeem.headers, 'mod');
+    assert.ok(modCookie.startsWith('mod='));
+
+    // Replaying the same one-time invite fails with 410 Gone
+    const replay = await reqJson(port, 'POST', inv.json.invitePath, {
+      body: { username: 'bob_mod', password: 'strong-password-2', confirm: 'strong-password-2' },
+      headers: { Origin: origin, 'X-Forwarded-For': '198.51.100.78' },
+    });
+    assert.equal(replay.status, 410);
+
+    // Moderator can access /mod, /mod/api/overview, /mod/api/canvases/:id/flagged, remove & restore strokes
+    const modOv = await reqJson(port, 'GET', '/mod/api/overview', { cookie: modCookie });
+    assert.equal(modOv.status, 200);
+    assert.equal(modOv.json.username, 'alice_mod');
+
+    const modFlagged = await reqJson(port, 'GET', `/mod/api/canvases/${cid}/flagged`, { cookie: modCookie });
+    assert.equal(modFlagged.status, 200);
+    assert.equal(Array.isArray(modFlagged.json.items), true);
+
+    const modRem = await reqJson(port, 'POST', '/mod/api/strokes/remove', {
+      body: { ids: [sRes.json.stroke.id] },
+      cookie: modCookie,
+      headers: { Origin: origin },
+    });
+    assert.equal(modRem.status, 200);
+    assert.deepEqual(modRem.json.removed, [sRes.json.stroke.id]);
+
+    // Moderator CANNOT access master-only routes (start/close canvas, invites, /master*)
+    for (const [m, p, b] of [
+      ['POST', '/master/api/canvases', { title: 'Illegal' }],
+      ['POST', `/master/api/canvases/${cid}/close`, {}],
+      ['POST', '/master/api/moderators/invite', {}],
+      ['GET', '/master/api/overview', undefined],
+      ['GET', '/mod/admin.js', undefined],
+    ]) {
+      const denied = await reqJson(port, m, p, {
+        body: b,
+        cookie: modCookie,
+        headers: { Origin: origin },
+      });
+      assert.equal(denied.status, 404, `moderator must get 404 on ${m} ${p}`);
+    }
+
+    // Restoring 3,000 IDs succeeds (does not fail with 413)
+    const manyIds = Array.from({ length: 3000 }, (_, i) => i + 1);
+    const bigRestore = await reqJson(port, 'POST', '/master/api/strokes/restore', {
+      body: { ids: manyIds },
+      cookie: masterCookie,
+      headers: { Origin: origin },
+    });
+    assert.equal(bigRestore.status, 200, '3000-ID restore must not 413');
+    assert.ok(bigRestore.json.restored.includes(sRes.json.stroke.id));
+
+    // Master revokes moderator -> open moderator session dies IMMEDIATELY
+    const modList = await reqJson(port, 'GET', '/master/api/moderators', { cookie: masterCookie });
+    const modId = modList.json.moderators[0].id;
+    const rev = await reqJson(port, 'POST', `/master/api/moderators/${modId}/revoke`, {
+      body: {},
+      cookie: masterCookie,
+      headers: { Origin: origin },
+    });
+    assert.equal(rev.status, 200);
+
+    const afterRevoke = await reqJson(port, 'GET', '/mod/api/overview', { cookie: modCookie });
+    assert.equal(afterRevoke.status, 404, 'revoked moderator session must terminate at once');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

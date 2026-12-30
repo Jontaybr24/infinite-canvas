@@ -390,14 +390,17 @@ function buildTemplates() {
 const TEMPLATES = buildTemplates();
 const TEMPLATE_KEYS = Object.keys(TEMPLATES);
 
-// Substring-safe 4+ letter profanity roots (match inside longer words like FUCKER, NIGGAS, FAGGOTS, BOOBIES)
+// High-severity hate slurs (flagged separately as category: 'hate')
+const HATE_SUBSTRING_WORDS = ['NIGGA', 'NIGGER', 'FAGGOT', 'FAGOT'];
+const HATE_BOUNDED_WORDS = ['FAG'];
+
+// Explicit profanity roots (SHIT intentionally permitted; full roots avoid false hits on PEACE/FACE/PAGE)
 const SUBSTRING_WORDS = [
   'FUCK', 'CUNT', 'DICK', 'COCK', 'PORN', 'SLUT', 'WHORE', 'BITCH',
-  'PENIS', 'PUSSY', 'BOOB', 'TITS', 'RAPE', 'NIGGA', 'NIGGER', 'NIGG',
-  'FAGGOT', 'FAGOT', 'FAGG', 'SHIT',
+  'PENIS', 'PUSSY', 'BOOB', 'TITS', 'RAPE',
 ];
 // Short 3-letter words require whole-word spacing boundaries to prevent false positives
-const BOUNDED_WORDS = ['SEX', 'CUM', 'ASS', 'FAG', 'FUK', 'ANAL'];
+const BOUNDED_WORDS = ['SEX', 'CUM', 'ASS', 'FUK', 'ANAL'];
 
 function rasterizeGlyph(glyphFeats) {
   let minx = Infinity;
@@ -519,7 +522,11 @@ function groupGlyphs(feats) {
       if (Math.abs((a.drawZ ?? 0) - (b.drawZ ?? 0)) > 1.5) continue;
       const extRatio = Math.max(a.extent, b.extent) / Math.max(Math.min(a.extent, b.extent), 1e-6);
       const widthRatio = Math.max(a.width, b.width) / Math.max(Math.min(a.width, b.width), 1e-6);
-      const tol = Math.min(a.width, b.width) * 1.4 + Math.min(a.extent, b.extent) * 0.08;
+      // Tight touch tolerance keeps thick/dashed-brush adjacent letters (like C and H) distinct
+      // while letting thin-pen multi-stroke letters merge cleanly
+      const minExt = Math.min(a.extent, b.extent);
+      const maxExt = Math.max(a.extent, b.extent);
+      const tol = Math.min(Math.min(a.width, b.width) * 1.15, maxExt * 0.15) + minExt * 0.05;
       if (
         (a.isDot || b.isDot || (extRatio <= 4.5 && widthRatio <= 2.5))
         && a.maxx + tol >= b.minx
@@ -528,6 +535,16 @@ function groupGlyphs(feats) {
         && a.miny - tol <= b.maxy
         && strokesNearEachOther(a, b, tol)
       ) {
+        // Prevent a horizontal crossbar (like T's bar) whose outer tip barely grazes the next curved
+        // letter (like C) from fusing two neighboring letters into one glyph.
+        const aBar = a.w > a.h * 2.5;
+        const bBar = b.w > b.h * 2.5;
+        const bar = aBar && !bBar ? a : (bBar && !aBar ? b : null);
+        const other = bar === a ? b : (bar === b ? a : null);
+        if (bar && other && other.w > other.h * 0.4 && other.h > bar.h * 2.5) {
+          const ox = Math.min(bar.maxx, other.maxx) - Math.max(bar.minx, other.minx);
+          if (ox < Math.min(bar.w, other.w) * 0.35) continue;
+        }
         union(i, j);
         continue;
       }
@@ -567,7 +584,7 @@ function groupGlyphs(feats) {
   return glyphs;
 }
 
-function matchWordsInRow(row, words, requireBoundary) {
+function matchWordsInRow(row, words, requireBoundary, category = 'nsfw') {
   const hits = [];
   for (let start = 0; start < row.length; start++) {
     for (let wi = 0; wi < words.length; wi++) {
@@ -586,9 +603,13 @@ function matchWordsInRow(row, words, requireBoundary) {
         }
       }
 
-      const minLetter = len <= 3 ? 0.72 : 0.56;
-      const minAvg = len <= 3 ? 0.78 : 0.67;
-      const maxGapToTop = len <= 3 ? 0.06 : 0.14;
+      const isHate = category === 'hate';
+      const minLetter = len <= 3 ? 0.72 : (isHate ? 0.60 : 0.56);
+      const minAvg = len <= 3 ? 0.78 : (isHate ? 0.72 : 0.67);
+      const maxGapToTop = len <= 3 ? 0.06 : (isHate ? 0.11 : 0.14);
+      const minExact = isHate
+        ? (len <= 3 ? 2 : Math.max(3, Math.ceil(len * 0.6)))
+        : 1;
       let sum = 0;
       let exactTopCount = 0;
       let ok = true;
@@ -604,9 +625,9 @@ function matchWordsInRow(row, words, requireBoundary) {
         }
         sum += sc;
       }
-      if (!ok || exactTopCount < 1) continue;
+      if (!ok || exactTopCount < minExact) continue;
       const avg = sum / len;
-      if (avg < (exactTopCount < 2 ? Math.max(minAvg, 0.73) : minAvg)) continue;
+      if (avg < minAvg) continue;
 
       // Expand to cover the whole connected word on the row so prefixes like FUCK inside FUCKER hide cleanly
       // without grabbing unrelated neighboring drawings.
@@ -641,14 +662,40 @@ function matchWordsInRow(row, words, requireBoundary) {
         for (const f of g.feats) strokeIds.push(f.id);
       }
       hits.push({
+        wStart,
+        wEnd,
+        rawAvg: avg,
+        exactRatio: exactTopCount / len,
         minx, maxx, miny, maxy,
         score: Math.min(0.95, avg + 0.08),
-        reason: 'text',
+        category,
+        reason: category === 'hate' ? 'hate_text' : 'text',
         strokeIds,
       });
     }
   }
   return hits;
+}
+
+function dedupeRowHits(rowHits) {
+  if (rowHits.length <= 1) return rowHits;
+  // Prefer higher exact-letter match & raw average score so a true match like BITCH
+  // cleanly beats any weaker secondary candidate over the same glyph span.
+  rowHits.sort((a, b) => (b.exactRatio - a.exactRatio) || (b.rawAvg - a.rawAvg) || (b.score - a.score));
+  const kept = [];
+  for (let i = 0; i < rowHits.length; i++) {
+    const h = rowHits[i];
+    let overlaps = false;
+    for (let j = 0; j < kept.length; j++) {
+      const k = kept[j];
+      if (h.wStart <= k.wEnd && h.wEnd >= k.wStart) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (!overlaps) kept.push(h);
+  }
+  return kept;
 }
 
 export function detectProfanityRegions(feats) {
@@ -689,8 +736,13 @@ export function detectProfanityRegions(feats) {
   const hits = [];
   for (const row of rows) {
     if (row.length < 3) continue;
-    hits.push(...matchWordsInRow(row, SUBSTRING_WORDS, false));
-    hits.push(...matchWordsInRow(row, BOUNDED_WORDS, true));
+    const rowHits = [
+      ...matchWordsInRow(row, HATE_SUBSTRING_WORDS, false, 'hate'),
+      ...matchWordsInRow(row, HATE_BOUNDED_WORDS, true, 'hate'),
+      ...matchWordsInRow(row, SUBSTRING_WORDS, false, 'nsfw'),
+      ...matchWordsInRow(row, BOUNDED_WORDS, true, 'nsfw'),
+    ];
+    hits.push(...dedupeRowHits(rowHits));
   }
   return hits;
 }

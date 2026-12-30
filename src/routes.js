@@ -16,6 +16,8 @@ import {
   undoStroke,
 } from './strokes.js';
 import { createAdminHandler } from './admin-routes.js';
+import { createModHandler } from './mod-routes.js';
+import { createFlaggedScanner } from './flagged.js';
 import {
   acceptsGzip,
   parseIntParam,
@@ -38,11 +40,25 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
     return closed;
   }
 
+  const flaggedScanner = createFlaggedScanner(dbCtx, limits);
+
   const handleAdmin = createAdminHandler({
     dbCtx,
     config,
     auth,
     events,
+    flaggedScanner,
+    nowFn,
+    adminDir,
+    maybeCheckSchedule,
+  });
+
+  const handleMod = createModHandler({
+    dbCtx,
+    config,
+    auth,
+    events,
+    flaggedScanner,
     nowFn,
     adminDir,
     maybeCheckSchedule,
@@ -59,12 +75,18 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
     }
 
     const pathname = url.pathname;
-    const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
-    setBaseHeaders(res, isAdminRoute);
+    const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/')
+      || pathname === '/master' || pathname.startsWith('/master/');
+    const isModRoute = pathname === '/mod' || pathname.startsWith('/mod/');
+    setBaseHeaders(res, isAdminRoute || isModRoute);
 
     try {
       if (isAdminRoute) {
         await handleAdmin(req, res, pathname);
+        return;
+      }
+      if (isModRoute) {
+        await handleMod(req, res, pathname);
         return;
       }
 
@@ -96,7 +118,12 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
         maybeCheckSchedule();
         const row = getCanvasById(dbCtx, Number(m[1]));
         if (!row) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
-        sendJson(req, res, 200, { canvas: formatCanvas(row, nowFn(), limits) }, { 'Cache-Control': 'no-store' });
+        const bounds = dbCtx.stmts.getCanvasTimeBounds.get(row.id);
+        const canvas = formatCanvas(row, nowFn(), limits);
+        canvas.timeRange = bounds && bounds.minAt != null
+          ? { minAt: bounds.minAt, maxAt: bounds.maxAt }
+          : null;
+        sendJson(req, res, 200, { canvas }, { 'Cache-Control': 'no-store' });
         return;
       }
 
@@ -117,7 +144,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, nowFn, 
           return;
         }
         const isClosed = canvasRow.state === 'closed';
-        const etag = isClosed ? `W/"c${cid}-r${canvasRow.rev}-z${z}-${x}-${y}"` : null;
+        const etag = isClosed ? `W/"v2-c${cid}-r${canvasRow.rev}-z${z}-${x}-${y}"` : null;
         if (isClosed && req.headers['if-none-match'] === etag) {
           res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' });
           res.end();

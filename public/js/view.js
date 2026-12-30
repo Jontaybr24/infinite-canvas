@@ -6,6 +6,7 @@ import { createInput } from './input.js';
 import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
 import { bindNsfwToggle } from './nsfw-filter.js';
+import { createTimeBar } from './time-bar.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -15,6 +16,7 @@ const emptyEl = document.getElementById('empty-state');
 const galleryLink = document.getElementById('gallery-link');
 const liveLink = document.getElementById('live-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
+const timeBarWrap = document.getElementById('time-bar-wrap');
 
 const match = window.location.pathname.match(/\/(\d+)$/);
 const canvasId = match ? Number(match[1]) : null;
@@ -38,14 +40,17 @@ const depthHud = coordsWrap
     },
   })
   : null;
+const timeBar = timeBarWrap ? createTimeBar(timeBarWrap, renderer) : null;
 
 function updateContrast() {
-  const { vw } = renderer.size;
+  const { vw, vh } = renderer.size;
   const darkLeft = renderer.sampleLuminance(80, 30) < 0.45;
   const darkRight = renderer.sampleLuminance(Math.max(0, vw - 60), 30) < 0.45;
+  const darkBottom = renderer.sampleLuminance(vw * 0.5, Math.max(0, vh - 40)) < 0.45;
   if (titleEl) titleEl.classList.toggle('on-dark', darkLeft);
   if (coordsHud) coordsHud.updateContrast(darkLeft);
   if (depthHud) depthHud.updateContrast(darkLeft);
+  if (timeBar) timeBar.updateContrast(darkBottom);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkRight);
   if (liveLink) liveLink.classList.toggle('on-dark', darkRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkRight);
@@ -79,6 +84,7 @@ async function init() {
     titleEl.classList.remove('hidden');
   }
   renderer.setCanvasId(c.id);
+  if (timeBar) timeBar.setTimeRange(c.timeRange || null);
   updateContrast();
 
   stream = connectEvents(c.id, {
@@ -113,6 +119,7 @@ window.addEventListener('resize', () => {
 });
 
 window.addEventListener('beforeunload', () => {
+  if (timeBar) timeBar.destroy();
   if (stream) stream.close();
 });
 

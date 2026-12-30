@@ -52,10 +52,10 @@ Dockerfile                adapted from the Gallery project; keep its COPY lines 
 
 ## 3. World, camera, strokes
 
-- World coords are float64, limited to ±2^30 units, which nobody will reach by hand. Zoom 2^-12 to 2^10.
+- World coords are float64, limited to ±2^30 units, which nobody will reach by hand. Zoom 2^-12 to 2^12.
   All drawing math is camera-relative (subtract the camera first) so large coords do not jitter.
-- Drawing is allowed at zoom 2^-11 to 2^10 (all the way zoomed in, leaving the final ~10% of
-  zoom-out for panning). Below 2^-11, viewing only, with the note "Zoom in to draw".
+- Drawing is allowed at zoom 2^-11 to 2^11 (symmetrical ±12 zoom range, leaving the final 1.0
+  of zoom-out [-12..-11] and zoom-in [11..12] view-only, with "Zoom in to draw" / "Zoom out to draw").
 - Stroke: `{id, seq, brush, color "#rrggbb", opacity 0.05-1, width (world units), seed uint32,
   ox, oy, q, pts}`. `q` = 1/(8*zoom) at drawing time; `pts` = zigzag-varint deltas of (x, y, pressure 0-255) in units
   of `q` from (ox, oy). On the wire `pts` is base64; in SQLite it is a BLOB. Simplify the path before sending
@@ -76,7 +76,7 @@ budgets(key PK, ink_left, ink_at, day, day_strokes, day_bytes)
 Storing a stroke = budget check + insert + byte count + possible close, all in one transaction.
 
 ### Tiles and level of detail
-`GET /api/canvases/:id/tiles/:z/:x/:y` (z integer -12..10; tile = 512 screen px, 512/2^z world units).
+`GET /api/canvases/:id/tiles/:z/:x/:y` (z integer -12..12; tile = 512 screen px, 512/2^z world units).
 Returns non-removed strokes whose padded bbox meets the tile and whose `extent * 2^z >= 0.5` px, biggest 3000
 first, then sorted by id, plus buried-drawing `echoes` and a `complete` boolean when no hidden finer strokes exist.
 The client deduplicates strokes in a ref-counted compact store, pools HiDPI offscreen tile bitmaps under a strict byte

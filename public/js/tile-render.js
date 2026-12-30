@@ -37,6 +37,24 @@ export function tilePixelRect(tx, ty, tileWorld, camera, vw, vh, dpr = 1) {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
+// Merge separate SFW and NSFW layers for NSFW view: interleaves chronologically at matching
+// scale while preserving multi-tier depth excavation so coarse NSFW never buries finer SFW art.
+export function mergeSfwAndNsfwLayers(sfwStrokes, nsfwStrokes) {
+  if (!nsfwStrokes || nsfwStrokes.length === 0) return sfwStrokes;
+  if (!sfwStrokes || sfwStrokes.length === 0) return nsfwStrokes;
+  const out = new Array(sfwStrokes.length + nsfwStrokes.length);
+  let i = 0;
+  let j = 0;
+  let k = 0;
+  while (i < sfwStrokes.length && j < nsfwStrokes.length) {
+    if (sfwStrokes[i].id <= nsfwStrokes[j].id) out[k++] = sfwStrokes[i++];
+    else out[k++] = nsfwStrokes[j++];
+  }
+  while (i < sfwStrokes.length) out[k++] = sfwStrokes[i++];
+  while (j < nsfwStrokes.length) out[k++] = nsfwStrokes[j++];
+  return out;
+}
+
 export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   const tctx = canvas.getContext('2d');
   const resScale = res / TILE_PX;
@@ -107,9 +125,15 @@ export function renderTileToCanvas(canvas, res, tile, strokes, getMacroCanvas) {
   }
 }
 
-export function drawFallbackTile(ctx, cid, z, x, y, dx, dy, dw, dh, dataTiles, rasterPool) {
+export function drawFallbackTile(ctx, cid, z, x, y, dx, dy, dw, dh, dataTiles, rasterPool, getCanvas = null) {
+  const pickCanvas = getCanvas || ((entry) => entry.canvas);
   let drew = false;
-  // 1. Deep ancestor search (up to 10 zoom levels down) so fast zooms never flash blank
+  let parent = null;
+  let parentFactor = 1;
+  let parentPx = 0;
+  let parentPy = 0;
+
+  // 1. Locate nearest cached ancestor (do not draw yet so we never double-composite under children!)
   const maxAnc = Math.min(10, z - Z_MIN);
   for (let dz = 1; dz <= maxAnc; dz++) {
     const pz = z - dz;
@@ -119,18 +143,29 @@ export function drawFallbackTile(ctx, cid, z, x, y, dx, dy, dw, dh, dataTiles, r
     const pKey = tileKey(cid, pz, px, py);
     const pData = dataTiles.get(pKey);
     if (pData && pData.empty && pData.complete) return false;
-    const parent = rasterPool.get(pKey);
-    if (parent) {
-      const subX = x - px * factor;
-      const subY = y - py * factor;
-      const sw = parent.res / factor;
-      ctx.drawImage(parent.canvas, subX * sw, subY * sw, sw, sw, dx, dy, dw, dh);
-      drew = true;
+    const entry = rasterPool.get(pKey);
+    if (entry && pickCanvas(entry)) {
+      parent = entry;
+      parentFactor = factor;
+      parentPx = px;
+      parentPy = py;
       break;
     }
   }
 
-  // 2. Overlay finer cached children (z+1, or z+2 per missing quadrant)
+  const drawParentSlice = (qx, qy, qw, qh, u0, v0, uSpan, vSpan) => {
+    if (!parent || qw <= 0 || qh <= 0) return;
+    const pCanvas = pickCanvas(parent);
+    if (!pCanvas) return;
+    const sw = parent.res / parentFactor;
+    const baseX = (x - parentPx * parentFactor) * sw;
+    const baseY = (y - parentPy * parentFactor) * sw;
+    ctx.drawImage(pCanvas, baseX + u0 * sw, baseY + v0 * sw, uSpan * sw, vSpan * sw, qx, qy, qw, qh);
+    drew = true;
+  };
+
+  // 2. Draw finer cached children per quadrant; ONLY draw ancestor slice in uncovered quadrants
+  //    (eliminates double-composited semi-transparent halo & opacity artifacts during zoom!).
   if (z < Z_MAX) {
     const cz = z + 1;
     const hw = Math.floor(dw / 2);
@@ -146,10 +181,22 @@ export function drawFallbackTile(ctx, cid, z, x, y, dx, dy, dw, dh, dataTiles, r
         const ntx = x * 2 + cx;
         const nty = y * 2 + cy;
         const child = rasterPool.get(tileKey(cid, cz, ntx, nty));
-        if (child) {
-          ctx.drawImage(child.canvas, 0, 0, child.res, child.res, cdx, cdy, cdw, cdh);
+        const childCanvas = child ? pickCanvas(child) : null;
+        if (childCanvas) {
+          ctx.drawImage(childCanvas, 0, 0, child.res, child.res, cdx, cdy, cdw, cdh);
           drew = true;
-        } else if (cz < Z_MAX) {
+          continue;
+        }
+        let hasAnyGrand = false;
+        if (cz < Z_MAX) {
+          for (let gy = 0; gy < 2 && !hasAnyGrand; gy++) {
+            for (let gx = 0; gx < 2 && !hasAnyGrand; gx++) {
+              const gc = rasterPool.get(tileKey(cid, cz + 1, ntx * 2 + gx, nty * 2 + gy));
+              if (gc && pickCanvas(gc)) hasAnyGrand = true;
+            }
+          }
+        }
+        if (hasAnyGrand) {
           const ghw = Math.floor(cdw / 2);
           const ghh = Math.floor(cdh / 2);
           for (let gy = 0; gy < 2; gy++) {
@@ -161,16 +208,24 @@ export function drawFallbackTile(ctx, cid, z, x, y, dx, dy, dw, dh, dataTiles, r
               const gdw = gx === 0 ? ghw : cdw - ghw;
               if (gdw <= 0) continue;
               const gc = rasterPool.get(tileKey(cid, cz + 1, ntx * 2 + gx, nty * 2 + gy));
-              if (gc) {
-                ctx.drawImage(gc.canvas, 0, 0, gc.res, gc.res, gdx, gdy, gdw, gdh);
+              const gcCanvas = gc ? pickCanvas(gc) : null;
+              if (gcCanvas) {
+                ctx.drawImage(gcCanvas, 0, 0, gc.res, gc.res, gdx, gdy, gdw, gdh);
                 drew = true;
+              } else {
+                drawParentSlice(gdx, gdy, gdw, gdh, cx * 0.5 + gx * 0.25, cy * 0.5 + gy * 0.25, 0.25, 0.25);
               }
             }
           }
+        } else {
+          drawParentSlice(cdx, cdy, cdw, cdh, cx * 0.5, cy * 0.5, 0.5, 0.5);
         }
       }
     }
+    return drew;
   }
+
+  drawParentSlice(dx, dy, dw, dh, 0, 0, 1, 1);
   return drew;
 }
 

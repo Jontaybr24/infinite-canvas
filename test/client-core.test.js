@@ -37,6 +37,9 @@ import {
   saveNsfwFilterPref,
 } from '../public/js/nsfw-filter.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
+import { fitPointsToByteBudget } from '../public/js/input.js';
+import { findEraserHits } from '../public/js/eraser.js';
+import { normalizeIpForKey } from '../src/auth.js';
 
 function createStubCtx() {
   const ops = [];
@@ -106,10 +109,18 @@ test('camera starts at (0,0) zoom 1, preserves zoom anchor, clamps bounds, and r
   assert.equal(cam.canDraw(), false);
   assert.equal(cam.zoomDrawHint(), 'Zoom in to draw');
 
-  // Zooming all the way in (2^10) has no drawing restriction
-  cam.setView(0, 0, Z_MAX);
+  // Symmetrical zoom-in draw range (2^11) is allowed; final 1.0 (11..12) is view-only
+  cam.setView(0, 0, 11);
   assert.equal(cam.canDraw(), true);
   assert.equal(cam.zoomDrawHint(), null);
+
+  cam.setView(0, 0, 11.5);
+  assert.equal(cam.canDraw(), false);
+  assert.equal(cam.zoomDrawHint(), 'Zoom out to draw');
+
+  cam.setView(0, 0, Z_MAX);
+  assert.equal(cam.canDraw(), false);
+  assert.equal(cam.zoomDrawHint(), 'Zoom out to draw');
 
   // Extreme clamps
   cam.zoomAtScreen(1e9, 0, 0, vw, vh);
@@ -885,6 +896,46 @@ test('no file under public/ mentions admin or theme-color', () => {
   for (const f of files) {
     const text = fs.readFileSync(f, 'utf8');
     assert.equal(/\badmin\b|\/admin/i.test(text), false, `Found "admin" in ${f}`);
+    assert.equal(/\/master\b|\/mod\b/i.test(text), false, `Found private route in ${f}`);
     assert.equal(/theme-color/i.test(text), false, `Found theme-color in ${f}`);
   }
+});
+
+test('fitPointsToByteBudget auto-fits wild 2000-pt strokes under 8 KB and eraser hits own marks only', () => {
+  const wild = [];
+  for (let i = 0; i < 2000; i++) {
+    wild.push({ x: i * 17.3, y: Math.sin(i * 1.7) * 500 + (i % 7) * 91, p: (i % 10) / 10 });
+  }
+  const { simplified, bytes } = fitPointsToByteBudget(wild, wild[0].x, wild[0].y, 0.125, 0.3);
+  assert.ok(simplified.length >= 2);
+  assert.ok(bytes.length <= 8 * 1024 - 64, `fitted stroke ${bytes.length} B must fit under 8 KB`);
+
+  const ownSet = new Set([10]);
+  const sOwn = {
+    id: 10,
+    width: 6,
+    _pts: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+    _bbox: { minx: 0, maxx: 100, miny: 0, maxy: 0 },
+  };
+  const sOther = {
+    id: 20,
+    width: 6,
+    _pts: [{ x: 0, y: 2 }, { x: 100, y: 2 }],
+    _bbox: { minx: 0, maxx: 100, miny: 2, maxy: 2 },
+  };
+  const hitsOwn = findEraserHits([sOwn, sOther], 50, 1, 1, 16, (s) => ownSet.has(s.id));
+  assert.deepEqual(hitsOwn.map((s) => s.id), [10], 'visitor eraser must only hit own strokes');
+  const hitsMod = findEraserHits([sOwn, sOther], 50, 1, 1, 16);
+  assert.equal(hitsMod.length, 2, 'moderator eraser hits all marks under cursor');
+});
+
+test('normalizeIpForKey groups IPv6 by /64 and maps IPv4-mapped IPv6 to canonical IPv4', () => {
+  assert.equal(normalizeIpForKey('203.0.113.42'), '203.0.113.42');
+  assert.equal(normalizeIpForKey('::ffff:203.0.113.42'), '203.0.113.42');
+  assert.equal(normalizeIpForKey('0:0:0:0:0:ffff:cb00:712a'), '203.0.113.42');
+  const a = normalizeIpForKey('2001:0db8:abcd:0001:0000:0000:0000:0001');
+  const b = normalizeIpForKey('2001:db8:abcd:1:ffff:1234:5678:9abc');
+  const c = normalizeIpForKey('2001:db8:abcd:2::1');
+  assert.equal(a, b, 'two hosts in the same /64 must share one key');
+  assert.notEqual(a, c, 'different /64 prefixes must stay distinct');
 });

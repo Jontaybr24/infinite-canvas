@@ -63,6 +63,23 @@ CREATE TABLE IF NOT EXISTS budgets (
   day_strokes INTEGER NOT NULL,
   day_bytes INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS moderators (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS mod_invites (
+  token_hash TEXT PRIMARY KEY,
+  label TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  used_by INTEGER REFERENCES moderators(id)
+);
 `;
 
 export function openDb(dataDir) {
@@ -122,6 +139,10 @@ export function openDb(dataDir) {
     countStrokesSince: db.prepare(`
       SELECT COUNT(*) AS cnt FROM strokes WHERE created_at >= ? AND removed_at IS NULL
     `),
+    getCanvasTimeBounds: db.prepare(`
+      SELECT MIN(created_at) AS minAt, MAX(created_at) AS maxAt
+      FROM strokes WHERE canvas_id = ? AND removed_at IS NULL
+    `),
 
     // Strokes
     insertStroke: db.prepare(`
@@ -161,7 +182,7 @@ export function openDb(dataDir) {
     `),
     queryTile: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
-             s.ox, s.oy, s.q, s.pts, s.extent,
+             s.ox, s.oy, s.q, s.pts, s.extent, s.created_at,
              rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes_rt rt
       JOIN strokes s ON s.id = rt.id
@@ -191,6 +212,60 @@ export function openDb(dataDir) {
       JOIN strokes_rt rt ON rt.id = s.id
       WHERE s.canvas_id = ? AND s.removed_at IS NULL
       ORDER BY s.extent DESC
+    `),
+    loadCanvasAllActiveStrokes: db.prepare(`
+      SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at
+      FROM strokes
+      WHERE canvas_id = ? AND removed_at IS NULL
+      ORDER BY id ASC
+    `),
+
+    // Moderators & one-time invites
+    listModerators: db.prepare(`
+      SELECT id, username, created_at, revoked_at
+      FROM moderators
+      ORDER BY id DESC
+    `),
+    getModeratorById: db.prepare(`
+      SELECT id, username, password_hash, created_at, revoked_at
+      FROM moderators
+      WHERE id = ?
+    `),
+    getModeratorByUsername: db.prepare(`
+      SELECT id, username, password_hash, created_at, revoked_at
+      FROM moderators
+      WHERE LOWER(username) = LOWER(?)
+    `),
+    insertModerator: db.prepare(`
+      INSERT INTO moderators (username, password_hash, created_at)
+      VALUES (?, ?, ?)
+    `),
+    revokeModerator: db.prepare(`
+      UPDATE moderators SET revoked_at = ?
+      WHERE id = ? AND revoked_at IS NULL
+    `),
+    insertModInvite: db.prepare(`
+      INSERT INTO mod_invites (token_hash, label, created_at, expires_at)
+      VALUES (?, ?, ?, ?)
+    `),
+    getModInvite: db.prepare(`
+      SELECT token_hash, label, created_at, expires_at, used_at, used_by
+      FROM mod_invites
+      WHERE token_hash = ?
+    `),
+    listActiveModInvites: db.prepare(`
+      SELECT token_hash, label, created_at, expires_at
+      FROM mod_invites
+      WHERE used_at IS NULL AND expires_at > ?
+      ORDER BY created_at DESC
+    `),
+    markModInviteUsed: db.prepare(`
+      UPDATE mod_invites SET used_at = ?, used_by = ?
+      WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
+    `),
+    deleteModInvite: db.prepare(`
+      DELETE FROM mod_invites
+      WHERE token_hash = ? AND used_at IS NULL
     `),
 
     // Budgets

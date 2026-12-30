@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Moderator Deck — Infinite Canvas</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/mod/admin.css">
+</head>
+<body class="admin-page mod-theme">
+  <main class="admin-main">
+    <header class="admin-head">
+      <div class="admin-brand">
+        <img class="brand-logo" src="/logo.svg" alt="" width="48" height="48" aria-hidden="true">
+        <div>
+          <p class="admin-kicker">Infinite Canvas // Mod Deck</p>
+          <h1>Moderation Console</h1>
+        </div>
+      </div>
+      <div class="admin-actions">
+        <span id="mod-identity" class="state-badge closed">Moderator</span>
+        <a class="admin-btn secondary" href="/">Live</a>
+        <a class="admin-btn secondary" href="/gallery">Gallery</a>
+        <button id="mod-logout-btn" class="admin-btn secondary" type="button">Log out</button>
+      </div>
+    </header>
+
+    <div id="status-banner" class="status-banner hidden" role="status">
+      <span id="status-msg"></span>
+    </div>
+
+    <div class="deck-stack">
+      <section class="admin-card">
+        <div class="card-head">
+          <h2>Flagged Drawings &amp; Hate Symbols</h2>
+          <select id="flagged-canvas-select" class="admin-input sm-select" aria-label="Choose canvas to scan"></select>
+        </div>
+        <div id="mod-flagged-panel"></div>
+      </section>
+
+      <section class="admin-card">
+        <div class="card-head">
+          <h2>Canvases</h2>
+          <span id="canvas-count" class="card-hint mono">0 total</span>
+        </div>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>State</th>
+                <th>Marks</th>
+                <th>Fill</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="canvas-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/mod/mod.js"></script>
+</body>
+</html>

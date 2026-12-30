@@ -94,8 +94,12 @@ export function createRasterPool(opts = {}) {
       if (prev.canvas !== entry.canvas) {
         recycleCanvas(prev.canvas, prev.res);
       }
+      if (prev.nsfwCanvas && prev.nsfwCanvas !== entry.nsfwCanvas) {
+        recycleCanvas(prev.nsfwCanvas, prev.res);
+      }
     }
-    entry.bytes = entry.res * entry.res * 4;
+    const layers = entry.nsfwCanvas ? 2 : 1;
+    entry.bytes = entry.res * entry.res * 4 * layers;
     entries.set(key, entry);
     activeBytes += entry.bytes;
     return entry;
@@ -107,6 +111,7 @@ export function createRasterPool(opts = {}) {
     entries.delete(key);
     activeBytes = Math.max(0, activeBytes - prev.bytes);
     recycleCanvas(prev.canvas, prev.res);
+    if (prev.nsfwCanvas) recycleCanvas(prev.nsfwCanvas, prev.res);
     return true;
   }
 
@@ -153,6 +158,7 @@ export function createRasterPool(opts = {}) {
   function clear() {
     for (const entry of entries.values()) {
       releaseBacking(entry.canvas);
+      if (entry.nsfwCanvas) releaseBacking(entry.nsfwCanvas);
     }
     entries.clear();
     activeBytes = 0;

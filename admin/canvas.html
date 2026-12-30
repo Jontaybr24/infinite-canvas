@@ -7,7 +7,7 @@
   <title>Moderate — Infinite Canvas</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/style.css">
-  <link rel="stylesheet" href="/admin/admin.css">
+  <link rel="stylesheet" href="/__BASE__/admin.css">
 </head>
 <body>
   <canvas id="stage" class="stage" aria-label="Canvas moderation surface"></canvas>
@@ -16,12 +16,21 @@
     <div id="coords-wrap" class="coords-wrap inline"></div>
   </div>
   <nav class="top-nav" aria-label="Navigation">
-    <a class="nav-link ui-adaptive" href="/admin">Dashboard</a>
+    <button id="mod-flagged-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false">Flagged</button>
+    <a class="nav-link ui-adaptive" href="/__BASE__">Dashboard</a>
     <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
   </nav>
+  <aside id="mod-flagged-drawer" class="flagged-drawer hidden" aria-label="Flagged drawings and hate symbols">
+    <div class="flagged-drawer-head">
+      <span class="flagged-drawer-title">Flagged Review</span>
+      <button id="mod-flagged-close" type="button" class="admin-btn secondary sm">Close</button>
+    </div>
+    <div id="mod-flagged-body" class="flagged-drawer-body"></div>
+  </aside>
   <div id="empty-state" class="center-empty hidden">Canvas not found.</div>
   <div id="mod-bar" class="mod-bar ui-adaptive" role="toolbar" aria-label="Moderation tools">
     <div class="mod-row">
+      <button id="mod-erase-btn" type="button" class="tb-btn" aria-pressed="false" title="Sweep across any marks to erase (E)">Erase</button>
       <button id="mod-box-btn" type="button" class="tb-btn" aria-pressed="false">Box</button>
       <button id="mod-multi-btn" type="button" class="tb-btn" aria-pressed="false">Multi</button>
       <button id="mod-next-btn" type="button" class="tb-btn hidden" aria-label="Cycle overlapping mark">Next</button>
@@ -35,6 +44,6 @@
     </div>
   </div>
   <script type="module" src="/js/view.js"></script>
-  <script type="module" src="/admin/moderate.js"></script>
+  <script type="module" src="/__BASE__/moderate.js"></script>
 </body>
 </html>

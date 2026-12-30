@@ -7,6 +7,17 @@ function boxesOverlap(a, b) {
   return a && b && a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
 }
 
+function effectiveScaleZ(s) {
+  const dz = Math.log2(drawZoomFromQ(s.q));
+  // A massive blackout/wash brushstroke (>= 64 px wide at its own draw zoom, like a 160 px
+  // covering stroke over 6 px pen lines) acts visually as a coarser macro layer.
+  const screenWAtDraw = s.width * (2 ** dz);
+  if (screenWAtDraw >= 64) {
+    return dz - Math.log2(screenWAtDraw / 8);
+  }
+  return dz;
+}
+
 export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOriginY = null) {
   if (!strokes || strokes.length === 0) return { hasBuried: false };
   const n = strokes.length;
@@ -20,10 +31,10 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
 
   for (let i = 0; i < n; i++) {
     const s = strokes[i];
-    const dz = Math.log2(drawZoomFromQ(s.q));
+    const dz = effectiveScaleZ(s);
     drawZs[i] = dz;
     if (dz > maxDrawZ) maxDrawZ = dz;
-    if (tileZ - dz >= 1.5 && s.width * scale >= 20) {
+    if (tileZ - dz >= 1.15 && s.width * scale >= 16) {
       macroCandidates.push(i);
       if (dz < minMacroDz) minMacroDz = dz;
       // Pre-seed globally consistent cover metadata from server/StrokeStore so macro shifts
@@ -134,8 +145,9 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
             meta.fineCount += 1;
           }
           matched++;
-          // Stop once covered by a known macro and at most 2 local macros (avoids O(N*M) blowup)
-          if (strokes[mIdx].cover || matched >= 2) break;
+          // Allow up to 8 stacked covering scale layers (e.g. z=-10, -6, -3 over z=0) so every
+          // intermediate cover shifts out of the way and buried ink pops cleanly from afar.
+          if (matched >= 8) break;
         }
       }
     }
@@ -227,7 +239,17 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
   // Coarsest (most zoomed-out) covering strokes go deepest; finer covering strokes sit above them
   macroGroups.sort((a, b) => (a.macroDz - b.macroDz) || (a.firstId - b.firstId));
 
-  const rawReveal = Math.max(0, Math.min(1, (maxZoomDepth - 1.0) / 1.4));
+  // Multi-tier scale stacking for emerged finer drawings: coarser emerged layers sit below
+  // finer micro layers so stacked drawings across 3+ scales stay cleanly separated and legible.
+  if (fineEmerged.length > 1) {
+    fineEmerged.sort((a, b) => {
+      const ta = Math.floor(effectiveScaleZ(a) / 1.5);
+      const tb = Math.floor(effectiveScaleZ(b) / 1.5);
+      return (ta - tb) || (a.id - b.id);
+    });
+  }
+
+  const rawReveal = Math.max(0, Math.min(1, (maxZoomDepth - 0.75) / 1.15));
   const fineRevealAlpha = rawReveal * rawReveal * (3 - 2 * rawReveal);
 
   return {

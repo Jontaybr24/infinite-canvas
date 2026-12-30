@@ -1,7 +1,17 @@
-// Live stroke moderation overlay for /admin/canvas/:id (open and closed canvases).
+// Live stroke moderation overlay for /master/canvas/:id, /mod/canvas/:id, and /admin/canvas/:id.
+
+import { createFlaggedPanel } from './flagged-panel.js';
+
+const PORTAL_BASE = window.location.pathname.startsWith('/mod')
+  ? '/mod'
+  : window.location.pathname.startsWith('/master')
+    ? '/master'
+    : '/admin';
+const IS_MASTER_PORTAL = PORTAL_BASE !== '/mod';
 
 const stageEl = document.getElementById('stage');
 const modBar = document.getElementById('mod-bar');
+const eraseBtn = document.getElementById('mod-erase-btn');
 const boxBtn = document.getElementById('mod-box-btn');
 const multiBtn = document.getElementById('mod-multi-btn');
 const nextBtn = document.getElementById('mod-next-btn');
@@ -10,6 +20,10 @@ const removeBtn = document.getElementById('mod-remove-btn');
 const sessionBtn = document.getElementById('mod-session-btn');
 const undoBtn = document.getElementById('mod-undo-btn');
 const clearBtn = document.getElementById('mod-clear-btn');
+const flaggedBtn = document.getElementById('mod-flagged-btn');
+const flaggedDrawer = document.getElementById('mod-flagged-drawer');
+const flaggedClose = document.getElementById('mod-flagged-close');
+const flaggedBody = document.getElementById('mod-flagged-body');
 
 async function api(url, method = 'GET', body) {
   const headers = {};
@@ -173,9 +187,13 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
 
   const selectedIds = new Set();
   const previewIds = new Set();
+  const eraseSweepIds = new Set();
   const undoStack = [];
   const activePointers = new Map();
 
+  let eraseMode = false;
+  let erasingActive = false;
+  let eraserCursor = null; // { sx, sy, r } | null
   let boxMode = false;
   let multiMode = false;
   let hadMultiTouch = false;
@@ -183,20 +201,18 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   let dragBox = null;
   let lastTap = null; // { x, y, hits: stroke[], idx: number }
   let pendingSession = null; // { strokeId, count, timer }
-
-  function clearSessionConfirm() {
-    if (pendingSession) {
-      clearTimeout(pendingSession.timer);
-      pendingSession = null;
-    }
-    sessionBtn.classList.remove('confirming');
-    sessionBtn.textContent = 'All by visitor';
-  }
+  let flaggedPanel = null;
 
   function syncUi() {
     const n = selectedIds.size;
-    if (dragBox) {
+    if (erasingActive) {
+      countEl.textContent = eraseSweepIds.size > 0
+        ? `Erasing ${eraseSweepIds.size}…`
+        : 'Sweep marks to erase';
+    } else if (dragBox) {
       countEl.textContent = `${previewIds.size} in box`;
+    } else if (eraseMode) {
+      countEl.textContent = 'Eraser active — drag to erase';
     } else if (n === 0) {
       countEl.textContent = boxMode ? 'Drag a box' : 'Tap a mark';
     } else {
@@ -206,10 +222,15 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     sessionBtn.disabled = n !== 1;
     clearBtn.disabled = n === 0;
     undoBtn.disabled = undoStack.length === 0;
+    if (eraseBtn) {
+      eraseBtn.classList.toggle('active', eraseMode);
+      eraseBtn.setAttribute('aria-pressed', String(eraseMode));
+    }
     boxBtn.classList.toggle('active', boxMode);
     boxBtn.setAttribute('aria-pressed', String(boxMode));
     multiBtn.classList.toggle('active', multiMode);
     multiBtn.setAttribute('aria-pressed', String(multiMode));
+    stageEl.style.cursor = eraseMode ? 'cell' : '';
 
     const canCycle = Boolean(lastTap && lastTap.hits.length > 1 && !multiMode && n === 1);
     nextBtn.classList.toggle('hidden', !canCycle);
@@ -220,6 +241,24 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
       clearSessionConfirm();
     }
     renderer.scheduleDraw();
+  }
+
+  function clearSessionConfirm() {
+    if (pendingSession) {
+      clearTimeout(pendingSession.timer);
+      pendingSession = null;
+    }
+    sessionBtn.classList.remove('confirming');
+    sessionBtn.textContent = 'All by visitor';
+  }
+
+  function sweepEraseAt(sx, sy, isTouch) {
+    const radiusPx = isTouch ? 26 : 18;
+    eraserCursor = { sx, sy, r: radiusPx };
+    const { vw, vh } = renderer.size;
+    const w = camera.screenToWorld(sx, sy, vw, vh);
+    const hits = findHitsAt(renderer.getLoadedStrokes(), w.x, w.y, camera.zoom, isTouch);
+    for (const h of hits) eraseSweepIds.add(h.id);
   }
 
   function updateBoxPreview() {
@@ -241,15 +280,30 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     const dark = renderer.sampleLuminance(vw * 0.5, Math.max(0, vh - 40)) < 0.45;
     modBar.classList.toggle('on-dark', dark);
 
-    if (selectedIds.size > 0 || previewIds.size > 0) {
+    if (selectedIds.size > 0 || previewIds.size > 0 || eraseSweepIds.size > 0) {
       const strokes = renderer.getLoadedStrokes();
       for (const s of strokes) {
-        if (selectedIds.has(s.id)) {
+        if (eraseSweepIds.has(s.id)) {
+          traceStrokeHighlight(ctx, s, camera, vw, vh, '#f43f5e', 7, 3.2);
+        } else if (selectedIds.has(s.id)) {
           traceStrokeHighlight(ctx, s, camera, vw, vh, '#ef4444', 6, 2.8);
         } else if (previewIds.has(s.id)) {
           traceStrokeHighlight(ctx, s, camera, vw, vh, '#f59e0b', 5, 2.2);
         }
       }
+    }
+
+    if (eraserCursor && eraseMode) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(eraserCursor.sx, eraserCursor.sy, eraserCursor.r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 3]);
+      ctx.stroke();
+      ctx.restore();
     }
 
     if (dragBox) {
@@ -281,6 +335,11 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     if (activePointers.size >= 2) {
       hadMultiTouch = true;
       downInfo = null;
+      if (erasingActive) {
+        erasingActive = false;
+        eraseSweepIds.clear();
+        syncUi();
+      }
       if (dragBox) {
         dragBox = null;
         previewIds.clear();
@@ -292,6 +351,16 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     hadMultiTouch = false;
     downInfo = { x: sx, y: sy, isTouch: e.pointerType === 'touch', pointerId: e.pointerId };
 
+    if (eraseMode) {
+      e.stopImmediatePropagation();
+      stageEl.setPointerCapture(e.pointerId);
+      erasingActive = true;
+      eraseSweepIds.clear();
+      sweepEraseAt(sx, sy, e.pointerType === 'touch');
+      syncUi();
+      return;
+    }
+
     if (boxMode || e.shiftKey) {
       e.stopImmediatePropagation();
       stageEl.setPointerCapture(e.pointerId);
@@ -302,14 +371,50 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   }, true);
 
   stageEl.addEventListener('pointermove', (e) => {
+    const rect = stageEl.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    if (erasingActive && activePointers.size < 2) {
+      e.stopImmediatePropagation();
+      sweepEraseAt(sx, sy, e.pointerType === 'touch');
+      syncUi();
+      return;
+    }
+    if (eraseMode && !erasingActive && activePointers.size === 0) {
+      eraserCursor = { sx, sy, r: e.pointerType === 'touch' ? 26 : 18 };
+      renderer.scheduleDraw();
+    }
     if (!dragBox || activePointers.size >= 2) return;
     e.stopImmediatePropagation();
-    const rect = stageEl.getBoundingClientRect();
-    dragBox.x1 = e.clientX - rect.left;
-    dragBox.y1 = e.clientY - rect.top;
+    dragBox.x1 = sx;
+    dragBox.y1 = sy;
     updateBoxPreview();
     syncUi();
   }, true);
+
+  stageEl.addEventListener('pointerleave', () => {
+    if (eraserCursor && !erasingActive) {
+      eraserCursor = null;
+      renderer.scheduleDraw();
+    }
+  });
+
+  async function commitEraseSweep() {
+    const ids = Array.from(eraseSweepIds);
+    eraseSweepIds.clear();
+    erasingActive = false;
+    if (ids.length === 0) {
+      syncUi();
+      return;
+    }
+    const res = await api(`${PORTAL_BASE}/api/strokes/remove`, 'POST', { ids });
+    if (res.ok && res.data && res.data.removed.length > 0) {
+      undoStack.push(res.data.removed);
+      for (const id of res.data.removed) selectedIds.delete(id);
+      if (flaggedPanel) flaggedPanel.refresh();
+    }
+    syncUi();
+  }
 
   function finishPointer(e) {
     activePointers.delete(e.pointerId);
@@ -317,6 +422,20 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const { vw, vh } = renderer.size;
+
+    if (erasingActive) {
+      e.stopImmediatePropagation();
+      if (e.type === 'pointercancel') {
+        erasingActive = false;
+        eraseSweepIds.clear();
+        syncUi();
+      } else {
+        commitEraseSweep();
+      }
+      downInfo = null;
+      if (activePointers.size === 0) hadMultiTouch = false;
+      return;
+    }
 
     if (dragBox) {
       e.stopImmediatePropagation();
@@ -364,9 +483,23 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   stageEl.addEventListener('pointerup', finishPointer, true);
   stageEl.addEventListener('pointercancel', finishPointer, true);
 
+  if (eraseBtn) {
+    eraseBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) eraseBtn.blur();
+      eraseMode = !eraseMode;
+      if (eraseMode) boxMode = false;
+      else eraserCursor = null;
+      syncUi();
+    });
+  }
+
   boxBtn.addEventListener('click', (e) => {
     if (e.detail > 0) boxBtn.blur();
     boxMode = !boxMode;
+    if (boxMode) {
+      eraseMode = false;
+      eraserCursor = null;
+    }
     syncUi();
   });
 
@@ -397,11 +530,12 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     if (e.detail > 0) removeBtn.blur();
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
-    const res = await api('/admin/api/strokes/remove', 'POST', { ids });
+    const res = await api(`${PORTAL_BASE}/api/strokes/remove`, 'POST', { ids });
     if (res.ok && res.data && res.data.removed.length > 0) {
       undoStack.push(res.data.removed);
       selectedIds.clear();
       lastTap = null;
+      if (flaggedPanel) flaggedPanel.refresh();
       syncUi();
     }
   });
@@ -412,7 +546,7 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
     const [strokeId] = Array.from(selectedIds);
     if (pendingSession && pendingSession.strokeId === strokeId) {
       clearSessionConfirm();
-      const res = await api('/admin/api/strokes/remove', 'POST', {
+      const res = await api(`${PORTAL_BASE}/api/strokes/remove`, 'POST', {
         canvasId: canvas.id,
         bySessionOf: strokeId,
       });
@@ -420,12 +554,13 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
         undoStack.push(res.data.removed);
         selectedIds.clear();
         lastTap = null;
+        if (flaggedPanel) flaggedPanel.refresh();
         syncUi();
       }
       return;
     }
 
-    const cntRes = await api(`/admin/api/canvases/${canvas.id}/session-count/${strokeId}`);
+    const cntRes = await api(`${PORTAL_BASE}/api/canvases/${canvas.id}/session-count/${strokeId}`);
     if (!cntRes.ok || !cntRes.data) return;
     const count = cntRes.data.count;
     clearSessionConfirm();
@@ -441,7 +576,8 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   async function doUndo() {
     const batch = undoStack.pop();
     if (!batch || batch.length === 0) return;
-    await api('/admin/api/strokes/restore', 'POST', { ids: batch });
+    await api(`${PORTAL_BASE}/api/strokes/restore`, 'POST', { ids: batch });
+    if (flaggedPanel) flaggedPanel.refresh();
     syncUi();
   }
 
@@ -451,11 +587,59 @@ function attachModeration({ canvas, camera, renderer, setGlintClickEnabled, setN
   });
 
   window.addEventListener('keydown', (e) => {
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault();
       doUndo();
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      eraseMode = !eraseMode;
+      if (eraseMode) boxMode = false;
+      else eraserCursor = null;
+      syncUi();
     }
   });
+
+  if (flaggedBtn && flaggedDrawer && flaggedBody) {
+    flaggedPanel = createFlaggedPanel(flaggedBody, {
+      portalBase: PORTAL_BASE,
+      canDelete: IS_MASTER_PORTAL,
+      onJump({ x, y, z }) {
+        camera.setView(x, y, z);
+        renderer.scheduleDraw(true);
+      },
+      onDeleted(ids) {
+        if (ids && ids.length > 0) {
+          undoStack.push(ids);
+          syncUi();
+        }
+      },
+      onCounts({ hateCount, totalCount }) {
+        flaggedBtn.textContent = hateCount > 0
+          ? `Flagged (${hateCount} Hate)`
+          : totalCount > 0
+            ? `Flagged (${totalCount})`
+            : 'Flagged';
+        flaggedBtn.classList.toggle('has-hate', hateCount > 0);
+      },
+    });
+    flaggedPanel.setCanvas(canvas.id, canvas.title);
+
+    const toggleDrawer = (open) => {
+      const next = open === undefined ? flaggedDrawer.classList.contains('hidden') : open;
+      flaggedDrawer.classList.toggle('hidden', !next);
+      flaggedBtn.setAttribute('aria-pressed', String(next));
+      flaggedBtn.classList.toggle('active', next);
+      if (next) flaggedPanel.refresh();
+    };
+    flaggedBtn.addEventListener('click', () => {
+      toggleDrawer();
+      flaggedBtn.blur();
+    });
+    if (flaggedClose) {
+      flaggedClose.addEventListener('click', () => toggleDrawer(false));
+    }
+  }
 
   syncUi();
 }

@@ -8,6 +8,8 @@ import { createNotices } from './notices.js';
 import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
 import { bindNsfwToggle } from './nsfw-filter.js';
+import { findEraserHits } from './eraser.js';
+import { createEyedropperLoupe, sampleCanvasColor } from './eyedropper.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -33,12 +35,28 @@ let currentCanvas = null;
 let eventStream = null;
 let localSeq = 1;
 const ownStrokes = []; // { id, at }
+const ownStrokeIds = new Set();
+const erasingInFlight = new Set();
+let eraserCursor = null; // { sx, sy, r } | null
+const pickerLoupe = createEyedropperLoupe();
+let lastPickedColor = null;
+let lastOwnOnlyToastAt = 0;
 let meState = { ink: 1_500_000, inkMax: 1_500_000, refillPerSec: 1_500_000 / 3600, at: Date.now() };
 
 let input = null;
 const toolbar = createToolbar(toolbarWrap, {
   onToggleHand() {
     if (input) input.setHandMode(!input.handMode);
+  },
+  onToggleEraser() {
+    if (input) input.setEraserMode(!input.eraserMode);
+  },
+  onTogglePicker() {
+    if (input) input.setPickerMode(!input.pickerMode);
+  },
+  onSelectDrawTool() {
+    if (input && input.eraserMode) input.setEraserMode(false);
+    if (input && input.pickerMode) input.setPickerMode(false);
   },
   onUndo() {
     handleUndo();
@@ -98,7 +116,10 @@ function tickInkMeter() {
 
 function pruneOwnStrokes() {
   const cutoff = Date.now() - UNDO_WINDOW_MS;
-  while (ownStrokes.length > 0 && ownStrokes[0].at < cutoff) ownStrokes.shift();
+  while (ownStrokes.length > 0 && ownStrokes[0].at < cutoff) {
+    const expired = ownStrokes.shift();
+    ownStrokeIds.delete(expired.id);
+  }
   const canUndo = Boolean(currentCanvas && currentCanvas.state === 'open' && ownStrokes.length > 0);
   toolbar.setUndoEnabled(canUndo);
 }
@@ -157,7 +178,11 @@ renderer.setContrastHandler(updateAdaptiveContrast);
 function applyCanvas(canvas) {
   const switched = !currentCanvas || !canvas || currentCanvas.id !== canvas.id;
   currentCanvas = canvas;
-  if (switched) ownStrokes.length = 0;
+  if (switched) {
+    ownStrokes.length = 0;
+    ownStrokeIds.clear();
+    erasingInFlight.clear();
+  }
   const isOpen = Boolean(canvas && canvas.state === 'open');
   emptyEl.classList.toggle('hidden', Boolean(canvas));
   toolbar.setVisible(isOpen);
@@ -180,7 +205,11 @@ async function handleStrokeComplete(payload) {
   if (res.ok && res.data && res.data.stroke) {
     renderer.confirmOptimistic(localId, res.data.stroke);
     ownStrokes.push({ id: res.data.stroke.id, at: Date.now() });
-    if (ownStrokes.length > 100) ownStrokes.shift();
+    ownStrokeIds.add(res.data.stroke.id);
+    if (ownStrokes.length > 100) {
+      const oldest = ownStrokes.shift();
+      ownStrokeIds.delete(oldest.id);
+    }
     pruneOwnStrokes();
   } else {
     renderer.rejectOptimistic(localId);
@@ -195,6 +224,7 @@ async function handleUndo() {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   pruneOwnStrokes();
   const entry = ownStrokes.pop();
+  if (entry) ownStrokeIds.delete(entry.id);
   pruneOwnStrokes();
   if (!entry) return;
   const res = await deleteStroke(entry.id);
@@ -203,6 +233,70 @@ async function handleUndo() {
     if (res.data && res.data.me) updateMe(res.data.me);
   } else if (res.data && res.data.error) {
     showToast(res.data.error);
+  }
+}
+
+renderer.setOverlayDraw((ctx) => {
+  if (!eraserCursor) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(eraserCursor.sx, eraserCursor.sy, eraserCursor.r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
+  ctx.fill();
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = 'rgba(244, 63, 94, 0.85)';
+  ctx.setLineDash([4, 3]);
+  ctx.stroke();
+  ctx.restore();
+});
+
+async function eraseOwnStrokeById(id) {
+  if (erasingInFlight.has(id)) return;
+  erasingInFlight.add(id);
+  const res = await deleteStroke(id);
+  erasingInFlight.delete(id);
+  if (res.ok) {
+    ownStrokeIds.delete(id);
+    const idx = ownStrokes.findIndex((o) => o.id === id);
+    if (idx >= 0) ownStrokes.splice(idx, 1);
+    pruneOwnStrokes();
+    renderer.onRemove([id], null);
+    if (res.data && res.data.me) updateMe(res.data.me);
+  } else if (res.status === 403 || res.status === 404) {
+    ownStrokeIds.delete(id);
+    const idx = ownStrokes.findIndex((o) => o.id === id);
+    if (idx >= 0) ownStrokes.splice(idx, 1);
+    pruneOwnStrokes();
+    if (res.data && res.data.error) showToast(res.data.error, 2600);
+  }
+}
+
+function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
+  const radiusPx = isTouch ? 24 : 16;
+  eraserCursor = { sx, sy, r: radiusPx };
+  renderer.scheduleDraw();
+  if (!currentCanvas || currentCanvas.state !== 'open') return;
+  pruneOwnStrokes();
+  const strokes = renderer.getLoadedStrokes();
+  const ownHits = findEraserHits(
+    strokes,
+    wx,
+    wy,
+    camera.zoom,
+    radiusPx,
+    (s) => ownStrokeIds.has(s.id) && !erasingInFlight.has(s.id),
+  );
+  if (ownHits.length > 0) {
+    for (const h of ownHits) eraseOwnStrokeById(h.id);
+    return;
+  }
+  if (isStart) {
+    const anyHits = findEraserHits(strokes, wx, wy, camera.zoom, radiusPx);
+    const now = Date.now();
+    if (anyHits.length > 0 && now - lastOwnOnlyToastAt > 3000) {
+      lastOwnOnlyToastAt = now;
+      showToast('You can only erase your own recent marks.', 2600);
+    }
   }
 }
 
@@ -215,6 +309,47 @@ input = createInput(stageEl, camera, renderer, {
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onStepSize: (dir) => toolbar.stepSize(dir),
   onHandChange: (active) => toolbar.setHandActive(active),
+  onEraserChange: (active) => {
+    toolbar.setEraserActive(active);
+    if (!active && eraserCursor) {
+      eraserCursor = null;
+      renderer.scheduleDraw();
+    }
+  },
+  onPickerChange: (active) => {
+    toolbar.setPickerActive(active);
+    if (!active) {
+      lastPickedColor = null;
+      pickerLoupe.hide();
+    }
+  },
+  onPickPreview(sx, sy, isTouch) {
+    const color = sampleCanvasColor(stageEl, sx, sy) || toolbar.getState().color;
+    lastPickedColor = color;
+    pickerLoupe.show(sx, sy, color, isTouch);
+  },
+  onPickCommit(sx, sy) {
+    const color = sampleCanvasColor(stageEl, sx, sy) || lastPickedColor;
+    lastPickedColor = null;
+    pickerLoupe.hide();
+    if (color) toolbar.setColor(color);
+    if (input) input.setPickerMode(false);
+  },
+  onPickCancel() {
+    lastPickedColor = null;
+    pickerLoupe.hide();
+  },
+  onEraseHover(sx, sy, isTouch) {
+    eraserCursor = sx == null ? null : { sx, sy, r: isTouch ? 24 : 16 };
+    renderer.scheduleDraw();
+  },
+  onEraseMove: handleEraseMove,
+  onEraseEnd() {
+    if (eraserCursor && (!input || !input.eraserMode)) {
+      eraserCursor = null;
+      renderer.scheduleDraw();
+    }
+  },
   onCameraChange() {
     updateZoomHint();
     if (coordsHud) coordsHud.sync();

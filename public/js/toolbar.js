@@ -73,6 +73,14 @@ export function createToolbar(containerEl, opts) {
   colorDot.className = 'color-dot';
   colorBtn.appendChild(colorDot);
 
+  const pickerBtn = document.createElement('button');
+  pickerBtn.type = 'button';
+  pickerBtn.className = 'tb-btn';
+  pickerBtn.append(makeIcon('M14.5 3.5l2 2-1.8 1.8 1 1-1.2 1.2-1-1-5.8 5.8-3.2.7.7-3.2 5.8-5.8-1-1 1.2-1.2 1 1 1.8-1.8z'));
+  pickerBtn.setAttribute('aria-label', 'Pick color from canvas');
+  pickerBtn.setAttribute('aria-pressed', 'false');
+  pickerBtn.title = 'Pick color from canvas (I)';
+
   const sizeWrap = document.createElement('label');
   sizeWrap.className = 'size-wrap';
   sizeWrap.title = 'Brush size';
@@ -92,6 +100,14 @@ export function createToolbar(containerEl, opts) {
   undoBtn.append(makeIcon('M7 7L3.5 10.5 7 14M4 10.5h7.5a4 4 0 010 8H9'), document.createTextNode('Undo'));
   undoBtn.disabled = true;
   undoBtn.setAttribute('aria-label', 'Undo last stroke');
+
+  const eraserBtn = document.createElement('button');
+  eraserBtn.type = 'button';
+  eraserBtn.className = 'tb-btn';
+  eraserBtn.append(makeIcon('M12.5 4.5l4 4-6.5 6.5H6l-2.5-2.5 9-8zM8 15h8.5'), document.createTextNode('Erase'));
+  eraserBtn.setAttribute('aria-label', 'Erase your own recent marks');
+  eraserBtn.setAttribute('aria-pressed', 'false');
+  eraserBtn.title = 'Erase your own recent marks (E)';
 
   const handBtn = document.createElement('button');
   handBtn.type = 'button';
@@ -120,7 +136,7 @@ export function createToolbar(containerEl, opts) {
   inkPct.textContent = '100%';
   inkMeter.append(inkLabel, inkTrack, inkPct);
 
-  bar.append(brushBtn, colorBtn, sizeWrap, undoBtn, handBtn, inkMeter);
+  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, eraserBtn, undoBtn, handBtn, inkMeter);
 
   const popover = document.createElement('div');
   popover.className = 'popover ui-adaptive hidden';
@@ -183,6 +199,7 @@ export function createToolbar(containerEl, opts) {
         btn.append(label, sample);
         btn.addEventListener('click', () => {
           state.brush = b.id;
+          if (opts.onSelectDrawTool) opts.onSelectDrawTool();
           closePanel();
         });
         grid.appendChild(btn);
@@ -281,9 +298,18 @@ export function createToolbar(containerEl, opts) {
 
   brushBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePanel('brushes'); });
   colorBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePanel('color'); });
+  pickerBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) pickerBtn.blur();
+    if (openPanel) closePanel();
+    if (opts.onTogglePicker) opts.onTogglePicker();
+  });
   sizeInput.addEventListener('input', () => {
     state.size = Number(sizeInput.value);
     syncLabels();
+  });
+  eraserBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) eraserBtn.blur();
+    if (opts.onToggleEraser) opts.onToggleEraser();
   });
   undoBtn.addEventListener('click', (e) => {
     if (e.detail > 0) undoBtn.blur();
@@ -305,6 +331,21 @@ export function createToolbar(containerEl, opts) {
       const on = Boolean(active);
       handBtn.classList.toggle('active', on);
       handBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    },
+    setEraserActive(active) {
+      const on = Boolean(active);
+      eraserBtn.classList.toggle('active', on);
+      eraserBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    },
+    setPickerActive(active) {
+      const on = Boolean(active);
+      pickerBtn.classList.toggle('active', on);
+      pickerBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    },
+    setColor(hex) {
+      if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+      selectColor(hex);
+      if (openPanel === 'color') renderColorPanel();
     },
     setUndoEnabled(enabled) { undoBtn.disabled = !enabled; },
     setInkRatio(ratio) {

@@ -551,7 +551,8 @@ export function detectAnatomicalPairCluster(feats) {
       }
       if (enclosedByHead || hasMouthArc) continue;
 
-      // Evidence 1: each dome contains a single centered small dot/areola (not a face or speech bubble full of strokes)
+      // Detailed breasts require genuine anatomical inner detail (centered nipple/areola marks
+      // inside BOTH domes, not simple bare outlines/curves and not faces/speech bubbles full of strokes).
       let aInner = 0;
       let bInner = 0;
       let aInsideTotal = 0;
@@ -567,15 +568,8 @@ export function detectAnatomicalPairCluster(feats) {
         if (Math.hypot(f.cx - a.cx, f.cy - a.cy) <= a.extent * 0.34) aInner++;
         if (Math.hypot(f.cx - b.cx, f.cy - b.cy) <= b.extent * 0.34) bInner++;
       }
-      if (aInner >= 1 && bInner >= 1 && aInsideTotal <= 2 && bInsideTotal <= 2) {
-        const score = Math.min(0.95, 0.8 + boost);
-        if (score > best) best = score;
-        continue;
-      }
-
-      // Evidence 2: touching skin-tone domes with central vertical cleavage cleft
-      if (dist <= avgExt * 1.15 && (a.skinTone || b.skinTone)) {
-        const score = Math.min(0.88, 0.72 + boost);
+      if (aInner >= 1 && bInner >= 1 && aInsideTotal <= 3 && bInsideTotal <= 3) {
+        const score = Math.min(0.95, 0.82 + boost);
         if (score > best) best = score;
       }
     }

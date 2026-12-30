@@ -1,4 +1,8 @@
-// Master Mission Control logic (served only to authenticated master).
+// Master Mission Control logic (served only to authenticated master at /master or /admin).
+
+import { createFlaggedPanel } from './flagged-panel.js';
+
+const PORTAL_BASE = window.location.pathname.startsWith('/master') ? '/master' : '/admin';
 
 const deckStack = document.getElementById('deck-stack');
 const statusBanner = document.getElementById('status-banner');
@@ -26,11 +30,32 @@ const newClosesInput = document.getElementById('new-closes');
 const rowsEl = document.getElementById('canvas-rows');
 const canvasCountEl = document.getElementById('canvas-count');
 const logoutBtn = document.getElementById('logout-btn');
+const flaggedCanvasSelect = document.getElementById('flagged-canvas-select');
+const flaggedMount = document.getElementById('master-flagged-panel');
+const modInviteForm = document.getElementById('mod-invite-form');
+const modInviteLabel = document.getElementById('mod-invite-label');
+const modInviteOutput = document.getElementById('mod-invite-output');
+const modInviteUrl = document.getElementById('mod-invite-url');
+const modInviteCopy = document.getElementById('mod-invite-copy');
+const modInvitesList = document.getElementById('mod-invites-list');
+const modAccountsList = document.getElementById('mod-accounts-list');
 
 let currentOpen = null;
+let allCanvases = [];
 let selectedDuration = 'none';
 let closeArmed = false;
 let closeArmTimer = 0;
+
+const flaggedPanel = flaggedMount
+  ? createFlaggedPanel(flaggedMount, {
+    portalBase: PORTAL_BASE,
+    canDelete: true,
+    onDeleted(ids) {
+      setBanner(`Deleted ${ids.length} flagged mark${ids.length === 1 ? '' : 's'}.`);
+      refresh();
+    },
+  })
+  : null;
 
 async function api(url, method = 'GET', body) {
   const headers = {};
@@ -123,19 +148,108 @@ function resolveDeployClosesAt() {
   return Number.isFinite(ms) && ms > 0 ? Date.now() + ms : null;
 }
 
+async function refreshModerators() {
+  if (!modAccountsList || !modInvitesList) return;
+  const res = await api(`${PORTAL_BASE}/api/moderators`);
+  if (!res.ok || !res.data) return;
+  const { moderators = [], invites = [] } = res.data;
+
+  modInvitesList.textContent = '';
+  if (invites.length > 0) {
+    const h = document.createElement('p');
+    h.className = 'field-lbl';
+    h.textContent = `Pending One-Time Invites (${invites.length})`;
+    modInvitesList.appendChild(h);
+    for (const inv of invites) {
+      const row = document.createElement('div');
+      row.className = 'mod-list-row';
+      const info = document.createElement('span');
+      info.textContent = `${inv.label || 'Unnamed invite'} · expires ${formatDate(inv.expiresAt)}`;
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'admin-btn secondary sm';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.addEventListener('click', async () => {
+        await api(`${PORTAL_BASE}/api/moderators/invites/${inv.tokenHash}/cancel`, 'POST', {});
+        refreshModerators();
+      });
+      row.append(info, cancelBtn);
+      modInvitesList.appendChild(row);
+    }
+  }
+
+  modAccountsList.textContent = '';
+  const heading = document.createElement('p');
+  heading.className = 'field-lbl';
+  heading.textContent = `Moderator Accounts (${moderators.filter((m) => !m.revokedAt).length} active)`;
+  modAccountsList.appendChild(heading);
+
+  if (moderators.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'card-hint';
+    empty.textContent = 'No moderators appointed yet. Generate a one-time link above to add one.';
+    modAccountsList.appendChild(empty);
+    return;
+  }
+
+  for (const mod of moderators) {
+    const row = document.createElement('div');
+    row.className = 'mod-list-row';
+    const info = document.createElement('span');
+    const nameEl = document.createElement('strong');
+    nameEl.textContent = mod.username;
+    const meta = document.createElement('span');
+    meta.className = 'card-hint';
+    meta.textContent = mod.revokedAt
+      ? ` · Revoked ${formatDate(mod.revokedAt)}`
+      : ` · Added ${formatDate(mod.createdAt)}`;
+    info.append(nameEl, meta);
+    row.appendChild(info);
+
+    if (!mod.revokedAt) {
+      const revBtn = document.createElement('button');
+      revBtn.type = 'button';
+      revBtn.className = 'admin-btn danger sm';
+      revBtn.textContent = 'Revoke';
+      revBtn.addEventListener('click', async () => {
+        await api(`${PORTAL_BASE}/api/moderators/${mod.id}/revoke`, 'POST', {});
+        setBanner(`Revoked moderator "${mod.username}".`);
+        refreshModerators();
+      });
+      row.appendChild(revBtn);
+    }
+    modAccountsList.appendChild(row);
+  }
+}
+
 async function refresh() {
-  const res = await api('/admin/api/overview');
+  const res = await api(`${PORTAL_BASE}/api/overview`);
   if (!res.ok || !res.data) {
     setBanner('Could not load dashboard.', { isError: true });
     return;
   }
   const { openCanvas, canvases, strokesToday } = res.data;
   currentOpen = openCanvas;
+  allCanvases = canvases || [];
   resetCloseArm();
 
   deckStack.classList.toggle('no-active', !openCanvas);
   marksTodayEl.textContent = Number(strokesToday || 0).toLocaleString('en-US');
   canvasCountEl.textContent = `${canvases.length} total`;
+
+  if (flaggedCanvasSelect && flaggedPanel) {
+    const prevId = Number(flaggedCanvasSelect.value) || (openCanvas ? openCanvas.id : canvases[0]?.id || 0);
+    flaggedCanvasSelect.textContent = '';
+    for (const c of canvases) {
+      const opt = document.createElement('option');
+      opt.value = String(c.id);
+      opt.textContent = `${c.title} (${c.state === 'open' ? 'Live' : 'Closed'})`;
+      if (c.id === prevId) opt.selected = true;
+      flaggedCanvasSelect.appendChild(opt);
+    }
+    const sel = canvases.find((c) => c.id === Number(flaggedCanvasSelect.value)) || canvases[0];
+    if (sel) flaggedPanel.setCanvas(sel.id, sel.title);
+  }
 
   if (openCanvas) {
     const pct = (openCanvas.fillRatio * 100).toFixed(1);
@@ -145,7 +259,7 @@ async function refresh() {
     activeFillEl.textContent = `${pct}% (${formatBytesMb(openCanvas.bytes)})`;
     fillBarInner.style.width = `${Math.min(100, openCanvas.fillRatio * 100)}%`;
     schedInput.value = toDatetimeLocal(openCanvas.closesAt);
-    moderateOpenLink.href = `/admin/canvas/${openCanvas.id}`;
+    moderateOpenLink.href = `${PORTAL_BASE}/canvas/${openCanvas.id}`;
     openControls.classList.remove('hidden');
     deployWarn.textContent = `Deploying a new canvas closes "${openCanvas.title}" and archives it in the Gallery.`;
     deployWarn.classList.remove('hidden');
@@ -182,7 +296,7 @@ async function refresh() {
 
     const tdAct = document.createElement('td');
     const modLink = document.createElement('a');
-    modLink.href = `/admin/canvas/${c.id}`;
+    modLink.href = `${PORTAL_BASE}/canvas/${c.id}`;
     modLink.textContent = 'Moderate';
     tdAct.appendChild(modLink);
     if (c.state === 'closed') {
@@ -196,6 +310,7 @@ async function refresh() {
     tr.append(tdTitle, tdState, tdMarks, tdFill, tdStart, tdAct);
     rowsEl.appendChild(tr);
   }
+  refreshModerators();
 }
 
 presetsWrap.addEventListener('click', (e) => {
@@ -222,7 +337,7 @@ startForm.addEventListener('submit', async (e) => {
   }
   const shouldOpen = e.submitter?.dataset.open === '1';
   const closesAt = resolveDeployClosesAt();
-  const res = await api('/admin/api/canvases', 'POST', { title, closesAt });
+  const res = await api(`${PORTAL_BASE}/api/canvases`, 'POST', { title, closesAt });
   if (!res.ok) {
     setBanner(res.data?.error || 'Failed to deploy canvas.', { isError: true });
     return;
@@ -255,7 +370,7 @@ schedForm.addEventListener('submit', async (e) => {
     setBanner('Pick a future closing time.', { isError: true });
     return;
   }
-  const res = await api(`/admin/api/canvases/${currentOpen.id}`, 'PATCH', { closesAt });
+  const res = await api(`${PORTAL_BASE}/api/canvases/${currentOpen.id}`, 'PATCH', { closesAt });
   if (!res.ok) {
     setBanner(res.data?.error || 'Could not save closing time.', { isError: true });
     return;
@@ -266,7 +381,7 @@ schedForm.addEventListener('submit', async (e) => {
 
 clearSchedBtn.addEventListener('click', async () => {
   if (!currentOpen) return;
-  const res = await api(`/admin/api/canvases/${currentOpen.id}`, 'PATCH', { closesAt: null });
+  const res = await api(`${PORTAL_BASE}/api/canvases/${currentOpen.id}`, 'PATCH', { closesAt: null });
   if (!res.ok) {
     setBanner(res.data?.error || 'Could not remove timer.', { isError: true });
     return;
@@ -285,7 +400,7 @@ closeNowBtn.addEventListener('click', async () => {
     return;
   }
   resetCloseArm();
-  const res = await api(`/admin/api/canvases/${currentOpen.id}/close`, 'POST', {});
+  const res = await api(`${PORTAL_BASE}/api/canvases/${currentOpen.id}/close`, 'POST', {});
   if (!res.ok) {
     setBanner(res.data?.error || 'Could not close canvas.', { isError: true });
     return;
@@ -294,8 +409,46 @@ closeNowBtn.addEventListener('click', async () => {
   refresh();
 });
 
+if (flaggedCanvasSelect && flaggedPanel) {
+  flaggedCanvasSelect.addEventListener('change', () => {
+    const c = allCanvases.find((x) => x.id === Number(flaggedCanvasSelect.value));
+    if (c) flaggedPanel.setCanvas(c.id, c.title);
+  });
+}
+
+if (modInviteForm) {
+  modInviteForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const label = modInviteLabel ? modInviteLabel.value.trim() : '';
+    const res = await api(`${PORTAL_BASE}/api/moderators/invite`, 'POST', { label, expiresInHours: 24 });
+    if (!res.ok || !res.data) {
+      setBanner(res.data?.error || 'Could not create invite.', { isError: true });
+      return;
+    }
+    const fullUrl = `${window.location.origin}${res.data.invitePath}`;
+    if (modInviteUrl) modInviteUrl.textContent = fullUrl;
+    if (modInviteOutput) modInviteOutput.classList.remove('hidden');
+    if (modInviteLabel) modInviteLabel.value = '';
+    setBanner('One-time moderator invite link ready (expires in 24h).');
+    refreshModerators();
+  });
+}
+
+if (modInviteCopy && modInviteUrl) {
+  modInviteCopy.addEventListener('click', async () => {
+    const url = modInviteUrl.textContent || '';
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setBanner('Copied one-time moderator invite link.');
+    } catch {
+      setBanner(`Invite link: ${url}`);
+    }
+  });
+}
+
 logoutBtn.addEventListener('click', async () => {
-  await api('/admin/logout', 'POST', {});
+  await api(`${PORTAL_BASE}/logout`, 'POST', {});
   window.location.href = '/';
 });
 

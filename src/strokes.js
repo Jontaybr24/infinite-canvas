@@ -26,6 +26,7 @@ export function formatPublicStroke(row) {
     q: row.q,
     pts: ptsB64,
   };
+  if (row.created_at != null) out.t = row.created_at;
   if (row.cover) out.cover = row.cover;
   return out;
 }
@@ -178,6 +179,7 @@ export function addStroke(dbCtx, opts) {
         oy: parsed.oy,
         q: parsed.q,
         pts: parsed.ptsB64,
+        t: nowMs,
       },
       bbox: { minx: parsed.minx, maxx: parsed.maxx, miny: parsed.miny, maxy: parsed.maxy },
       canvas: updatedCanvas,
