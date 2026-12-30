@@ -587,24 +587,26 @@ function matchWordsInRow(row, words, requireBoundary) {
       }
 
       const minLetter = len <= 3 ? 0.72 : 0.56;
-      const minAvg = len <= 3 ? 0.78 : 0.66;
+      const minAvg = len <= 3 ? 0.78 : 0.67;
       const maxGapToTop = len <= 3 ? 0.06 : 0.14;
       let sum = 0;
+      let exactTopCount = 0;
       let ok = true;
       for (let k = 0; k < len; k++) {
         const g = row[start + k];
         const targetCh = word[k];
         const cls = g.cls;
         const sc = cls.scores ? (cls.scores[targetCh] ?? 0) : (cls.ch === targetCh ? cls.score : 0);
+        if (cls.ch === targetCh) exactTopCount++;
         if (sc < minLetter || (cls.ch !== targetCh && cls.score - sc > maxGapToTop)) {
           ok = false;
           break;
         }
         sum += sc;
       }
-      if (!ok) continue;
+      if (!ok || exactTopCount < 1) continue;
       const avg = sum / len;
-      if (avg < minAvg) continue;
+      if (avg < (exactTopCount < 2 ? Math.max(minAvg, 0.73) : minAvg)) continue;
 
       // Expand to cover the whole connected word on the row so prefixes like FUCK inside FUCKER hide cleanly
       // without grabbing unrelated neighboring drawings.

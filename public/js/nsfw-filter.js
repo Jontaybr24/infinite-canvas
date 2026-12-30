@@ -114,8 +114,9 @@ function clusterByScaleAndSpace(items) {
       || (o.minx >= it.minx && o.maxx <= it.maxx && o.miny >= it.miny && o.maxy <= it.maxy);
     const extRatio = Math.max(it.extent, o.extent) / Math.max(Math.min(it.extent, o.extent), 1e-6);
     if (!contained && !it.isDot && !o.isDot && extRatio > 14) return;
-    let pairPad = Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4)
-      + Math.max(it.width, o.width) * 1.25;
+    let pairPad = extRatio <= 4.5
+      ? Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4) + Math.min(it.width, o.width) * 1.5
+      : Math.min(it.extent, o.extent) * 0.45 + Math.min(it.width, o.width) * 1.5;
     if (it.isDot || o.isDot) {
       pairPad = Math.max(pairPad, Math.max(it.extent, o.extent) * 0.85);
     }
