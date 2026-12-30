@@ -4,6 +4,29 @@
 const LIVE_STROKE_WINDOW_MS = 5 * 60 * 1000;
 const ACTIVE_15M_MS = 15 * 60 * 1000;
 const SESSION_GAP_MS = 30 * 60 * 1000;
+const WINDOW_CACHE_BUCKET_MS = 10_000;
+const MAX_CACHE_ENTRIES = 16;
+
+// Per-dbCtx caches avoid re-scanning 150k+ stroke canvases on every 15 s dashboard poll.
+const statsCacheByDb = new WeakMap();
+
+function getCache(dbCtx) {
+  let c = statsCacheByDb.get(dbCtx);
+  if (!c) {
+    c = { canvas: new Map(), window: new Map() };
+    statsCacheByDb.set(dbCtx, c);
+  }
+  return c;
+}
+
+function setBounded(map, key, val) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > MAX_CACHE_ENTRIES) {
+    const first = map.keys().next().value;
+    map.delete(first);
+  }
+}
 
 function countReturning(rows) {
   // Track distinct sessions or >= 30-min return gaps per anonymous painter key
@@ -78,55 +101,81 @@ export function computeDrawingStats(dbCtx, events, { canvasId = null, range = '2
   const startOfDay = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   const todayRows = dbCtx.stmts.listRecentActivePainters.all(startOfDay);
 
-  let canvasUnique = 0;
-  let canvasReturning = 0;
-  let totalInk = 0;
-  let totalStrokes = 0;
-  const brushCounts = new Map();
-  const faceCounts = new Map();
-  let canvasRows = [];
+  const cache = getCache(dbCtx);
+  let canvasSummary = {
+    canvasUnique: 0,
+    canvasReturning: 0,
+    totalInk: 0,
+    totalStrokes: 0,
+    topBrushes: [],
+    faces: [],
+    canvasSeries: [],
+  };
 
   if (root) {
-    canvasRows = dbCtx.stmts.loadCanvasStatsRows.all(root.id, root.id);
-    const ret = countReturning(canvasRows);
-    canvasUnique = ret.unique;
-    canvasReturning = ret.returning;
-    totalStrokes = canvasRows.length;
-    for (let i = 0; i < canvasRows.length; i++) {
-      const r = canvasRows[i];
-      totalInk += Number(r.ink || 0);
-      brushCounts.set(r.brush, (brushCounts.get(r.brush) || 0) + 1);
-      const fk = r.face || 'origin';
-      let fAgg = faceCounts.get(fk);
-      if (!fAgg) { fAgg = { face: r.face || null, strokes: 0, ink: 0, painters: new Set() }; faceCounts.set(fk, fAgg); }
-      fAgg.strokes += 1;
-      fAgg.ink += Number(r.ink || 0);
-      fAgg.painters.add(r.pk);
+    const cKey = `${root.id}:${root.rev || 0}:${root.total_strokes || 0}:${root.total_bytes || 0}`;
+    const hit = cache.canvas.get(cKey);
+    if (hit) {
+      canvasSummary = hit;
+    } else {
+      const canvasRows = dbCtx.stmts.loadCanvasStatsRows.all(root.id, root.id);
+      const ret = countReturning(canvasRows);
+      let totalInk = 0;
+      const brushCounts = new Map();
+      const faceCounts = new Map();
+      for (let i = 0; i < canvasRows.length; i++) {
+        const r = canvasRows[i];
+        totalInk += Number(r.ink || 0);
+        brushCounts.set(r.brush, (brushCounts.get(r.brush) || 0) + 1);
+        const fk = r.face || 'origin';
+        let fAgg = faceCounts.get(fk);
+        if (!fAgg) { fAgg = { face: r.face || null, strokes: 0, ink: 0, painters: new Set() }; faceCounts.set(fk, fAgg); }
+        fAgg.strokes += 1;
+        fAgg.ink += Number(r.ink || 0);
+        fAgg.painters.add(r.pk);
+      }
+      let canvasSeries = [];
+      if (canvasRows.length > 0) {
+        const minAt = canvasRows[0].created_at;
+        const maxAt = Math.max(minAt + 60_000, canvasRows[canvasRows.length - 1].created_at);
+        canvasSeries = buildBuckets(canvasRows, minAt, maxAt, 28);
+      }
+      canvasSummary = {
+        canvasUnique: ret.unique,
+        canvasReturning: ret.returning,
+        totalInk: Math.round(totalInk),
+        totalStrokes: canvasRows.length,
+        topBrushes: Array.from(brushCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 6)
+          .map(([brush, strokes]) => ({ brush, strokes })),
+        faces: Array.from(faceCounts.values())
+          .sort((a, b) => b.strokes - a.strokes)
+          .slice(0, 12)
+          .map((f) => ({ face: f.face, strokes: f.strokes, ink: Math.round(f.ink), painters: f.painters.size })),
+        canvasSeries,
+      };
+      setBounded(cache.canvas, cKey, canvasSummary);
     }
   }
 
   let series = [];
-  if (cleanRange === 'canvas' && canvasRows.length > 0) {
-    const minAt = canvasRows[0].created_at;
-    const maxAt = Math.max(minAt + 60_000, canvasRows[canvasRows.length - 1].created_at);
-    series = buildBuckets(canvasRows, minAt, maxAt, 28);
+  if (cleanRange === 'canvas') {
+    series = canvasSummary.canvasSeries;
   } else {
-    const winMs = cleanRange === '7d' ? 7 * 86_400_000 : 86_400_000;
-    const count = cleanRange === '7d' ? 28 : 24;
-    const startMs = nowMs - winMs;
-    const winRows = dbCtx.stmts.loadWindowStatsRows.all(startMs);
-    series = buildBuckets(winRows, startMs, nowMs, count);
+    const winKey = `${cleanRange}:${Math.floor(nowMs / WINDOW_CACHE_BUCKET_MS)}:${root ? `${root.id}:${root.rev || 0}:${root.total_strokes || 0}` : 'none'}`;
+    const hitWin = cache.window.get(winKey);
+    if (hitWin) {
+      series = hitWin;
+    } else {
+      const winMs = cleanRange === '7d' ? 7 * 86_400_000 : 86_400_000;
+      const count = cleanRange === '7d' ? 28 : 24;
+      const startMs = nowMs - winMs;
+      const winRows = dbCtx.stmts.loadWindowStatsRows.all(startMs);
+      series = buildBuckets(winRows, startMs, nowMs, count);
+      setBounded(cache.window, winKey, series);
+    }
   }
-
-  const topBrushes = Array.from(brushCounts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
-    .map(([brush, strokes]) => ({ brush, strokes }));
-
-  const faces = Array.from(faceCounts.values())
-    .sort((a, b) => b.strokes - a.strokes)
-    .slice(0, 12)
-    .map((f) => ({ face: f.face, strokes: f.strokes, ink: Math.round(f.ink), painters: f.painters.size }));
 
   return {
     nowMs,
@@ -137,12 +186,12 @@ export function computeDrawingStats(dbCtx, events, { canvasId = null, range = '2
     connectedViewers: events ? events.size : 0,
     active15m: active15mRows.length,
     uniqueToday: todayRows.length,
-    canvasUniquePainters: canvasUnique,
-    canvasReturningPainters: canvasReturning,
-    totalInk: Math.round(totalInk),
-    totalStrokes,
+    canvasUniquePainters: canvasSummary.canvasUnique,
+    canvasReturningPainters: canvasSummary.canvasReturning,
+    totalInk: canvasSummary.totalInk,
+    totalStrokes: canvasSummary.totalStrokes,
     inkOverTime: series,
-    topBrushes,
-    faces,
+    topBrushes: canvasSummary.topBrushes,
+    faces: canvasSummary.faces,
   };
 }

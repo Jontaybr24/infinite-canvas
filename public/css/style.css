@@ -1705,37 +1705,7 @@ body.matrix-blue {
     padding: 0 7px 0 9px;
     font-size: 10px;
   }
-  .coords-face {
-  display: inline-flex;
-  align-items: center;
-  min-height: 36px;
-  padding: 0 10px 0 12px;
-  border-right: 1px solid rgba(148, 163, 184, 0.28);
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--violet-strong);
-  white-space: nowrap;
-}
-
-.on-dark .coords-face {
-  color: var(--violet);
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.coords-readout {
+  .coords-readout {
     padding: 0 10px;
     gap: 7px;
     font-size: 11px;
@@ -1793,16 +1763,41 @@ body.matrix-blue {
     top: 64px;
   }
   .top-left-stack {
-    max-width: calc(100vw - 148px);
+    max-width: calc(100vw - 172px);
   }
   .top-nav {
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 6px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    max-width: min(176px, calc(100vw - 176px));
+    gap: 5px;
   }
   .nav-link {
-    padding: 0 12px;
+    padding: 0 10px;
+    min-width: 44px;
+    min-height: 44px;
     font-size: 11px;
+    letter-spacing: 0.04em;
+  }
+  .account-pop {
+    top: 64px;
+    z-index: 42;
+  }
+  .contrib-drawer {
+    top: 64px;
+    z-index: 40;
+  }
+  .contrib-close-btn,
+  .contrib-tab,
+  .contrib-jump-btn,
+  .account-inp,
+  .account-sm-btn,
+  .account-bm-del {
+    min-height: 44px;
+  }
+  .account-bm-del {
+    min-width: 44px;
   }
 }
 

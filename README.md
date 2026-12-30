@@ -28,7 +28,11 @@ Run the test suite:
 npm test
 ```
 
-Open `http://localhost:3000/` for the live canvas, `/gallery` for completed canvases, and `/admin/login` to start or manage canvases.
+Open `http://localhost:3000/` for the live canvas, `/gallery` for completed canvases & contributor attribution, `/whats-new` for user-facing patch notes, `/login` for optional accounts & bookmarks, `/master/login` to manage canvases/moderators/posts, and `/mod/login` for moderators.
+
+### Install as a Web App (PWA)
+
+Infinite Canvas ships with a Web App Manifest (`/manifest.webmanifest`), PNG app icons (`/icons/icon-192.png`, `/icons/icon-512.png`), and a network-first static shell Service Worker (`/sw.js`). On supported desktop and mobile browsers, click **Install App** in the top-right bar or use the browser's **Add to Home Screen / Install** menu.
 
 ## Environment variables
 
@@ -98,4 +102,5 @@ Keep `data/secret.key` alongside backups if you want existing visitor sessions a
 - **Mouse**: drag to draw, wheel to zoom at cursor, Space / middle / right drag to pan
 - **Touch**: one finger draws, two fingers pan and pinch-zoom
 - **Trackpad**: scroll pans, pinch (`Ctrl` + wheel) zooms
-- **Shortcuts**: `B` brushes, `[` `]` size, `Ctrl+Z` undo, `H` hand tool, `0` home view, `+` / `-` zoom
+- **3D Turning Solids**: click **Shape** in the toolbar (or drag the bottom-right solid handle) to turn between Flat, Cube (6), Octahedron (8), Dodecahedron (12), and Icosahedron (20) faces; while lifted, drag to spin, `Shift` + drag or two-finger twist to roll, wheel to zoom, click a face to land, `Arrow` keys turn 15°, `Enter` lands, `Esc` returns
+- **Shortcuts**: `B` brushes, `E` eraser, `I` eyedropper, `L` lock size, `T` lift/land 3D solid, `[` `]` size, `Ctrl+Z` undo, `H` hand tool, `0` home view, `+` / `-` zoom

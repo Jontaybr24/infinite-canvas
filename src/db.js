@@ -227,6 +227,10 @@ export function openDb(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_painter
       ON strokes(canvas_id, painter_key) WHERE removed_at IS NULL
   `);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_strokes_created
+      ON strokes(created_at) WHERE removed_at IS NULL
+  `);
 
   const stmts = {
     // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly)
