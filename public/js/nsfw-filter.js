@@ -15,6 +15,7 @@ const DETECTION_THRESHOLD = 0.72;
 export function loadNsfwFilterPref(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
   try {
     if (!storage) return true;
+    if (storage.getItem('ic_age_verified') === 'under18') return true;
     const raw = storage.getItem(NSFW_STORAGE_KEY);
     if (raw === 'off' || raw === 'false' || raw === '0') return false;
     return true;
@@ -32,7 +33,7 @@ export function saveNsfwFilterPref(enabled, storage = typeof localStorage !== 'u
   }
 }
 
-export function bindNsfwToggle(btnEl, onChange) {
+export function bindNsfwToggle(btnEl, onChange, opts = {}) {
   let enabled = loadNsfwFilterPref();
 
   function syncUi() {
@@ -61,6 +62,13 @@ export function bindNsfwToggle(btnEl, onChange) {
   }
 
   function handleClick() {
+    if (enabled && opts.beforeDisable) {
+      const ok = opts.beforeDisable(() => setEnabled(false, true));
+      if (!ok) {
+        if (btnEl && typeof btnEl.blur === 'function') btnEl.blur();
+        return;
+      }
+    }
     setEnabled(!enabled, true);
     if (btnEl && typeof btnEl.blur === 'function') btnEl.blur();
   }

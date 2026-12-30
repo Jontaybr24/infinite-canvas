@@ -19,6 +19,7 @@ import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createFlaggedScanner } from './flagged.js';
 import { createContributorsAnalyzer } from './contributors.js';
+import { listPublicPosts } from './posts.js';
 import { createSafetyManager } from './safety.js';
 import {
   acceptsGzip,
@@ -117,6 +118,11 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         maybeCheckSchedule();
         const canvases = listClosedCanvases(dbCtx, nowFn(), limits);
         sendJson(req, res, 200, { canvases }, { 'Cache-Control': 'no-store' });
+        return;
+      }
+
+      if (pathname === '/api/posts' && method === 'GET') {
+        sendJson(req, res, 200, listPublicPosts(dbCtx), { 'Cache-Control': 'no-store' });
         return;
       }
 
@@ -353,6 +359,16 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         if (pathname === '/') {
           const f = resolveSafeFile(publicDir, 'index.html');
           if (f) { serveStaticFile(req, res, f, false); return; }
+        } else if (pathname === '/whats-new' || pathname === '/whats-new/') {
+          const f = resolveSafeFile(publicDir, 'whats-new.html');
+          if (f) { serveStaticFile(req, res, f, false); return; }
+        } else if (pathname === '/sw.js') {
+          const f = resolveSafeFile(publicDir, 'sw.js');
+          if (f) {
+            res.setHeader('Service-Worker-Allowed', '/');
+            serveStaticFile(req, res, f, true);
+            return;
+          }
         } else if (pathname === '/gallery' || pathname === '/gallery/') {
           const f = resolveSafeFile(publicDir, 'gallery.html');
           if (f) { serveStaticFile(req, res, f, false); return; }

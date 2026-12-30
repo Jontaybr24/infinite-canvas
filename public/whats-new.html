@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>What's New — Infinite Canvas</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body class="gallery-page">
+  <main class="gallery-main whats-new-main">
+    <header class="gallery-head">
+      <div class="brand-lockup">
+        <img class="brand-logo" src="/logo.svg" alt="" width="48" height="48" aria-hidden="true">
+        <div>
+          <p class="gallery-kicker">Changelog // Updates For You</p>
+          <h1>What's New</h1>
+        </div>
+      </div>
+      <div class="gallery-actions">
+        <button id="pwa-install-btn" class="nav-link ui-adaptive hidden" type="button">Install App</button>
+        <a class="nav-link ui-adaptive" href="/gallery">Gallery</a>
+        <a class="nav-link ui-adaptive" href="/">Live canvas</a>
+      </div>
+    </header>
+    <p id="whats-new-status" class="whats-new-status"></p>
+    <div id="whats-new-list" class="whats-new-list"></div>
+  </main>
+  <script type="module" src="/js/whats-new.js"></script>
+</body>
+</html>

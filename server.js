@@ -10,6 +10,7 @@ import { checkScheduledClose, resolveRootId } from './src/canvases.js';
 import { createAuth } from './src/auth.js';
 import { createEventHub } from './src/events.js';
 import { createSafetyManager } from './src/safety.js';
+import { seedInitialPostsIfNeeded } from './src/posts.js';
 import { createRouter } from './src/routes.js';
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,8 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   checkScheduledClose(dbCtx, nowFn(), config.limits);
   // One-time backfill of server-side Safe Mode & Hate Symbol flags on existing canvases.
   safety.backfillAllIfNeeded();
+  // One-time seed of initial user-facing What's New patch notes.
+  seedInitialPostsIfNeeded(dbCtx, nowFn());
 
   const handler = createRouter({
     dbCtx,

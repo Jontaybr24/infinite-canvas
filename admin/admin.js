@@ -2,6 +2,7 @@
 
 import { createFlaggedPanel } from './flagged-panel.js';
 import { createStatsPanel } from './stats-panel.js';
+import { createPostsPanel } from './posts-panel.js';
 
 const PORTAL_BASE = window.location.pathname.startsWith('/master') ? '/master' : '/admin';
 
@@ -34,6 +35,7 @@ const logoutBtn = document.getElementById('logout-btn');
 const flaggedCanvasSelect = document.getElementById('flagged-canvas-select');
 const flaggedMount = document.getElementById('master-flagged-panel');
 const statsMount = document.getElementById('master-stats-panel');
+const postsMount = document.getElementById('master-posts-panel');
 const modInviteForm = document.getElementById('mod-invite-form');
 const modInviteLabel = document.getElementById('mod-invite-label');
 const modInviteOutput = document.getElementById('mod-invite-output');
@@ -59,6 +61,12 @@ const flaggedPanel = flaggedMount
   })
   : null;
 const statsPanel = statsMount ? createStatsPanel(statsMount, { portalBase: PORTAL_BASE }) : null;
+if (postsMount) {
+  createPostsPanel(postsMount, {
+    portalBase: PORTAL_BASE,
+    onStatus(msg, isError) { setBanner(msg, { isError: Boolean(isError) }); },
+  });
+}
 
 async function api(url, method = 'GET', body) {
   const headers = {};

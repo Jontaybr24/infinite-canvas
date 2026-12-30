@@ -86,6 +86,17 @@ CREATE TABLE IF NOT EXISTS app_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('announcement', 'patch_note')),
+  version TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  show_on_visit INTEGER NOT NULL DEFAULT 0,
+  published_at INTEGER NOT NULL,
+  archived_at INTEGER
+);
 `;
 
 export function openDb(dataDir) {
@@ -490,6 +501,29 @@ export function openDb(dataDir) {
         day = excluded.day,
         day_strokes = excluded.day_strokes,
         day_bytes = excluded.day_bytes
+    `),
+
+    // Master announcements & What's New patch notes
+    countActivePosts: db.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE archived_at IS NULL`),
+    listActivePosts: db.prepare(`
+      SELECT id, kind, version, title, body, show_on_visit, published_at, archived_at
+      FROM posts
+      WHERE archived_at IS NULL
+      ORDER BY published_at DESC, id DESC
+      LIMIT 60
+    `),
+    getPostById: db.prepare(`
+      SELECT id, kind, version, title, body, show_on_visit, published_at, archived_at
+      FROM posts
+      WHERE id = ?
+    `),
+    insertPost: db.prepare(`
+      INSERT INTO posts (kind, version, title, body, show_on_visit, published_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `),
+    archivePost: db.prepare(`
+      UPDATE posts SET archived_at = ?
+      WHERE id = ? AND archived_at IS NULL
     `),
   };
 

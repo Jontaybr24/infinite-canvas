@@ -15,6 +15,7 @@ import {
   restoreStrokes,
 } from './strokes.js';
 import { computeDrawingStats } from './stats.js';
+import { archivePost, createPost, listPublicPosts } from './posts.js';
 import {
   readJsonBody,
   readRawBody,
@@ -186,6 +187,26 @@ export function createAdminHandler({
       const range = u.searchParams.get('range') || '24h';
       const stats = computeDrawingStats(dbCtx, events, { canvasId: cid, range, nowMs: nowFn() });
       sendJson(req, res, 200, stats);
+      return;
+    }
+
+    // Master-only fresh-visit announcements & What's New patch notes
+    if (sub === '/api/posts' && method === 'GET') {
+      sendJson(req, res, 200, listPublicPosts(dbCtx));
+      return;
+    }
+
+    if (sub === '/api/posts' && method === 'POST') {
+      const body = await readJsonBody(req, limits.ADMIN_BODY_MAX_BYTES);
+      const post = createPost(dbCtx, body, nowFn());
+      sendJson(req, res, 201, { post });
+      return;
+    }
+
+    m = sub.match(/^\/api\/posts\/(\d+)$/);
+    if (m && method === 'DELETE') {
+      const out = archivePost(dbCtx, Number(m[1]), nowFn());
+      sendJson(req, res, 200, out);
       return;
     }
 

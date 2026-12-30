@@ -789,3 +789,9 @@ body.mod-theme {
   font-size: 11px; padding: 3px 9px; border-radius: 999px;
   background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.25); color: #bae6fd;
 }
+
+/* Master Announcements & Patch Notes composer */
+.posts-panel { display: flex; flex-direction: column; gap: 12px; }
+.post-check-lbl { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); cursor: pointer; }
+.post-textarea { resize: vertical; min-height: 88px; line-height: 1.45; }
+.post-row-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }

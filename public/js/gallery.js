@@ -3,21 +3,37 @@
 import { decodePoints, fromBase64 } from '../shared/codec.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
 import { bindNsfwToggle } from './nsfw-filter.js';
+import { createVisitGate } from './visit-gate.js';
+import { initPwa } from './pwa.js';
 import { fetchCanvases, fetchTile } from './net.js';
 
 const listEl = document.getElementById('gallery-list');
 const emptyEl = document.getElementById('gallery-empty');
 const nsfwToggle = document.getElementById('nsfw-toggle');
+const whatsNewLink = document.getElementById('whats-new-link');
 const previewCards = []; // { canvasEl, decoded, flaggedIds }
 let nsfwEnabled = true;
 
-const nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
+let nsfwCtl = null;
+const visitGate = createVisitGate({
+  whatsNewLinkEl: whatsNewLink,
+  showVisitPosts: false,
+  onAgeChoice(choice) {
+    if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
+  },
+});
+
+nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   nsfwEnabled = enabled;
   for (let i = 0; i < previewCards.length; i++) {
     paintPreviewCard(previewCards[i]);
   }
+}, {
+  beforeDisable: (allow) => visitGate.guardSafeModeDisable(allow),
 });
 nsfwEnabled = nsfwCtl.isEnabled();
+initPwa();
+visitGate.start();
 
 function formatDate(ts) {
   if (!ts) return '';

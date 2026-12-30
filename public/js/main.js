@@ -13,6 +13,8 @@ import { createBrushCursor } from './brush-cursor.js';
 import { createEyedropperLoupe, sampleCanvasColor } from './eyedropper.js';
 import { createSolidState, parseSolidFromSearch } from './solid-state.js';
 import { createSolidController } from './solid-controller.js';
+import { createVisitGate } from './visit-gate.js';
+import { initPwa } from './pwa.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -22,6 +24,7 @@ const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const zoomHintEl = document.getElementById('zoom-hint');
 const galleryLink = document.getElementById('gallery-link');
+const whatsNewLink = document.getElementById('whats-new-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
 
 const camera = createCamera();
@@ -31,10 +34,23 @@ const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
 
-bindNsfwToggle(nsfwToggle, (enabled) => {
+let nsfwCtl = null;
+const visitGate = createVisitGate({
+  whatsNewLinkEl: whatsNewLink,
+  showVisitPosts: true,
+  onToast: (msg, dur) => showToast(msg, dur),
+  onAgeChoice(choice) {
+    if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
+  },
+});
+
+nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
   if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
+}, {
+  beforeDisable: (allow) => visitGate.guardSafeModeDisable(allow),
 });
+initPwa();
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
 let currentCanvas = null;
@@ -238,6 +254,7 @@ function updateAdaptiveContrast() {
   if (coordsHud) coordsHud.updateContrast(darkTopLeft);
   if (depthHud) depthHud.updateContrast(darkTopLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
+  if (whatsNewLink) whatsNewLink.classList.toggle('on-dark', darkTopRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
   if (solidCtrl) solidCtrl.updateContrast(darkBottom);
 }
@@ -552,3 +569,4 @@ window.addEventListener('resize', () => {
 
 toolbar.syncZoom(camera.zoom);
 loadInitialState();
+visitGate.start();

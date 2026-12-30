@@ -11,6 +11,8 @@ import { createSolidState, parseSolidFromSearch, solidDisplayName } from './soli
 import { makeSolidSvg, renderSolidPickerPanel } from './solid-picker.js';
 import { createSolidController } from './solid-controller.js';
 import { createContributorsPanel } from './contributors-panel.js';
+import { createVisitGate } from './visit-gate.js';
+import { initPwa } from './pwa.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -105,11 +107,25 @@ if (topNav) {
   syncShapeBtn();
 }
 
-const nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
+let nsfwCtl = null;
+const visitGate = nsfwToggle
+  ? createVisitGate({
+    showVisitPosts: false,
+    onAgeChoice(choice) {
+      if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
+    },
+  })
+  : null;
+
+nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
   if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
   if (contribPanel) contribPanel.setSafeMode(enabled);
-});
+}, visitGate ? { beforeDisable: (allow) => visitGate.guardSafeModeDisable(allow) } : {});
+if (visitGate) {
+  initPwa();
+  visitGate.start();
+}
 
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
