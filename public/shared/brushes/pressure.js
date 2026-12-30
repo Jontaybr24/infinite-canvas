@@ -6,30 +6,24 @@ function drawInkBrush(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.globalAlpha = style.opacity;
   ctx.fillStyle = style.color;
-  const step = Math.max(0.8, style.width * 0.16);
-  const samples = resamplePathScratch(pts, step, true);
-  const n = samples.length;
   const pad = style.width * 1.2 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(2.4, style.width * 0.42);
+  const samples = resamplePathScratch(pts, step, true, clip, pad);
+  const n = samples.length;
   ctx.beginPath();
   let any = false;
   for (let i = 0; i < n; i++) {
     const s = samples[i];
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
-      if (s.p < 0.45 && rng() < 0.35) rng.skip(1);
-      continue;
-    }
+    if (s.skipBefore > 0) rng.skip(s.skipBefore * 2);
     const edgeTaper = n > 4 ? Math.min(1, i / 3, (n - 1 - i) / 3) : 1;
     const r = Math.max(0.4, style.width * (0.18 + 0.72 * s.p) * (0.45 + 0.55 * edgeTaper));
     ctx.moveTo(s.x + r, s.y);
     ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
     any = true;
-    // Subtle bristle edge wisps at low pressure
-    if (s.p < 0.45 && rng() < 0.35) {
-      const off = (rng() - 0.5) * r * 1.4;
+    const u1 = rng();
+    const u2 = rng();
+    if (s.p < 0.45 && u1 < 0.35) {
+      const off = (u2 - 0.5) * r * 1.4;
       const nx = -Math.sin(s.angle);
       const ny = Math.cos(s.angle);
       const wr = r * 0.28;
@@ -39,6 +33,7 @@ function drawInkBrush(ctx, pts, style, rng, clip) {
       ctx.arc(wx, wy, wr, 0, Math.PI * 2);
     }
   }
+  if (samples.trailingSkipped > 0) rng.skip(samples.trailingSkipped * 2);
   if (any) ctx.fill();
   ctx.restore();
 }
@@ -48,20 +43,15 @@ function drawCalligraphy(ctx, pts, style, _rng, clip) {
   ctx.globalAlpha = style.opacity;
   ctx.fillStyle = style.color;
   const nibAngle = -Math.PI / 4; // 45-degree broad nib
-  const step = Math.max(0.6, style.width * 0.12);
-  const samples = resamplePathScratch(pts, step, false);
   const rx = Math.max(0.8, style.width * 0.62);
   const ry = Math.max(0.35, style.width * 0.14);
   const pad = rx * 1.2 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(2.2, style.width * 0.42);
+  const samples = resamplePathScratch(pts, step, false, clip, pad);
   ctx.beginPath();
   let any = false;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) continue;
     const scale = 0.6 + 0.5 * s.p;
     const erx = rx * scale;
     ctx.moveTo(s.x + erx * 0.70710678, s.y - erx * 0.70710678);
@@ -95,7 +85,7 @@ function drawQuill(ctx, pts, style, rng, clip) {
   const cMaxY = clip ? clip.maxy + pad : Infinity;
 
   // Sharp hairline-to-swell contrast based on pressure and stroke direction
-  const smooth = flattenSmoothPath(pts);
+  const smooth = flattenSmoothPath(pts, 4);
   for (let i = 1; i < smooth.length; i++) {
     const a = smooth[i - 1];
     const b = smooth[i];
@@ -131,42 +121,38 @@ function drawQuill(ctx, pts, style, rng, clip) {
 function drawRibbon(ctx, pts, style, _rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(0.8, style.width * 0.14);
-  const samples = resamplePathScratch(pts, step, true);
+  const pad = style.width + 2;
+  const step = Math.max(2.8, style.width * 0.48);
+  const samples = resamplePathScratch(pts, step, true, clip, pad);
+  if (samples.length === 0) { ctx.restore(); return; }
   if (samples.length === 1) {
     ctx.globalAlpha = style.opacity * 0.85;
     ctx.fillRect(samples[0].x - style.width * 0.5, samples[0].y - style.width * 0.15, style.width, style.width * 0.3);
     ctx.restore();
     return;
   }
-  const pad = style.width + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
   const tilt = 0.55;
+  ctx.globalAlpha = style.opacity * 0.82;
+  ctx.beginPath();
+  let any = false;
   for (let i = 1; i < samples.length; i++) {
     const a = samples[i - 1];
     const b = samples[i];
-    if (clip && ((a.x < cMinX && b.x < cMinX) || (a.x > cMaxX && b.x > cMaxX)
-      || (a.y < cMinY && b.y < cMinY) || (a.y > cMaxY && b.y > cMaxY))) {
-      continue;
-    }
+    if (b.skipBefore > 0) continue;
     const halfA = style.width * (0.35 + 0.4 * a.p);
     const halfB = style.width * (0.35 + 0.4 * b.p);
     const nxA = Math.cos(a.angle + tilt) * halfA;
     const nyA = Math.sin(a.angle + tilt) * halfA;
     const nxB = Math.cos(b.angle + tilt) * halfB;
     const nyB = Math.sin(b.angle + tilt) * halfB;
-    ctx.globalAlpha = style.opacity * (0.65 + 0.3 * Math.abs(Math.sin(b.angle)));
-    ctx.beginPath();
     ctx.moveTo(a.x - nxA, a.y - nyA);
     ctx.lineTo(a.x + nxA, a.y + nyA);
     ctx.lineTo(b.x + nxB, b.y + nyB);
     ctx.lineTo(b.x - nxB, b.y - nyB);
     ctx.closePath();
-    ctx.fill();
+    any = true;
   }
+  if (any) ctx.fill();
   ctx.restore();
 }
 

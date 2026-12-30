@@ -3,19 +3,88 @@
 import { flagCodeFromRow } from './safety.js';
 import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-grid.js';
 
-const MAX_INDEXED_STROKES = 400_000;
+const MAX_INDEXED_STROKES = 500_000;
 const MAX_INDEXED_SHEETS = 64;
 const PENDING_MERGE_THRESHOLD = 256;
-const MAX_RESP_CACHE_BYTES = 16 * 1024 * 1024;
-const MAX_PAYLOAD_CACHE = 12000;
+const MAX_RESP_CACHE_BYTES = 160 * 1024 * 1024;
+const MAX_PAYLOAD_CACHE = 220_000;
 const PK_CHUNK_SIZE = 500;
 const GRID_MIN_STROKES = 2048;
 const PREWARM_CHUNK_SIZE = 2000;
 
-function formatRowToPublic(row) {
-  const ptsB64 = typeof row.pts === 'string'
+// Fast 3-point LOD simplification for sub-8px zoomed-out strokes (preserves curves, shrinks bytes 6-10x).
+function writeZigZagVarint(out, n) {
+  let u = n >= 0 ? n * 2 : (-n) * 2 - 1;
+  while (u >= 0x80) {
+    out.push((u & 0x7f) | 0x80);
+    u = Math.floor(u / 128);
+  }
+  out.push(u & 0x7f);
+}
+
+function buildTinyPtsBuf(ptsBuf) {
+  if (!ptsBuf || ptsBuf.length <= 14) return null;
+  const len = ptsBuf.length;
+  let off = 0;
+  let ix = 0, iy = 0, ip = 0;
+  let x0 = 0, y0 = 0, p0 = 128;
+  let xm = 0, ym = 0, pm = 128;
+  let count = 0;
+  const midTarget = Math.max(1, (len / 6) | 0);
+  let capturedMid = false;
+  const readZigZag = () => {
+    if (off >= len) return null;
+    const b0 = ptsBuf[off];
+    if (b0 < 0x80) {
+      off++;
+      return (b0 >>> 1) ^ -(b0 & 1);
+    }
+    let u = 0, shift = 0;
+    while (off < len) {
+      const b = ptsBuf[off++];
+      u += (b & 0x7f) * (2 ** shift);
+      if ((b & 0x80) === 0) return (u % 2 === 0) ? (u / 2) : -((u + 1) / 2);
+      shift += 7;
+      if (shift > 49) return null;
+    }
+    return null;
+  };
+  while (off < len) {
+    const dx = readZigZag();
+    const dy = readZigZag();
+    const dp = readZigZag();
+    if (dx === null || dy === null || dp === null) return null;
+    ix += dx;
+    iy += dy;
+    ip += dp;
+    if (count === 0) { x0 = ix; y0 = iy; p0 = ip; }
+    else if (!capturedMid && count >= midTarget) { xm = ix; ym = iy; pm = ip; capturedMid = true; }
+    count++;
+  }
+  if (count <= 3 || p0 < 0 || p0 > 255 || ip < 0 || ip > 255) return null;
+  const out = [];
+  writeZigZagVarint(out, x0);
+  writeZigZagVarint(out, y0);
+  writeZigZagVarint(out, p0);
+  if (capturedMid && (xm !== ix || ym !== iy) && (xm !== x0 || ym !== y0)) {
+    writeZigZagVarint(out, xm - x0);
+    writeZigZagVarint(out, ym - y0);
+    writeZigZagVarint(out, pm - p0);
+    writeZigZagVarint(out, ix - xm);
+    writeZigZagVarint(out, iy - ym);
+    writeZigZagVarint(out, ip - pm);
+  } else {
+    writeZigZagVarint(out, ix - x0);
+    writeZigZagVarint(out, iy - y0);
+    writeZigZagVarint(out, ip - p0);
+  }
+  return new Uint8Array(out);
+}
+
+function formatRowToRaw(row) {
+  const ptsBytes = row.pts instanceof Uint8Array
     ? row.pts
-    : Buffer.from(row.pts.buffer, row.pts.byteOffset, row.pts.byteLength).toString('base64');
+    : (typeof row.pts === 'string' ? Buffer.from(row.pts, 'base64') : new Uint8Array(0));
   const out = {
     id: row.id,
     seq: row.id,
@@ -27,12 +96,37 @@ function formatRowToPublic(row) {
     ox: row.ox,
     oy: row.oy,
     q: row.q,
-    pts: ptsB64,
+    ptsBytes,
   };
   if (row.created_at != null) out.t = row.created_at;
   const f = flagCodeFromRow(row);
   if (f > 0) out.f = f;
   return out;
+}
+
+function ensurePubEntry(entry) {
+  if (!entry.pub) {
+    const r = entry.raw;
+    const pb = r.ptsBytes;
+    const ptsB64 = Buffer.from(pb.buffer, pb.byteOffset, pb.byteLength).toString('base64');
+    const pub = {
+      id: r.id, seq: r.seq, brush: r.brush, color: r.color, opacity: r.opacity,
+      width: r.width, seed: r.seed, ox: r.ox, oy: r.oy, q: r.q, pts: ptsB64,
+    };
+    if (r.t != null) pub.t = r.t;
+    if (r.f) pub.f = r.f;
+    entry.pub = pub;
+  }
+  return entry.pub;
+}
+
+function ensureTinyB64(entry) {
+  if (entry.tinyPtsB64 === undefined) {
+    entry.tinyPtsB64 = entry.tinyPtsBytes
+      ? Buffer.from(entry.tinyPtsBytes.buffer, entry.tinyPtsBytes.byteOffset, entry.tinyPtsBytes.byteLength).toString('base64')
+      : null;
+  }
+  return entry.tinyPtsB64;
 }
 
 function colorLightnessByte(hex) {
@@ -76,9 +170,22 @@ export function createSpatialManager(db, stmts) {
     indexedStrokes = Math.max(0, indexedStrokes - existing.ids.length);
   }
 
-  function cachePayload(pub) {
+  function cachePayload(pub, rawPtsBuf = null) {
     if (payloadCache.has(pub.id)) payloadCache.delete(pub.id);
-    payloadCache.set(pub.id, { pub, json: JSON.stringify(pub) });
+    const ptsBytes = rawPtsBuf instanceof Uint8Array
+      ? rawPtsBuf
+      : (typeof pub.pts === 'string' ? Buffer.from(pub.pts, 'base64') : new Uint8Array(0));
+    const raw = { ...pub, ptsBytes };
+    delete raw.pts;
+    const tinyPtsBytes = buildTinyPtsBuf(ptsBytes);
+    payloadCache.set(pub.id, {
+      raw,
+      tinyRaw: tinyPtsBytes ? { ...raw, ptsBytes: tinyPtsBytes } : null,
+      pub,
+      json: null,
+      tinyPtsBytes,
+      tinyPtsB64: undefined,
+    });
     while (payloadCache.size > MAX_PAYLOAD_CACHE) {
       const oldest = payloadCache.keys().next().value;
       payloadCache.delete(oldest);
@@ -241,7 +348,30 @@ export function createSpatialManager(db, stmts) {
     const sQ = q.subarray(0, n);
     const sLuma = luma.subarray(0, n);
     const sFlag = flag.subarray(0, n);
-    if (n < GRID_MIN_STROKES) return buildIndex(latest);
+    if (n < GRID_MIN_STROKES) {
+      // Small sheets still get indexed directly without blocking or sorting huge arrays
+      const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => (sExtent[b] - sExtent[a]) || (sIds[a] - sIds[b]));
+      const oIds = new Int32Array(n), oMinx = new Float64Array(n), oMaxx = new Float64Array(n);
+      const oMiny = new Float64Array(n), oMaxy = new Float64Array(n), oExt = new Float32Array(n);
+      const oW = new Float32Array(n), oQ = new Float32Array(n), oL = new Uint8Array(n), oF = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        const k = order[i];
+        oIds[i] = sIds[k]; oMinx[i] = sMinx[k]; oMaxx[i] = sMaxx[k]; oMiny[i] = sMiny[k]; oMaxy[i] = sMaxy[k];
+        oExt[i] = sExtent[k]; oW[i] = sWidth[k]; oQ[i] = sQ[k]; oL[i] = sLuma[k]; oF[i] = sFlag[k];
+      }
+      const idxSmall = {
+        canvasId: latest.id, strokeCount: latest.stroke_count, rev: latest.rev,
+        ids: oIds, minx: oMinx, maxx: oMaxx, miny: oMiny, maxy: oMaxy,
+        extent: oExt, width: oW, q: oQ, luma: oL, flag: oF, minQ,
+        grid: null, pending: [], removedIds: new Set(), coverCache: new Map(),
+      };
+      totalBuilds += 1;
+      buildsByCanvas.set(latest.id, (buildsByCanvas.get(latest.id) || 0) + 1);
+      dropIndex(latest.id);
+      indices.set(latest.id, idxSmall);
+      indexedStrokes += n;
+      return idxSmall;
+    }
 
     await new Promise((r) => setImmediate(r));
     if (prewarmAborted) return null;
@@ -380,7 +510,7 @@ export function createSpatialManager(db, stmts) {
     let checked = 0;
 
     const inspectIdx = (i) => {
-      if (++checked > 2048) return false;
+      if (++checked > 256) return false;
       if (ids[i] >= mId) return true;
       const fq = q[i];
       if (fq > maxFineQ) return true;
@@ -389,12 +519,12 @@ export function createSpatialManager(db, stmts) {
       if (fq < minFineQ) minFineQ = fq;
       lumaSum += luma[i];
       count++;
-      return count < 64;
+      return count < 32;
     };
 
     if (grid) {
       const stamp = nextSeenStamp(grid);
-      for (let ti = grid.tiers.length - 1; ti >= 0 && checked <= 2048 && count < 64; ti--) {
+      for (let ti = grid.tiers.length - 1; ti >= 0 && checked <= 256 && count < 32; ti--) {
         const grp = grid.tiers[ti];
         if (grp.minQ > maxFineQ) continue;
         visitTierBox(grid, grp, stamp, bx0, bx1, by0, by1, inspectIdx, { sampleOk: true });
@@ -425,13 +555,18 @@ export function createSpatialManager(db, stmts) {
     return result;
   }
 
-  function query(canvas, qMinx, qMaxx, qMiny, qMaxy, minExtent, maxStrokes, hiddenLimit = 64, tileZ = 0) {
+  function query(canvas, qMinx, qMaxx, qMiny, qMaxy, minExtent, maxStrokes, hiddenLimit = 64, tileZ = 0, qOpts = null) {
+    const binary = Boolean(qOpts && qOpts.binary);
+    const compact = Boolean(qOpts && qOpts.compact);
+    const skipEchoes = Boolean(qOpts && qOpts.skipEchoes);
+    const skipCover = Boolean(qOpts && qOpts.skipCover);
     const idx = getIndex(canvas);
     const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending, grid } = idx;
     const n = ids.length;
     const hasRemoved = removedIds.size > 0;
     const scale = 2 ** tileZ;
     const macroQMin = 1 / (8 * (2 ** (tileZ - 1.0)));
+    const effHiddenLimit = skipEchoes ? 0 : hiddenLimit;
 
     const visibleIdx = [];
     const hiddenRows = [];
@@ -443,7 +578,7 @@ export function createSpatialManager(db, stmts) {
         const grp = tiers[ti];
         const needVis = maxStrokes - visibleIdx.length;
         const canVisible = grp.maxExt >= minExtent && needVis > 0;
-        const canHidden = grp.minExt < minExtent && hiddenRows.length < hiddenLimit;
+        const canHidden = effHiddenLimit > 0 && grp.minExt < minExtent && hiddenRows.length < effHiddenLimit;
         if (!canVisible && !canHidden) continue;
 
         const tierVis = canVisible ? [] : null;
@@ -457,13 +592,13 @@ export function createSpatialManager(db, stmts) {
               tierVis.push(i);
               return 1;
             }
-          } else if (hiddenRows.length < hiddenLimit) {
+          } else if (hiddenRows.length < effHiddenLimit) {
             hiddenRows.push({
               id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
               extent: ext, q: q[i], flag: flag[i],
             });
           }
-          if (!tierVis && hiddenRows.length >= hiddenLimit) return false;
+          if (!tierVis && hiddenRows.length >= effHiddenLimit) return false;
           return true;
         }, { sampleOk: !canVisible && canHidden, perCellCap: canVisible && !canHidden ? needVis : 0 });
 
@@ -484,19 +619,20 @@ export function createSpatialManager(db, stmts) {
         visibleIdx.push(i);
         if (visibleIdx.length >= maxStrokes) break;
       }
-      for (let i = split; i < n; i++) {
-        if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
-        const id = ids[i];
-        if (hasRemoved && removedIds.has(id)) continue;
-        hiddenRows.push({
-          id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
-          extent: extent[i], q: q[i], flag: flag[i],
-        });
-        if (hiddenRows.length >= hiddenLimit) break;
+      if (effHiddenLimit > 0) {
+        for (let i = split; i < n; i++) {
+          if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
+          const id = ids[i];
+          if (hasRemoved && removedIds.has(id)) continue;
+          hiddenRows.push({
+            id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
+            extent: extent[i], q: q[i], flag: flag[i],
+          });
+          if (hiddenRows.length >= effHiddenLimit) break;
+        }
       }
     }
 
-    // Merge pending strokes only when present; otherwise stay zero-allocation on flat integer indices!
     let visibleIds;
     let visiblePending = null;
     if (pending.length > 0) {
@@ -507,7 +643,7 @@ export function createSpatialManager(db, stmts) {
         if (p.maxx < qMinx || p.minx > qMaxx || p.maxy < qMiny || p.miny > qMaxy) continue;
         if (p.extent >= minExtent) {
           pendVis.push(p);
-        } else if (hiddenRows.length < hiddenLimit) {
+        } else if (hiddenRows.length < effHiddenLimit) {
           hiddenRows.push(p);
         }
       }
@@ -542,46 +678,57 @@ export function createSpatialManager(db, stmts) {
     const visLen = visibleIds.length;
     let minVisQ = Infinity;
     let maxVisQ = 0;
+    const visExtents = (binary || compact) ? new Float32Array(visLen) : null;
     for (let i = 0; i < visLen; i++) {
-      let mq, mw, mId, bx0, bx1, by0, by1;
+      let mq, mw, mId, bx0, bx1, by0, by1, mExt;
       if (visiblePending) {
         const item = visiblePending[i];
         if (item.p) {
-          mq = item.p.q; mw = item.p.width; mId = item.p.id;
+          mq = item.p.q; mw = item.p.width; mId = item.p.id; mExt = item.p.extent;
           bx0 = item.p.minx; bx1 = item.p.maxx; by0 = item.p.miny; by1 = item.p.maxy;
         } else {
           const k = item.idx;
-          mq = q[k]; mw = width[k]; mId = ids[k];
+          mq = q[k]; mw = width[k]; mId = ids[k]; mExt = extent[k];
           bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
         }
       } else {
         const k = visibleIdx[i];
-        mq = q[k]; mw = width[k]; mId = ids[k];
+        mq = q[k]; mw = width[k]; mId = ids[k]; mExt = extent[k];
         bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
       }
+      if (visExtents) visExtents[i] = mExt;
       if (mq < minVisQ) minVisQ = mq;
       if (mq > maxVisQ) maxVisQ = mq;
-      if (mq > macroQMin && mw * scale >= 16) {
-        if (macroChecked >= 24 && !idx.coverCache.has(mId)) continue;
-        macroChecked++;
-        const cov = getMacroCoverMeta(idx, { id: mId, q: mq, minx: bx0, maxx: bx1, miny: by0, maxy: by1 });
-        if (cov) coverById.set(mId, cov);
+      if (!skipCover && mq > macroQMin && mw * scale >= 16) {
+        const cachedCov = idx.coverCache.get(mId);
+        if (cachedCov !== undefined) {
+          if (cachedCov) coverById.set(mId, cachedCov);
+        } else if (macroChecked < 8) {
+          macroChecked++;
+          const cov = getMacroCoverMeta(idx, { id: mId, q: mq, minx: bx0, maxx: bx1, miny: by0, maxy: by1 });
+          if (cov) coverById.set(mId, cov);
+        }
       }
     }
 
-    // Only build visibleMeta objects for extractTileEchoes when scale contrast or hidden rows exist
     let visibleMeta;
-    if (visLen > 0 && (maxVisQ >= minVisQ * 4 || hiddenRows.length > 0)) {
-      visibleMeta = new Array(visLen);
+    if (!skipEchoes && visLen > 0 && (maxVisQ >= minVisQ * 4 || hiddenRows.length > 0)) {
+      const macroMinQ = minVisQ * 4;
+      const fineMaxQ = maxVisQ * 0.25;
+      visibleMeta = [];
       for (let i = 0; i < visLen; i++) {
         if (visiblePending && visiblePending[i].p) {
-          visibleMeta[i] = visiblePending[i].p;
+          const p = visiblePending[i].p;
+          if (p.q >= macroMinQ || p.q <= fineMaxQ || hiddenRows.length > 0) visibleMeta.push(p);
         } else {
           const k = visiblePending ? visiblePending[i].idx : visibleIdx[i];
-          visibleMeta[i] = {
-            id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
-            extent: extent[k], width: width[k], q: q[k], flag: flag[k],
-          };
+          const sq = q[k];
+          if (sq >= macroMinQ || sq <= fineMaxQ || hiddenRows.length > 0) {
+            visibleMeta.push({
+              id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
+              extent: extent[k], width: width[k], q: sq, flag: flag[k],
+            });
+          }
         }
       }
     } else {
@@ -607,37 +754,66 @@ export function createSpatialManager(db, stmts) {
       for (let j = 0; j < len; j++) params[j] = missingIds[off + j];
       const rows = getChunkStmt(len).all(...params);
       for (let j = 0; j < rows.length; j++) {
-        const pub = formatRowToPublic(rows[j]);
-        const entry = { pub, json: JSON.stringify(pub) };
-        if (payloadCache.has(pub.id)) payloadCache.delete(pub.id);
-        payloadCache.set(pub.id, entry);
+        const r = rows[j];
+        const raw = formatRowToRaw(r);
+        const tinyPtsBytes = buildTinyPtsBuf(raw.ptsBytes);
+        const entry = {
+          raw,
+          tinyRaw: tinyPtsBytes ? { ...raw, ptsBytes: tinyPtsBytes } : null,
+          pub: null,
+          json: null,
+          tinyPtsBytes,
+          tinyPtsB64: undefined,
+        };
+        if (payloadCache.has(raw.id)) payloadCache.delete(raw.id);
+        payloadCache.set(raw.id, entry);
         while (payloadCache.size > MAX_PAYLOAD_CACHE) {
           payloadCache.delete(payloadCache.keys().next().value);
         }
-        fetchedById.set(pub.id, entry);
+        fetchedById.set(raw.id, entry);
       }
     }
 
     const payloads = new Array(visLen);
-    const payloadJsons = new Array(visLen);
+    const payloadJsons = (binary || compact) ? null : new Array(visLen);
+    const tinyThreshold = 20.0 / scale;
     let pLen = 0;
     for (let i = 0; i < visLen; i++) {
       const id = visibleIds[i];
       const entry = hitByIndex[i] || (fetchedById ? fetchedById.get(id) : null);
       if (!entry) continue;
       const cov = coverById.get(id);
-      if (cov) {
-        const merged = { ...entry.pub, cover: cov };
-        payloads[pLen] = merged;
-        payloadJsons[pLen] = `${entry.json.slice(0, -1)},"cover":${JSON.stringify(cov)}}`;
+      if (binary) {
+        const baseObj = (entry.tinyRaw !== null && visExtents[i] < tinyThreshold) ? entry.tinyRaw : entry.raw;
+        payloads[pLen] = cov ? { ...baseObj, cover: cov } : baseObj;
+      } else if (compact) {
+        const pub = ensurePubEntry(entry);
+        const tinyB64 = entry.tinyPtsBytes !== null && visExtents[i] < tinyThreshold ? ensureTinyB64(entry) : null;
+        if (cov || tinyB64) {
+          payloads[pLen] = {
+            ...pub,
+            ...(tinyB64 ? { pts: tinyB64 } : {}),
+            ...(cov ? { cover: cov } : {}),
+          };
+        } else {
+          payloads[pLen] = pub;
+        }
       } else {
-        payloads[pLen] = entry.pub;
-        payloadJsons[pLen] = entry.json;
+        const pub = ensurePubEntry(entry);
+        if (entry.json === null) entry.json = JSON.stringify(pub);
+        if (cov) {
+          const merged = { ...pub, cover: cov };
+          payloads[pLen] = merged;
+          payloadJsons[pLen] = `${entry.json.slice(0, -1)},"cover":${JSON.stringify(cov)}}`;
+        } else {
+          payloads[pLen] = pub;
+          payloadJsons[pLen] = entry.json;
+        }
       }
       pLen++;
     }
     payloads.length = pLen;
-    payloadJsons.length = pLen;
+    if (payloadJsons) payloadJsons.length = pLen;
 
     return { visibleMeta, payloads, payloadJsons, hiddenRows, preformatted: true };
   }
@@ -733,6 +909,178 @@ export function createSpatialManager(db, stmts) {
     }
   }
 
+  // Single-pass deduplicated viewport tile-batch query: scans union bbox ONCE, fetches missing
+  // SQLite payloads ONCE, and partitions stroke indices across all requested tiles in O(N).
+  function queryTileBatch(canvas, z, coords, limits) {
+    const scale = 2 ** z;
+    const tw = limits.TILE_PX / scale;
+    const minExtent = limits.TILE_MIN_EXTENT_PX / scale;
+    const maxPerTile = limits.TILE_MAX_STROKES;
+    let uMinx = Infinity, uMaxx = -Infinity, uMiny = Infinity, uMaxy = -Infinity;
+    const tileBoxes = new Array(coords.length);
+    for (let i = 0; i < coords.length; i++) {
+      const x0 = coords[i].x * tw;
+      const y0 = coords[i].y * tw;
+      const x1 = x0 + tw;
+      const y1 = y0 + tw;
+      if (x0 < uMinx) uMinx = x0;
+      if (x1 > uMaxx) uMaxx = x1;
+      if (y0 < uMiny) uMiny = y0;
+      if (y1 > uMaxy) uMaxy = y1;
+      tileBoxes[i] = { x: coords[i].x, y: coords[i].y, x0, x1, y0, y1, vis: [], hidden: [] };
+    }
+
+    const idx = getIndex(canvas);
+    const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending, grid } = idx;
+    const hasRemoved = removedIds.size > 0;
+    const unionMax = Math.min(12000, maxPerTile * Math.min(4, coords.length));
+    const macroQMin = 1 / (8 * (2 ** (z - 1.0)));
+
+    const unionIdx = [];
+    const unionHidden = [];
+    if (grid) {
+      const stamp = nextSeenStamp(grid);
+      for (let ti = 0; ti < grid.tiers.length; ti++) {
+        const grp = grid.tiers[ti];
+        const needVis = unionMax - unionIdx.length;
+        const canVis = grp.maxExt >= minExtent && needVis > 0;
+        const canHid = grp.minExt < minExtent && unionHidden.length < 128;
+        if (!canVis && !canHid) continue;
+        const tierVis = canVis ? [] : null;
+        visitTierBox(grid, grp, stamp, uMinx, uMaxx, uMiny, uMaxy, (i) => {
+          if (maxx[i] < uMinx || minx[i] > uMaxx || maxy[i] < uMiny || miny[i] > uMaxy) return true;
+          const id = ids[i];
+          if (hasRemoved && removedIds.has(id)) return true;
+          if (extent[i] >= minExtent) {
+            if (tierVis) { tierVis.push(i); return 1; }
+          } else if (unionHidden.length < 128) {
+            unionHidden.push(i);
+          }
+          if (!tierVis && unionHidden.length >= 128) return false;
+          return true;
+        }, { sampleOk: !canVis && canHid, perCellCap: canVis && !canHid ? needVis : 0 });
+        if (tierVis && tierVis.length > 0) {
+          if (tierVis.length > needVis) {
+            tierVis.sort((a, b) => (extent[b] - extent[a]) || (ids[a] - ids[b]));
+            tierVis.length = needVis;
+          }
+          for (let k = 0; k < tierVis.length; k++) unionIdx.push(tierVis[k]);
+        }
+      }
+    } else {
+      const split = findFirstBelowExtent(extent, minExtent);
+      for (let i = 0; i < split && unionIdx.length < unionMax; i++) {
+        if (maxx[i] < uMinx || minx[i] > uMaxx || maxy[i] < uMiny || miny[i] > uMaxy) continue;
+        if (hasRemoved && removedIds.has(ids[i])) continue;
+        unionIdx.push(i);
+      }
+      for (let i = split; i < ids.length && unionHidden.length < 128; i++) {
+        if (maxx[i] < uMinx || minx[i] > uMaxx || maxy[i] < uMiny || miny[i] > uMaxy) continue;
+        if (hasRemoved && removedIds.has(ids[i])) continue;
+        unionHidden.push(i);
+      }
+    }
+
+    unionIdx.sort((a, b) => ids[a] - ids[b]);
+
+    // Merge any pending newly-added strokes
+    const items = [];
+    for (let i = 0; i < unionIdx.length; i++) {
+      const k = unionIdx[i];
+      items.push({
+        id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
+        extent: extent[k], width: width[k], q: q[k], flag: flag[k],
+      });
+    }
+    if (pending.length > 0) {
+      let added = false;
+      for (let i = 0; i < pending.length; i++) {
+        const p = pending[i];
+        if (hasRemoved && removedIds.has(p.id)) continue;
+        if (p.maxx < uMinx || p.minx > uMaxx || p.maxy < uMiny || p.miny > uMaxy) continue;
+        if (p.extent >= minExtent) { items.push(p); added = true; }
+      }
+      if (added) items.sort((a, b) => a.id - b.id);
+    }
+
+    // Fetch missing payloads ONCE for the entire union!
+    const missingIds = [];
+    const hitByIndex = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+      const hit = payloadCache.get(items[i].id);
+      if (hit) hitByIndex[i] = hit;
+      else missingIds.push(items[i].id);
+    }
+    const fetchedById = missingIds.length > 0 ? new Map() : null;
+    for (let off = 0; off < missingIds.length; off += PK_CHUNK_SIZE) {
+      const end = Math.min(missingIds.length, off + PK_CHUNK_SIZE);
+      const len = end - off;
+      const params = new Array(len);
+      for (let j = 0; j < len; j++) params[j] = missingIds[off + j];
+      const rows = getChunkStmt(len).all(...params);
+      for (let j = 0; j < rows.length; j++) {
+        const r = rows[j];
+        const raw = formatRowToRaw(r);
+        const tinyPtsBytes = buildTinyPtsBuf(raw.ptsBytes);
+        const entry = {
+          raw,
+          tinyRaw: tinyPtsBytes ? { ...raw, ptsBytes: tinyPtsBytes } : null,
+          pub: null, json: null, tinyPtsBytes, tinyPtsB64: undefined,
+        };
+        if (payloadCache.has(raw.id)) payloadCache.delete(raw.id);
+        payloadCache.set(raw.id, entry);
+        while (payloadCache.size > MAX_PAYLOAD_CACHE) payloadCache.delete(payloadCache.keys().next().value);
+        fetchedById.set(raw.id, entry);
+      }
+    }
+
+    const tinyThreshold = 20.0 / scale;
+    const sharedStrokes = [];
+    const sharedMeta = [];
+    let macroChecked = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const entry = hitByIndex[i] || (fetchedById ? fetchedById.get(it.id) : null);
+      if (!entry) continue;
+      let cov = null;
+      if (it.q > macroQMin && it.width * scale >= 16) {
+        const cachedCov = idx.coverCache.get(it.id);
+        if (cachedCov !== undefined) {
+          cov = cachedCov;
+        } else if (macroChecked < 10) {
+          macroChecked++;
+          cov = getMacroCoverMeta(idx, it);
+        }
+      }
+      const baseObj = (entry.tinyRaw !== null && it.extent < tinyThreshold) ? entry.tinyRaw : entry.raw;
+      const sIdx = sharedStrokes.length;
+      sharedStrokes.push(cov ? { ...baseObj, cover: cov } : baseObj);
+      sharedMeta.push(it);
+      for (let t = 0; t < tileBoxes.length; t++) {
+        const tb = tileBoxes[t];
+        if (it.maxx >= tb.x0 && it.minx <= tb.x1 && it.maxy >= tb.y0 && it.miny <= tb.y1) {
+          tb.vis.push(sIdx);
+        }
+      }
+    }
+
+    for (let i = 0; i < unionHidden.length; i++) {
+      const k = unionHidden[i];
+      const h = {
+        id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
+        extent: extent[k], q: q[k], flag: flag[k],
+      };
+      for (let t = 0; t < tileBoxes.length; t++) {
+        const tb = tileBoxes[t];
+        if (tb.hidden.length < 32 && h.maxx >= tb.x0 && h.minx <= tb.x1 && h.maxy >= tb.y0 && h.miny <= tb.y1) {
+          tb.hidden.push(h);
+        }
+      }
+    }
+
+    return { rev: canvas.rev, strokes: sharedStrokes, sharedMeta, tileBoxes, tw, maxPerTile };
+  }
+
   function clear() {
     prewarmAborted = true;
     indices.clear();
@@ -753,6 +1101,7 @@ export function createSpatialManager(db, stmts) {
 
   return {
     query,
+    queryTileBatch,
     queryNeighborhoodIds,
     prewarmCanvas,
     onAddStroke,

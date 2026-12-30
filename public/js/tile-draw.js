@@ -13,7 +13,7 @@ import {
   tilePixelRect,
 } from './tile-render.js';
 
-const RASTER_SLICE_STROKES = 96;
+const RASTER_SLICE_STROKES = 160;
 const PROGRESSIVE_MIN_STROKES = 220;
 const FADE_IN_MS = 160;
 const TRANSITION_MS = 200;
@@ -237,12 +237,14 @@ export function compositeVisibleTiles(params) {
         if (raster.fadeStart > 0 && now > 0) {
           const rawT = (now - raster.fadeStart) / FADE_IN_MS;
           if (rawT < 1) {
-            drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool, pickLayerCanvas);
-            ctx.globalAlpha = Math.max(0.01, smoothstep(rawT));
-            ctx.drawImage(bmp, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
-            ctx.globalAlpha = 1;
-            keepAnimating = true;
-            continue;
+            const drewFb = drawFallbackTile(ctx, canvasId, z, tx, ty, rect.x, rect.y, rect.w, rect.h, dataTiles, rasterPool, pickLayerCanvas);
+            if (drewFb) {
+              ctx.globalAlpha = Math.max(0.01, smoothstep(rawT));
+              ctx.drawImage(bmp, 0, 0, raster.res, raster.res, rect.x, rect.y, rect.w, rect.h);
+              ctx.globalAlpha = 1;
+              keepAnimating = true;
+              continue;
+            }
           }
           raster.fadeStart = 0;
         }

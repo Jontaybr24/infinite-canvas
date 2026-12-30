@@ -12,9 +12,16 @@ import {
 } from './canvases.js';
 import {
   addStroke,
+  extractTileEchoes,
+  queryFaceSnap,
   queryTile,
   undoStroke,
 } from './strokes.js';
+import {
+  encodeBinaryBatch,
+  encodeBinaryTile,
+  encodeDeduplicatedTileBatch,
+} from '../public/shared/tile-bin.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
@@ -211,41 +218,62 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           sendJson(req, res, 404, { error: 'Canvas not found' });
           return;
         }
-        const compact = url.searchParams.get('fmt') === 'c';
+        const fmt = url.searchParams.get('fmt');
+        const isBin = fmt === 'b';
+        const compact = fmt === 'c';
+        const faceLod = url.searchParams.get('lod') === 'face';
         const isClosed = canvasRow.state === 'closed';
-        const etag = isClosed ? `W/"v2${compact ? 'c' : ''}-c${cid}-r${canvasRow.rev}-z${z}-${x}-${y}"` : null;
+        const tagPrefix = faceLod
+          ? (isBin ? 'v2fb' : 'v2fc')
+          : isBin ? 'v2b' : compact ? 'v2c' : 'v2';
+        const etag = isClosed ? `W/"${tagPrefix}-c${cid}-r${canvasRow.rev}-z${z}-${x}-${y}"` : null;
         if (isClosed && req.headers['if-none-match'] === etag) {
           res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' });
           res.end();
           return;
         }
 
-        const wantBr = acceptsBrotli(req);
-        const wantGz = !wantBr && acceptsGzip(req);
-        const cacheKeyRev = compact ? `c:${canvasRow.rev}` : canvasRow.rev;
+        const wantGz = acceptsGzip(req);
+        const wantBr = !wantGz && acceptsBrotli(req);
+        const cacheKeyRev = `${tagPrefix}:${canvasRow.rev}`;
         let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, cacheKeyRev, z, x, y) : null;
         if (!cached) {
-          const tile = queryTile(dbCtx, cid, z, x, y, limits);
-          const jsonStr = compact
-            ? encodeCompactTile(tile)
-            : (tile.payloadJsons
-              ? `{"rev":${tile.rev},"strokes":[${tile.payloadJsons.join(',')}],"echoes":${JSON.stringify(tile.echoes)},"complete":${tile.complete ? 'true' : 'false'}}`
-              : JSON.stringify({
-                rev: tile.rev,
-                strokes: tile.strokes,
-                echoes: tile.echoes,
-                complete: tile.complete,
-              }));
-          const jsonBuf = Buffer.from(jsonStr, 'utf8');
-          const brBuf = wantBr && jsonBuf.length >= 512
-            ? zlib.brotliCompressSync(jsonBuf, {
+          const tileOpts = faceLod
+            ? { binary: isBin, compact: !isBin, maxStrokes: 360, minScreenPx: 3.2, skipEchoes: true, skipCover: true }
+            : isBin
+              ? { binary: true }
+              : compact
+                ? { compact: true }
+                : null;
+          const tile = queryTile(dbCtx, cid, z, x, y, limits, tileOpts);
+          let rawBuf;
+          if (isBin) {
+            const u8 = encodeBinaryTile(tile);
+            rawBuf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+          } else {
+            const jsonStr = (compact || faceLod)
+              ? encodeCompactTile(tile)
+              : (tile.payloadJsons
+                ? `{"rev":${tile.rev},"strokes":[${tile.payloadJsons.join(',')}],"echoes":${JSON.stringify(tile.echoes)},"complete":${tile.complete ? 'true' : 'false'}}`
+                : JSON.stringify({
+                  rev: tile.rev,
+                  strokes: tile.strokes,
+                  echoes: tile.echoes,
+                  complete: tile.complete,
+                }));
+            rawBuf = Buffer.from(jsonStr, 'utf8');
+          }
+          // Binary tiles are already delta+zigzag varint packed (~15% gzip gain vs high CPU cost); serve raw unless huge.
+          const minGzBytes = isBin ? 262144 : 512;
+          const gzBuf = wantGz && rawBuf.length >= minGzBytes ? zlib.gzipSync(rawBuf, { level: 1 }) : null;
+          const brBuf = !gzBuf && wantBr && rawBuf.length >= minGzBytes
+            ? zlib.brotliCompressSync(rawBuf, {
               params: {
-                [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
-                [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+                [zlib.constants.BROTLI_PARAM_MODE]: isBin ? zlib.constants.BROTLI_MODE_GENERIC : zlib.constants.BROTLI_MODE_TEXT,
+                [zlib.constants.BROTLI_PARAM_QUALITY]: 1,
               },
             })
             : null;
-          const gzBuf = !brBuf && jsonBuf.length >= 512 ? zlib.gzipSync(jsonBuf, { level: 1 }) : null;
           if (dbCtx.spatial) {
             const tileWorld = limits.TILE_PX / (2 ** z);
             dbCtx.spatial.putCachedResponse(cid, cacheKeyRev, z, x, y, {
@@ -253,38 +281,22 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
               maxx: (x + 1) * tileWorld,
               miny: y * tileWorld,
               maxy: (y + 1) * tileWorld,
-            }, jsonBuf, gzBuf, brBuf);
+            }, rawBuf, gzBuf, brBuf);
           }
-          cached = { jsonBuf, gzBuf, brBuf };
+          cached = { jsonBuf: rawBuf, gzBuf, brBuf };
         }
 
+        const ctype = isBin ? 'application/octet-stream' : 'application/json; charset=utf-8';
+        const minGzBytes = isBin ? 262144 : 512;
         const hdrs = isClosed
           ? { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' }
           : { 'Cache-Control': 'no-store' };
-        if (wantBr) {
-          if (!cached.brBuf && cached.jsonBuf.length >= 512) {
-            cached.brBuf = zlib.brotliCompressSync(cached.jsonBuf, {
-              params: {
-                [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
-                [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
-              },
-            });
-          }
-          if (cached.brBuf) {
-            sendBody(req, res, 200, 'application/json; charset=utf-8', cached.brBuf, {
-              ...hdrs,
-              'Content-Encoding': 'br',
-              Vary: 'Accept-Encoding',
-            }, false);
-            return;
-          }
-        }
         if (wantGz) {
-          if (!cached.gzBuf && cached.jsonBuf.length >= 512) {
+          if (!cached.gzBuf && cached.jsonBuf.length >= minGzBytes) {
             cached.gzBuf = zlib.gzipSync(cached.jsonBuf, { level: 1 });
           }
           if (cached.gzBuf) {
-            sendBody(req, res, 200, 'application/json; charset=utf-8', cached.gzBuf, {
+            sendBody(req, res, 200, ctype, cached.gzBuf, {
               ...hdrs,
               'Content-Encoding': 'gzip',
               Vary: 'Accept-Encoding',
@@ -292,7 +304,187 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
             return;
           }
         }
-        sendBody(req, res, 200, 'application/json; charset=utf-8', cached.jsonBuf, hdrs, false);
+        if (wantBr) {
+          if (!cached.brBuf && cached.jsonBuf.length >= minGzBytes) {
+            cached.brBuf = zlib.brotliCompressSync(cached.jsonBuf, {
+              params: {
+                [zlib.constants.BROTLI_PARAM_MODE]: isBin ? zlib.constants.BROTLI_MODE_GENERIC : zlib.constants.BROTLI_MODE_TEXT,
+                [zlib.constants.BROTLI_PARAM_QUALITY]: 1,
+              },
+            });
+          }
+          if (cached.brBuf) {
+            sendBody(req, res, 200, ctype, cached.brBuf, {
+              ...hdrs,
+              'Content-Encoding': 'br',
+              Vary: 'Accept-Encoding',
+            }, false);
+            return;
+          }
+        }
+        sendBody(req, res, 200, ctype, cached.jsonBuf, hdrs, false);
+        return;
+      }
+
+      const getFaceSnapBuf = (cid, x, y, span) => {
+        const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
+        if (!canvasRow) return null;
+        const safeSpan = Math.max(1e-4, Math.min(2 ** 28, span));
+        const qStep = Math.max(0.25, safeSpan * 0.02);
+        const rx = Math.round(x / qStep);
+        const ry = Math.round(y / qStep);
+        const rs = Math.round(Math.log2(safeSpan) * 8);
+        const revKey = `fsb:${canvasRow.rev}`;
+        let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, revKey, rs, rx, ry) : null;
+        if (!cached) {
+          const snap = queryFaceSnap(dbCtx, cid, x, y, safeSpan, 220);
+          if (!snap) return null;
+          const u8 = encodeBinaryTile(snap);
+          const rawBuf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+          if (dbCtx.spatial) {
+            const half = safeSpan * 0.52;
+            dbCtx.spatial.putCachedResponse(cid, revKey, rs, rx, ry, {
+              minx: x - half, maxx: x + half, miny: y - half, maxy: y + half,
+            }, rawBuf, null, null);
+          }
+          cached = { jsonBuf: rawBuf };
+        }
+        return cached.jsonBuf;
+      };
+
+      m = pathname.match(/^\/api\/canvases\/(\d+)\/face-snap$/);
+      if (m && method === 'GET') {
+        const cid = Number(m[1]);
+        const x = Number(url.searchParams.get('x') || 0);
+        const y = Number(url.searchParams.get('y') || 0);
+        const span = Number(url.searchParams.get('span') || 1024);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(span) || span <= 0) {
+          sendJson(req, res, 400, { error: 'Invalid face-snap parameters' });
+          return;
+        }
+        const rawBuf = getFaceSnapBuf(cid, x, y, span);
+        if (!rawBuf) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
+        sendBody(req, res, 200, 'application/octet-stream', rawBuf, { 'Cache-Control': 'no-store' }, false);
+        return;
+      }
+
+      if (pathname === '/api/face-batch' && method === 'GET') {
+        const qStr = url.searchParams.get('q') || '';
+        const parts = qStr.split(',').filter(Boolean).slice(0, 24);
+        const entries = [];
+        for (let i = 0; i < parts.length; i++) {
+          const segs = parts[i].split(':');
+          if (segs.length < 4) continue;
+          const cid = Number(segs[0]);
+          const x = Number(segs[1]);
+          const y = Number(segs[2]);
+          const span = Number(segs[3]);
+          const key = segs.length >= 5 ? Number(segs[4]) : i;
+          if (!Number.isInteger(cid) || cid <= 0 || !Number.isFinite(x) || !Number.isFinite(y)
+            || !Number.isFinite(span) || span <= 0 || !Number.isFinite(key)) continue;
+          const buf = getFaceSnapBuf(cid, x, y, span);
+          if (buf) entries.push({ key: key >>> 0, buf });
+        }
+        const packed = encodeBinaryBatch(entries);
+        const rawBuf = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
+        sendBody(req, res, 200, 'application/octet-stream', rawBuf, { 'Cache-Control': 'no-store' }, false);
+        return;
+      }
+
+      m = pathname.match(/^\/api\/canvases\/(\d+)\/tile-batch$/);
+      if (m && method === 'GET') {
+        const cid = Number(m[1]);
+        const z = parseIntParam(url.searchParams.get('z') || '');
+        if (!Number.isInteger(z) || z < limits.ZOOM_MIN_EXP || z > limits.ZOOM_MAX_EXP) {
+          sendJson(req, res, 400, { error: 'Invalid zoom' });
+          return;
+        }
+        const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
+        if (!canvasRow) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
+        const rawTiles = (url.searchParams.get('tiles') || '').split(',').filter(Boolean).slice(0, 24);
+        const coords = [];
+        for (let i = 0; i < rawTiles.length; i++) {
+          const [xs, ys] = rawTiles[i].split(':');
+          const tx = parseIntParam(xs);
+          const ty = parseIntParam(ys);
+          if (Number.isInteger(tx) && Number.isInteger(ty)) coords.push({ x: tx, y: ty });
+        }
+        if (coords.length === 0) {
+          sendJson(req, res, 400, { error: 'No valid tile coordinates' });
+          return;
+        }
+        const batchKey = coords.map((c) => `${c.x}:${c.y}`).join(',');
+        const batchRev = `vb2:${canvasRow.rev}`;
+        let cachedBatch = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, batchRev, z, batchKey, 0) : null;
+        if (!cachedBatch) {
+          let sharedStrokes;
+          let batchTiles;
+          let minTx = Infinity, maxTx = -Infinity, minTy = Infinity, maxTy = -Infinity;
+          for (let i = 0; i < coords.length; i++) {
+            const { x, y } = coords[i];
+            if (x < minTx) minTx = x;
+            if (x > maxTx) maxTx = x;
+            if (y < minTy) minTy = y;
+            if (y > maxTy) maxTy = y;
+          }
+          if (dbCtx.spatial && typeof dbCtx.spatial.queryTileBatch === 'function') {
+            const qb = dbCtx.spatial.queryTileBatch(canvasRow, z, coords, limits);
+            sharedStrokes = qb.strokes;
+            batchTiles = new Array(qb.tileBoxes.length);
+            for (let i = 0; i < qb.tileBoxes.length; i++) {
+              const tb = qb.tileBoxes[i];
+              let idxs = tb.vis;
+              if (idxs.length > qb.maxPerTile) {
+                idxs.sort((a, b) => (qb.sharedMeta[b].extent - qb.sharedMeta[a].extent) || (qb.sharedMeta[a].id - qb.sharedMeta[b].id));
+                idxs.length = qb.maxPerTile;
+                idxs.sort((a, b) => a - b);
+              }
+              const visMeta = new Array(idxs.length);
+              for (let j = 0; j < idxs.length; j++) visMeta[j] = qb.sharedMeta[idxs[j]];
+              const echoes = extractTileEchoes(visMeta, tb.hidden, z, qb.tw, tb.x0, tb.y0);
+              batchTiles[i] = {
+                x: tb.x, y: tb.y,
+                complete: idxs.length < qb.maxPerTile && tb.hidden.length === 0,
+                echoes,
+                indices: idxs,
+              };
+            }
+          } else {
+            const strokeIndexById = new Map();
+            sharedStrokes = [];
+            batchTiles = new Array(coords.length);
+            for (let i = 0; i < coords.length; i++) {
+              const { x, y } = coords[i];
+              const t = queryTile(dbCtx, cid, z, x, y, limits, { binary: true });
+              const idxs = new Array(t.strokes.length);
+              for (let j = 0; j < t.strokes.length; j++) {
+                const s = t.strokes[j];
+                let si = strokeIndexById.get(s.id);
+                if (si === undefined) {
+                  si = sharedStrokes.length;
+                  strokeIndexById.set(s.id, si);
+                  sharedStrokes.push(s);
+                }
+                idxs[j] = si;
+              }
+              batchTiles[i] = { x, y, complete: t.complete, echoes: t.echoes, indices: idxs };
+            }
+          }
+          const packed = encodeDeduplicatedTileBatch({
+            rev: canvasRow.rev,
+            strokes: sharedStrokes,
+            tiles: batchTiles,
+          });
+          const rawBuf = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
+          if (dbCtx.spatial) {
+            const tw = limits.TILE_PX / (2 ** z);
+            dbCtx.spatial.putCachedResponse(cid, batchRev, z, batchKey, 0, {
+              minx: minTx * tw, maxx: (maxTx + 1) * tw, miny: minTy * tw, maxy: (maxTy + 1) * tw,
+            }, rawBuf, null, null);
+          }
+          cachedBatch = { jsonBuf: rawBuf };
+        }
+        sendBody(req, res, 200, 'application/octet-stream', cachedBatch.jsonBuf, { 'Cache-Control': 'no-store' }, false);
         return;
       }
 

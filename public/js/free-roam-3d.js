@@ -13,17 +13,15 @@ import { formatFaceLabel, solidDisplayName } from './solid-state.js';
 function drawTexturedTriangle(ctx, img, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, u2, v2) {
   const det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
   if (Math.abs(det) < 1e-6) return;
-  // Slightly expand clip outward by 0.65 px from centroid to eliminate hairline Canvas 2D seams
-  const cx = (x0 + x1 + x2) / 3;
-  const cy = (y0 + y1 + y2) / 3;
-  const pad = (x, y) => {
-    const dx = x - cx, dy = y - cy;
-    const d = Math.hypot(dx, dy) || 1;
-    return [x + (dx / d) * 0.65, y + (dy / d) * 0.65];
-  };
-  const [px0, py0] = pad(x0, y0);
-  const [px1, py1] = pad(x1, y1);
-  const [px2, py2] = pad(x2, y2);
+  // Zero-allocation inline centroid seam bleed (0.65 px)
+  const cx = (x0 + x1 + x2) * (1 / 3);
+  const cy = (y0 + y1 + y2) * (1 / 3);
+  const d0 = Math.hypot(x0 - cx, y0 - cy) || 1;
+  const d1 = Math.hypot(x1 - cx, y1 - cy) || 1;
+  const d2 = Math.hypot(x2 - cx, y2 - cy) || 1;
+  const px0 = x0 + ((x0 - cx) / d0) * 0.65, py0 = y0 + ((y0 - cy) / d0) * 0.65;
+  const px1 = x1 + ((x1 - cx) / d1) * 0.65, py1 = y1 + ((y1 - cy) / d1) * 0.65;
+  const px2 = x2 + ((x2 - cx) / d2) * 0.65, py2 = y2 + ((y2 - cy) / d2) * 0.65;
 
   const inv = 1 / det;
   const a = ((x1 - x0) * (v2 - v0) - (x2 - x0) * (v1 - v0)) * inv;
@@ -123,7 +121,7 @@ function drawPerspectiveFace(ctx, ft, tex, roamCam, vw, vh, M, subdivisions) {
   }
 }
 
-export function createFreeRoamView({ stageEl, camera, renderer, solidState, onExit, onLandAt }) {
+export function createFreeRoamView({ stageEl, camera, renderer, solidState, sharedTextures = null, onExit, onLandAt }) {
   let active = false;
   let mode = 'transposed'; // 'transposed' | 'origin'
   let roamCam = null;
@@ -134,7 +132,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
   let keysHeld = new Set();
   let lastKeyTick = 0;
 
-  const textures = createFaceTextures({
+  const ownsTextures = !sharedTextures;
+  const textures = sharedTextures || createFaceTextures({
     onDirty: () => { if (active) renderer.scheduleDraw(); },
     getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
     getMaxTime: () => renderer.getMaxTime(),
@@ -292,8 +291,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     ctx.imageSmoothingEnabled = true;
     for (let i = 0; i < drawList.length; i++) {
       const { ft, vz, facing } = drawList[i];
-      const tex = textures.get(ft.faceIndex);
-      const sub = vz < 3.6 || ft.ring <= 1 ? 4 : 2;
+      const tex = textures.get(ft.faceIndex, shapeObj.name);
+      const sub = (dragMode || keysHeld.size > 0) ? 2 : (vz < 3.6 || ft.ring <= 1 ? 3 : 2);
       if (tex && tex.canvas) {
         drawPerspectiveFace(ctx, ft, tex, roamCam, vw, vh, M, sub);
       }
@@ -554,7 +553,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     },
     destroy() {
       exit();
-      textures.freeAll();
+      if (ownsTextures) textures.freeAll();
       if (hudEl) { hudEl.remove(); hudEl = null; }
     },
   };

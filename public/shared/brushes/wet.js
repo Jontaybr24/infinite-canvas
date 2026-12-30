@@ -5,38 +5,31 @@ import { COS_LUT, SIN_LUT, resamplePathScratch } from './rng.js';
 function drawWatercolor(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(1.2, style.width * 0.28);
-  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 1.45 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(3.6, style.width * 0.68);
+  const samples = resamplePathScratch(pts, step, false, clip, pad);
   const jitter = style.width * 0.18;
 
-  // Soft translucent wash layers
-  for (let layer = 0; layer < 3; layer++) {
-    const layerScale = 0.75 + layer * 0.25;
-    const layerAlpha = style.opacity * (0.14 - layer * 0.03);
+  for (let layer = 0; layer < 2; layer++) {
+    const layerScale = 0.82 + layer * 0.32;
+    ctx.globalAlpha = Math.max(0.03, style.opacity * (0.24 - layer * 0.08));
+    ctx.beginPath();
+    let any = false;
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i];
-      if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
-        rng.skip(6);
-        continue;
-      }
-      const rx = style.width * (0.42 + 0.28 * s.p) * layerScale * (0.85 + 0.3 * rng());
-      const ry = rx * (0.75 + 0.4 * rng());
-      ctx.globalAlpha = Math.max(0.02, layerAlpha * (0.7 + 0.6 * rng()));
+      if (s.skipBefore > 0) rng.skip(s.skipBefore * 4);
+      const rx = style.width * (0.46 + 0.28 * s.p) * layerScale * (0.88 + 0.24 * rng());
+      const ry = rx * (0.78 + 0.36 * rng());
       const ex = s.x + (rng() - 0.5) * jitter;
       const ey = s.y + (rng() - 0.5) * jitter;
-      const rot = rng() * Math.PI;
-      ctx.beginPath();
-      ctx.ellipse(ex, ey, rx, ry, rot, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(ex + rx, ey);
+      ctx.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2);
+      any = true;
     }
+    if (samples.trailingSkipped > 0) rng.skip(samples.trailingSkipped * 4);
+    if (any) ctx.fill();
   }
 
-  // Subtle wet edge pooling ring on sparse samples
   ctx.strokeStyle = style.color;
   ctx.lineWidth = Math.max(0.6, style.width * 0.07);
   ctx.globalAlpha = style.opacity * 0.16;
@@ -44,7 +37,6 @@ function drawWatercolor(ctx, pts, style, rng, clip) {
   let anyRing = false;
   for (let i = 0; i < samples.length; i += 3) {
     const s = samples[i];
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) continue;
     const r = style.width * (0.58 + 0.2 * s.p);
     ctx.moveTo(s.x + r, s.y);
     ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
@@ -57,43 +49,42 @@ function drawWatercolor(ctx, pts, style, rng, clip) {
 function drawWetInk(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  ctx.strokeStyle = style.color;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  const step = Math.max(0.8, style.width * 0.18);
-  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 1.55 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(2.4, style.width * 0.45);
+  const samples = resamplePathScratch(pts, step, false, clip, pad);
 
-  // Solid wet core
   ctx.globalAlpha = style.opacity;
+  ctx.beginPath();
+  let anyCore = false;
+  const bleeds = [];
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
+    if (s.skipBefore > 0) rng.skip(s.skipBefore * 4);
     const bleedProb = i === 0 || i === samples.length - 1 ? 0.9 : 0.14 + 0.22 * s.p;
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
-      if (rng() < bleedProb) rng.skip(4);
-      continue;
-    }
     const r = Math.max(0.5, style.width * (0.35 + 0.38 * s.p));
-    ctx.beginPath();
+    ctx.moveTo(s.x + r, s.y);
     ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Bleeding blotches where ink pools (slow / high pressure or ends)
+    anyCore = true;
     if (rng() < bleedProb) {
       const ai = (rng() * 512) & 511;
       const dist = r * (0.4 + 0.85 * rng());
       const br = r * (0.25 + 0.55 * rng());
-      ctx.globalAlpha = style.opacity * (0.28 + 0.35 * rng());
-      ctx.beginPath();
-      ctx.arc(s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, br, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = style.opacity;
+      bleeds.push(s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, br);
+    } else {
+      rng.skip(3);
     }
+  }
+  if (samples.trailingSkipped > 0) rng.skip(samples.trailingSkipped * 4);
+  if (anyCore) ctx.fill();
+  if (bleeds.length > 0) {
+    ctx.globalAlpha = style.opacity * 0.45;
+    ctx.beginPath();
+    for (let i = 0; i < bleeds.length; i += 3) {
+      const bx = bleeds[i], by = bleeds[i + 1], br = bleeds[i + 2];
+      ctx.moveTo(bx + br, by);
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+    }
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -101,48 +92,34 @@ function drawWetInk(ctx, pts, style, rng, clip) {
 function drawSplatter(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(1.5, style.width * 0.45);
-  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 2.9 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(3.6, style.width * 0.9);
+  const samples = resamplePathScratch(pts, step, false, clip, pad);
+  ctx.globalAlpha = style.opacity * 0.82;
+  ctx.beginPath();
+  let anyCore = false;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
-      rng.skip(2);
-      const drops = 5 + Math.floor(rng() * 8);
-      rng.skip(drops * 4);
-      continue;
-    }
-    // Core irregular drop
+    if (s.skipBefore > 0) rng.skip(s.skipBefore * 23);
     const coreR = Math.max(0.6, style.width * (0.2 + 0.3 * s.p) * (0.6 + 0.7 * rng()));
-    ctx.globalAlpha = style.opacity * (0.7 + 0.3 * rng());
-    ctx.beginPath();
+    ctx.moveTo(s.x + coreR, s.y);
     ctx.arc(s.x, s.y, coreR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Scattered droplets up to 2.6x width
-    const drops = 5 + Math.floor(rng() * 8);
+    anyCore = true;
+    const drops = 3 + Math.floor(rng() * 5);
     for (let d = 0; d < drops; d++) {
       const ai = (rng() * 512) & 511;
       const u1 = rng();
       const dist = (0.3 + u1 * Math.sqrt(u1) * 2.3) * style.width;
       const u2 = rng();
-      const dr = Math.max(0.4, style.width * (0.04 + 0.22 * u2 * u2));
-      ctx.globalAlpha = style.opacity * (0.45 + 0.55 * rng());
+      const dr = Math.max(0.5, style.width * (0.05 + 0.22 * u2 * u2));
       const px = s.x + COS_LUT[ai] * dist;
       const py = s.y + SIN_LUT[ai] * dist;
-      if (dr <= 1.2) {
-        ctx.fillRect(px - dr, py - dr, dr * 2, dr * 2);
-      } else {
-        ctx.beginPath();
-        ctx.arc(px, py, dr, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.fillRect(px - dr, py - dr, dr * 2, dr * 2);
     }
+    if (drops < 7) rng.skip((7 - drops) * 3);
   }
+  if (samples.trailingSkipped > 0) rng.skip(samples.trailingSkipped * 23);
+  if (anyCore) ctx.fill();
   ctx.restore();
 }
 

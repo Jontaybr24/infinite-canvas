@@ -31,7 +31,7 @@ export function createPostsPanel(containerEl, { portalBase = '/master', onStatus
         <option value="announcement">Fresh-Visit Announcement</option>
         <option value="patch_note">What's New Patch Note</option>
       </select>
-      <input id="post-version" class="admin-input sm-select" type="text" maxlength="32" placeholder="Version (e.g. v1.0.0)">
+      <input id="post-version" class="admin-input sm-select" type="text" maxlength="32" placeholder="Version (e.g. v0.1.2.0)">
       <label class="post-check-lbl"><input id="post-show-visit" type="checkbox" checked> Show on fresh visits</label>
     </div>
     <input id="post-title" class="admin-input full" type="text" maxlength="120" placeholder="Headline" required>

@@ -11,7 +11,10 @@ function boxesOverlap(a, b) {
 }
 
 function strokeDrawZ(s) {
-  return Math.log2(drawZoomFromQ(s.q));
+  if (s._dz !== undefined) return s._dz;
+  const dz = Math.log2(drawZoomFromQ(s.q));
+  s._dz = dz;
+  return dz;
 }
 
 export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOriginY = null) {
@@ -200,11 +203,11 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
       if (strength > maxShiftStrength) maxShiftStrength = strength;
       if (zoomDepth > maxZoomDepth) maxZoomDepth = zoomDepth;
 
-      // Batch covering strokes sharing the same scale tier, color, and shift bucket.
-      // Grouping by scale tier lets us sort coarsest->finest so medium macros (e.g. z=-1)
-      // always render ON TOP of giant screen-filling macros (e.g. z=-9) and never disappear!
+      // Batch covering strokes sharing the same scale tier, color bucket, and shift bucket.
+      // Grouping by scale tier keeps coarser macros beneath finer ones while bounding offscreen shift passes.
       const tierZ = Math.round(meta.macroDz);
-      const gKey = `${tierZ}|${s.color}|${Math.round(strength * 10)}|${fineL < 0.52 ? 0 : 1}`;
+      const colorBucket = strength >= 0.45 ? `${Math.round(hexLightness(s.color) * 4)}` : s.color;
+      const gKey = `${tierZ}|${colorBucket}|${Math.round(strength * 5)}|${fineL < 0.52 ? 0 : 1}`;
       let grp = macroGroupMap.get(gKey);
       if (!grp) {
         grp = {
@@ -239,8 +242,8 @@ export function partitionExcavation(strokes, tileZ, tileOriginX = null, tileOrig
   // finer micro layers so stacked drawings across 3+ scales stay cleanly separated and legible.
   if (fineEmerged.length > 1) {
     fineEmerged.sort((a, b) => {
-      const ta = Math.floor(strokeDrawZ(a) / 1.5);
-      const tb = Math.floor(strokeDrawZ(b) / 1.5);
+      const ta = Math.floor(a._dz / 1.5);
+      const tb = Math.floor(b._dz / 1.5);
       return (ta - tb) || (a.id - b.id);
     });
   }
@@ -283,12 +286,18 @@ export function computeLocalBuriedEchoes(strokes, tileZ, tileWorld) {
   const baseX = Number.isFinite(gx0) ? gx0 : 0;
   const baseY = Number.isFinite(gy0) ? gy0 : 0;
   const macroThreshold = minQ * 4;
-  const grid = new Array(64);
-
+  const macroIdxs = [];
   for (let i = 0; i < n; i++) {
     const m = strokes[i];
-    if (m.q < macroThreshold || !m._bbox) continue;
-    const b = m._bbox;
+    if (m.q >= macroThreshold && m._bbox) macroIdxs.push(i);
+  }
+  if (macroIdxs.length === 0) return [];
+  macroIdxs.sort((a, b) => (strokes[b].q - strokes[a].q) || (b - a));
+  const grid = new Array(64);
+  let fullCells = 0;
+  for (let mi = 0; mi < macroIdxs.length && fullCells < 64; mi++) {
+    const i = macroIdxs[mi];
+    const b = strokes[i]._bbox;
     const cx0 = Math.max(0, Math.min(7, Math.floor((b.minx - baseX) / cellSize)));
     const cx1 = Math.max(0, Math.min(7, Math.floor((b.maxx - baseX) / cellSize)));
     const cy0 = Math.max(0, Math.min(7, Math.floor((b.miny - baseY) / cellSize)));
@@ -298,8 +307,13 @@ export function computeLocalBuriedEchoes(strokes, tileZ, tileWorld) {
       for (let cx = cx0; cx <= cx1; cx++) {
         const ci = rowOff + cx;
         let list = grid[ci];
-        if (!list) { list = []; grid[ci] = list; }
-        list.push(i);
+        if (!list) {
+          list = [i];
+          grid[ci] = list;
+        } else if (list.length < 16) {
+          list.push(i);
+          if (list.length === 16) fullCells++;
+        }
       }
     }
   }
@@ -320,13 +334,13 @@ export function computeLocalBuriedEchoes(strokes, tileZ, tileWorld) {
 
     const needQ = s.q * 4;
     let coverMacroZ = null;
-    for (let j = list.length - 1; j >= 0; j--) {
+    for (let j = 0; j < list.length; j++) {
       const mIdx = list[j];
-      if (mIdx <= i) break;
       const m = strokes[mIdx];
-      if (m.q >= needQ && boxesOverlap(b, m._bbox)) {
-        const mz = Math.log2(drawZoomFromQ(m.q));
-        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
+      if (m.q < needQ) break;
+      if (mIdx > i && boxesOverlap(b, m._bbox)) {
+        coverMacroZ = strokeDrawZ(m);
+        break;
       }
     }
     if (coverMacroZ === null) continue;

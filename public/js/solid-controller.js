@@ -14,10 +14,29 @@ export function createSolidController({
   let view = null;
   let handle = null;
   let roamView = null;
+  let sharedTextures = null;
   let loadPromise = null;
   let roamPromise = null;
+  let texPromise = null;
   let lastDark = false;
   let lastLifted = false;
+
+  function ensureSharedTextures() {
+    if (sharedTextures) return Promise.resolve(sharedTextures);
+    if (!texPromise) {
+      texPromise = import('./face-textures.js').then(({ createFaceTextures }) => {
+        sharedTextures = createFaceTextures({
+          onDirty: () => {
+            if ((view && view.isLifted) || (roamView && roamView.isActive)) renderer.scheduleDraw();
+          },
+          getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
+          getMaxTime: () => renderer.getMaxTime(),
+        });
+        return sharedTextures;
+      });
+    }
+    return texPromise;
+  }
 
   function syncUi() {
     const lifted = Boolean((view && view.isLifted) || (roamView && roamView.isActive));
@@ -35,12 +54,13 @@ export function createSolidController({
   async function ensureRoamLoaded() {
     if (roamView) return roamView;
     if (!roamPromise) {
-      roamPromise = import('./free-roam-3d.js').then(({ createFreeRoamView }) => {
+      roamPromise = Promise.all([import('./free-roam-3d.js'), ensureSharedTextures()]).then(([{ createFreeRoamView }, tex]) => {
         roamView = createFreeRoamView({
           stageEl,
           camera,
           renderer,
           solidState,
+          sharedTextures: tex,
           onExit() {
             syncUi();
           },
@@ -63,12 +83,13 @@ export function createSolidController({
   async function ensureLoaded() {
     if (view && handle) return;
     if (!loadPromise) {
-      loadPromise = Promise.all([import('./solid-view.js'), import('./solid-handle.js')]).then(([vm, hm]) => {
+      loadPromise = Promise.all([import('./solid-view.js'), import('./solid-handle.js'), ensureSharedTextures()]).then(([vm, hm, tex]) => {
         view = vm.createSolidView({
           stageEl,
           camera,
           renderer,
           solidState,
+          sharedTextures: tex,
           onStateChange: syncUi,
           onLandFace(faceIdx, announce) {
             if (onLandFace) onLandFace(faceIdx, announce);
@@ -164,6 +185,7 @@ export function createSolidController({
       if (roamView) roamView.destroy();
       if (handle) handle.destroy();
       if (view) view.destroy();
+      if (sharedTextures) { sharedTextures.freeAll(); sharedTextures = null; }
       if (typeof document !== 'undefined') {
         document.body.classList.remove('solid-lifted');
         document.body.classList.remove('free-roam-active');

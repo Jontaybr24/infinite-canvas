@@ -6,15 +6,16 @@ import {
 } from '../shared/solids.js';
 import { createFaceTextures } from './face-textures.js';
 
-const SNAP_DEG = 14, SNAP_MS = 520, HOP_MS = 900, LIFT_MS = 320, INERTIA_MS = 600, FADE_MS = 120;
+const SNAP_DEG = 14, SNAP_MS = 220, HOP_MS = 320, LIFT_MS = 180, INERTIA_MS = 420, FADE_MS = 100;
 const easeOut = (t) => 1 - (1 - t) ** 3;
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2);
 const reducedMotion = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function createSolidView({ stageEl, camera, renderer, solidState, onStateChange, onLandFace }) {
+export function createSolidView({ stageEl, camera, renderer, solidState, sharedTextures = null, onStateChange, onLandFace }) {
   let lifted = false, q = [0, 0, 0, 1], k = 1, originFace = 0;
   let anim = null, inertia = null, snapCanvas = null, snapFace = 0, snapFade = null;
-  const textures = createFaceTextures({
+  const ownsTextures = !sharedTextures;
+  const textures = sharedTextures || createFaceTextures({
     onDirty: () => { if (lifted) renderer.scheduleDraw(); },
     getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
     getMaxTime: () => renderer.getMaxTime(),
@@ -155,7 +156,7 @@ export function createSolidView({ stageEl, camera, renderer, solidState, onState
     if (snapFade) {
       const t = Math.min(1, (now - snapFade.t0) / snapFade.dur);
       textures.prepareVisible(s, [snapFade.targetFace], solidState, camera, r, 1, dpr, now);
-      const tex = textures.get(snapFade.targetFace), tf = s.faces[snapFade.targetFace];
+      const tex = textures.get(snapFade.targetFace, s.name), tf = s.faces[snapFade.targetFace];
       ctx.fillStyle = `rgb(${br},${bg},${bb})`; ctx.fillRect(0, 0, vw, vh);
       if (tex) {
         const hs = tex.polyMaxR * r, ft = faceTransform(tf, landingMatrix(tf), 1, vw, vh);
@@ -177,7 +178,7 @@ export function createSolidView({ stageEl, camera, renderer, solidState, onState
     const darkBg = (0.2126 * br + 0.7152 * bg + 0.0722 * bb) < 115;
 
     for (let i = 0; i < vis.length; i++) {
-      const fi = vis[i], face = s.faces[fi], t = faceTransform(face, M, k, vw, vh), tex = textures.get(fi);
+      const fi = vis[i], face = s.faces[fi], t = faceTransform(face, M, k, vw, vh), tex = textures.get(fi, s.name);
       const pts = []; let cx = 0, cy = 0;
       for (const [pu, pv] of face.poly) {
         const sx = t.a * pu * r + t.c * pv * r + t.e, sy = t.b * pu * r + t.d * pv * r + t.f;
@@ -312,7 +313,7 @@ export function createSolidView({ stageEl, camera, renderer, solidState, onState
       stageEl.removeEventListener('pointerdown', onDown); stageEl.removeEventListener('pointermove', onMove);
       stageEl.removeEventListener('pointerup', onUp); stageEl.removeEventListener('pointercancel', onUp);
       stageEl.removeEventListener('wheel', onWheel); window.removeEventListener('keydown', onKey);
-      textures.freeAll();
+      if (ownsTextures) textures.freeAll();
     },
   };
 }

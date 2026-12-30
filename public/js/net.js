@@ -1,4 +1,9 @@
 // API requests and Server-Sent Events stream with auto-reconnect.
+import {
+  decodeBinaryBatch,
+  decodeBinaryTile,
+  decodeDeduplicatedTileBatch,
+} from '../shared/tile-bin.js';
 
 async function requestJson(url, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -61,12 +66,50 @@ export function expandCompactTile(raw) {
   return { rev: raw.rev, strokes, echoes: raw.e || [], complete: Boolean(raw.k) };
 }
 
-export async function fetchTile(canvasId, z, x, y, signal) {
-  const res = await requestJson(`/api/canvases/${canvasId}/tiles/${z}/${x}/${y}?fmt=c`, { signal });
-  if (res.ok && res.data && res.data.v === 2) {
-    res.data = expandCompactTile(res.data);
+async function requestBinaryTile(url, signal) {
+  const res = await fetch(url, { signal, credentials: 'same-origin' });
+  if (!res.ok) return { ok: false, status: res.status, data: null, headers: res.headers };
+  const ctype = res.headers.get('content-type') || '';
+  if (ctype.includes('octet-stream')) {
+    const buf = await res.arrayBuffer();
+    return { ok: true, status: res.status, data: decodeBinaryTile(buf), headers: res.headers };
   }
-  return res;
+  const raw = await res.json().catch(() => null);
+  return { ok: true, status: res.status, data: raw && raw.v === 2 ? expandCompactTile(raw) : raw, headers: res.headers };
+}
+
+export function fetchTile(canvasId, z, x, y, signal) {
+  return requestBinaryTile(`/api/canvases/${canvasId}/tiles/${z}/${x}/${y}?fmt=b`, signal);
+}
+
+export function fetchFaceTile(canvasId, z, x, y, signal) {
+  return requestBinaryTile(`/api/canvases/${canvasId}/tiles/${z}/${x}/${y}?fmt=b&lod=face`, signal);
+}
+
+export function fetchFaceSnap(canvasId, x, y, span, signal) {
+  const url = `/api/canvases/${canvasId}/face-snap?x=${x.toFixed(2)}&y=${y.toFixed(2)}&span=${span.toFixed(2)}`;
+  return requestBinaryTile(url, signal);
+}
+
+export async function fetchFaceBatch(items, signal) {
+  if (!items || items.length === 0) return { ok: true, status: 200, data: [] };
+  const q = items.map((it, idx) => `${it.cid}:${it.x.toFixed(2)}:${it.y.toFixed(2)}:${it.span.toFixed(2)}:${it.key ?? idx}`).join(',');
+  const res = await fetch(`/api/face-batch?q=${encodeURIComponent(q)}`, { signal, credentials: 'same-origin' });
+  if (!res.ok) return { ok: false, status: res.status, data: null };
+  const buf = await res.arrayBuffer();
+  return { ok: true, status: res.status, data: decodeBinaryBatch(buf) };
+}
+
+export async function fetchTileBatch(canvasId, z, coords, signal) {
+  if (!coords || coords.length === 0) return { ok: true, status: 200, data: [] };
+  const tilesParam = coords.map((c) => `${c.x}:${c.y}`).join(',');
+  const res = await fetch(`/api/canvases/${canvasId}/tile-batch?z=${z}&tiles=${encodeURIComponent(tilesParam)}`, {
+    signal,
+    credentials: 'same-origin',
+  });
+  if (!res.ok) return { ok: false, status: res.status, data: null };
+  const buf = await res.arrayBuffer();
+  return { ok: true, status: res.status, data: decodeDeduplicatedTileBatch(buf) };
 }
 
 export function postStroke(canvasId, payload) {

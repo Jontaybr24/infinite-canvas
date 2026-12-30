@@ -307,7 +307,7 @@ function applyCanvas(canvas) {
   emptyEl.classList.toggle('hidden', Boolean(canvas));
   toolbar.setVisible(isOpen);
   if (input) input.setReadOnly(!isOpen);
-  renderer.setCanvasId(solidState.activeSheetId());
+  renderer.setCanvasId(solidState.activeSheetId(), { clearCache: switched });
   toolbar.setSolidState(solidState.solid, solidState.faceIndex);
   notices.setCanvas(canvas);
   pruneOwnStrokes();

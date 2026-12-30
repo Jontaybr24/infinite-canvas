@@ -5,41 +5,28 @@ import { COS_LUT, SIN_LUT, resamplePathScratch, traceSmoothPath } from './rng.js
 function drawSpray(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(2.0, style.width * 0.42);
-  const samples = resamplePathScratch(pts, step, false);
   const radius = style.width * 1.45;
-  const particles = Math.max(6, Math.min(32, Math.round(style.width * 1.1)));
   const pad = radius * 1.2 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(4.0, style.width * 0.85);
+  const samples = resamplePathScratch(pts, step, false, clip, pad);
+  const particles = Math.max(4, Math.min(10, Math.round(style.width * 0.45)));
   const skipN = particles * 4;
+  ctx.globalAlpha = style.opacity * 0.34;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
-      rng.skip(skipN);
-      continue;
-    }
+    if (s.skipBefore > 0) rng.skip(s.skipBefore * skipN);
     const rEff = radius * (0.75 + 0.4 * s.p);
-    const invR = 1 / (rEff + 0.01);
     for (let k = 0; k < particles; k++) {
       const u = (rng() + rng()) * 0.5;
       const dist = Math.abs(u * 2 - 1) * rEff;
       const ai = (rng() * 512) & 511;
-      const dotR = Math.max(0.45, style.width * (0.03 + 0.045 * rng()));
-      ctx.globalAlpha = style.opacity * (0.14 + 0.42 * (1 - dist * invR));
+      const dotR = Math.max(0.6, style.width * (0.045 + 0.055 * rng()));
       const px = s.x + COS_LUT[ai] * dist;
       const py = s.y + SIN_LUT[ai] * dist;
-      if (dotR <= 1.2) {
-        ctx.fillRect(px - dotR, py - dotR, dotR * 2, dotR * 2);
-      } else {
-        ctx.beginPath();
-        ctx.arc(px, py, dotR, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.fillRect(px - dotR, py - dotR, dotR * 2, dotR * 2);
     }
   }
+  if (samples.trailingSkipped > 0) rng.skip(samples.trailingSkipped * skipN);
   ctx.restore();
 }
 
@@ -74,48 +61,35 @@ function drawNeon(ctx, pts, style) {
 function drawStipple(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(1.5, style.width * 0.45);
-  const samples = resamplePathScratch(pts, step, false);
   const spread = style.width * 1.1;
   const pad = spread + style.width * 0.2 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(3.2, style.width * 0.85);
+  const samples = resamplePathScratch(pts, step, false, clip, pad);
+  ctx.globalAlpha = style.opacity * 0.82;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    const dots = 4 + Math.floor(s.p * 8);
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
-      rng.skip(dots * 4);
-      continue;
-    }
+    if (s.skipBefore > 0) rng.skip(s.skipBefore * 21);
+    const dots = 3 + Math.floor(s.p * 4);
     for (let k = 0; k < dots; k++) {
       const ai = (rng() * 512) & 511;
       const dist = Math.sqrt(rng()) * spread;
-      const r = Math.max(0.55, style.width * (0.06 + 0.08 * rng()));
-      ctx.globalAlpha = style.opacity * (0.65 + 0.35 * rng());
+      const r = Math.max(0.65, style.width * (0.07 + 0.08 * rng()));
       const px = s.x + COS_LUT[ai] * dist;
       const py = s.y + SIN_LUT[ai] * dist;
-      if (r <= 1.2) {
-        ctx.fillRect(px - r, py - r, r * 2, r * 2);
-      } else {
-        ctx.beginPath();
-        ctx.arc(px, py, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.fillRect(px - r, py - r, r * 2, r * 2);
     }
+    if (dots < 7) rng.skip((7 - dots) * 3);
   }
+  if (samples.trailingSkipped > 0) rng.skip(samples.trailingSkipped * 21);
   ctx.restore();
 }
 
-function traceStar(ctx, cx, cy, outerR, innerR, rot) {
-  const spikes = 5;
-  ctx.beginPath();
-  for (let i = 0; i < spikes * 2; i++) {
-    const r = i % 2 === 0 ? outerR : innerR;
-    const a = rot + (i * Math.PI) / spikes;
-    const x = cx + Math.cos(a) * r;
-    const y = cy + Math.sin(a) * r;
+function traceStar(ctx, cx, cy, outerR, innerR, rotIdx) {
+  for (let i = 0; i < 10; i++) {
+    const r = (i & 1) === 0 ? outerR : innerR;
+    const ai = (rotIdx + Math.round((i * 512) / 10)) & 511;
+    const x = cx + COS_LUT[ai] * r;
+    const y = cy + SIN_LUT[ai] * r;
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   }
@@ -125,31 +99,29 @@ function traceStar(ctx, cx, cy, outerR, innerR, rot) {
 function drawStars(ctx, pts, style, rng, clip) {
   ctx.save();
   ctx.fillStyle = style.color;
-  const step = Math.max(3, style.width * 1.35);
-  const samples = resamplePathScratch(pts, step, false);
   const pad = style.width * 2.1 + 2;
-  const cMinX = clip ? clip.minx - pad : -Infinity;
-  const cMaxX = clip ? clip.maxx + pad : Infinity;
-  const cMinY = clip ? clip.miny - pad : -Infinity;
-  const cMaxY = clip ? clip.maxy + pad : Infinity;
+  const step = Math.max(5.5, style.width * 2.1);
+  const samples = resamplePathScratch(pts, step, false, clip, pad);
+  ctx.globalAlpha = style.opacity * 0.82;
+  ctx.beginPath();
+  let any = false;
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    const count = 1 + (rng() < 0.55 ? 1 : 0);
-    if (clip && (s.x < cMinX || s.x > cMaxX || s.y < cMinY || s.y > cMaxY)) {
-      rng.skip(count * 5);
-      continue;
-    }
+    if (s.skipBefore > 0) rng.skip(s.skipBefore * 9);
+    const count = 1 + (rng() < 0.45 ? 1 : 0);
     for (let k = 0; k < count; k++) {
       const ai = (rng() * 512) & 511;
       const dist = rng() * style.width * 1.15;
-      const outerR = Math.max(1.2, style.width * (0.3 + 0.5 * rng()) * (0.6 + 0.5 * s.p));
+      const outerR = Math.max(1.2, style.width * (0.32 + 0.48 * rng()) * (0.6 + 0.5 * s.p));
       const innerR = outerR * 0.42;
-      const rot = rng() * Math.PI * 2;
-      ctx.globalAlpha = style.opacity * (0.55 + 0.45 * rng());
-      traceStar(ctx, s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, outerR, innerR, rot);
-      ctx.fill();
+      const rotIdx = (rng() * 512) & 511;
+      traceStar(ctx, s.x + COS_LUT[ai] * dist, s.y + SIN_LUT[ai] * dist, outerR, innerR, rotIdx);
+      any = true;
     }
+    if (count < 2) rng.skip(4);
   }
+  if (samples.trailingSkipped > 0) rng.skip(samples.trailingSkipped * 9);
+  if (any) ctx.fill();
   ctx.restore();
 }
 

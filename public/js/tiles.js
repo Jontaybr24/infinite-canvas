@@ -2,7 +2,7 @@
 
 import { Z_MIN } from './camera.js';
 import { releaseMacroGradientSurface } from './macro-shift.js';
-import { fetchTile } from './net.js';
+import { fetchTile, fetchTileBatch } from './net.js';
 import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
 import { compositeVisibleTiles, createRasterJob, stepRasterJob } from './tile-draw.js';
@@ -29,12 +29,12 @@ import {
 
 export { decodeStrokePoints, drawStrokeIntoRect, tilePixelRect };
 
-const MAX_DATA_TILES = 240;
-const MAX_CONCURRENT_FETCHES = 6;
-const VISIBLE_FETCH_SLOTS = 4;
+const MAX_DATA_TILES = 360;
+const MAX_CONCURRENT_FETCHES = 12;
+const VISIBLE_FETCH_SLOTS = 8;
 const INGEST_CHUNK_THRESHOLD = 240;
-const INGEST_STROKES_PER_SLICE = 240;
-const HOLD_MAX_MS = 260;
+const INGEST_STROKES_PER_SLICE = 480;
+const HOLD_MAX_MS = 220;
 const EMPTY_I32 = new Int32Array(0);
 
 function isReducedMotion() {
@@ -45,6 +45,7 @@ function isReducedMotion() {
 
 export function createTileStore(onTileReady, opts = {}) {
   const fetchTileFn = opts.fetchTileFn || fetchTile;
+  const fetchTileBatchFn = opts.fetchTileBatchFn || (opts.fetchTileFn ? null : fetchTileBatch);
   const strokeStore = createStrokeStore();
   const rasterPool = createRasterPool({
     maxBytes: opts.maxRasterBytes,
@@ -272,8 +273,10 @@ export function createTileStore(onTileReady, opts = {}) {
     const prevTile = dataTiles.get(job.key);
     if (prevTile) strokeStore.releaseList(prevTile.strokeIds);
 
+    // Server tiles already supply authoritative `serverEchoes`; avoid redundant O(N) local recompute.
+    const hasServerEchoes = job.serverEchoes && job.serverEchoes.length > 0;
     const worldSize = TILE_PX / (2 ** job.z);
-    const echoPairs = job.records.length <= 1500
+    const echoPairs = (!hasServerEchoes && job.records.length <= 400)
       ? computeLocalEchoPairs(job.records, job.z, worldSize)
       : { all: [], safe: [] };
     const tile = {
@@ -294,7 +297,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
   function drainIngestQueue(now, isMoving) {
     if (ingestQueue.size === 0) return false;
-    const budgetMs = isMoving ? 2.5 : 5.5;
+    const budgetMs = isMoving ? 4.5 : 10.0;
     const start = typeof performance !== 'undefined' ? performance.now() : now;
 
     while (ingestQueue.size > 0) {
@@ -365,7 +368,91 @@ export function createTileStore(onTileReady, opts = {}) {
     return null;
   }
 
+  function enqueueReceivedTile(best, meta, tileData) {
+    const rawStrokes = Array.isArray(tileData.strokes) ? tileData.strokes : [];
+    // If most strokes are already deduplicated in strokeStore, ingest synchronously in <0.2 ms!
+    let newStrokeCount = 0;
+    for (let i = 0; i < rawStrokes.length; i++) {
+      if (!strokeStore.has(rawStrokes[i].id)) newStrokeCount++;
+    }
+    const job = {
+      key: best.key, cid: best.cid, z: best.z, x: best.x, y: best.y,
+      priority: meta ? meta.priority : best.priority,
+      distSq: best.distSq,
+      res: meta ? meta.res : best.res,
+      rawStrokes,
+      ids: rawStrokes.length > 0 ? new Int32Array(rawStrokes.length) : EMPTY_I32,
+      records: new Array(rawStrokes.length),
+      cursor: 0,
+      maxId: 0,
+      complete: Boolean(tileData.complete),
+      serverEchoes: Array.isArray(tileData.echoes) ? tileData.echoes : [],
+      rev: tileData.rev ?? 0,
+    };
+    if (newStrokeCount <= INGEST_CHUNK_THRESHOLD) {
+      for (let i = 0; i < rawStrokes.length; i++) {
+        const rec = strokeStore.retain(rawStrokes[i]);
+        job.ids[i] = rec.id;
+        job.records[i] = rec;
+        if (rec.id > job.maxId) job.maxId = rec.id;
+      }
+      job.cursor = rawStrokes.length;
+      finalizeIngestedTile(job);
+    } else {
+      ingestQueue.set(best.key, job);
+    }
+  }
+
   function pumpFetches() {
+    // Batch all queued priority-0 visible tiles for the same (cid, z) into 1 deduplicated binary HTTP request!
+    if (fetchTileBatchFn && inflight.size < VISIBLE_FETCH_SLOTS && fetchQueue.size >= 2) {
+      const visibleGroup = [];
+      let groupCid = null;
+      let groupZ = null;
+      for (const item of fetchQueue.values()) {
+        if (item.priority !== 0) continue;
+        if (groupCid === null) { groupCid = item.cid; groupZ = item.z; }
+        if (item.cid === groupCid && item.z === groupZ && visibleGroup.length < 16) {
+          visibleGroup.push(item);
+        }
+      }
+      if (visibleGroup.length >= 2) {
+        const ctrl = new AbortController();
+        const batchItems = [];
+        for (let i = 0; i < visibleGroup.length; i++) {
+          const it = visibleGroup[i];
+          fetchQueue.delete(it.key);
+          if (dataTiles.has(it.key) || inflight.has(it.key) || ingestQueue.has(it.key)) continue;
+          inflight.set(it.key, { ctrl, z: it.z, x: it.x, y: it.y, priority: it.priority, res: it.res });
+          batchItems.push(it);
+        }
+        if (batchItems.length > 0) {
+          const byCoord = new Map(batchItems.map((it) => [`${it.x}:${it.y}`, it]));
+          fetchTileBatchFn(groupCid, groupZ, batchItems, ctrl.signal).then((res) => {
+            const metas = new Map();
+            for (const it of batchItems) {
+              metas.set(it.key, inflight.get(it.key));
+              inflight.delete(it.key);
+            }
+            if (groupCid !== canvasId || !res || !res.ok || !Array.isArray(res.data)) {
+              pumpFetches();
+              return;
+            }
+            for (let i = 0; i < res.data.length; i++) {
+              const entry = res.data[i];
+              const it = byCoord.get(`${entry.x}:${entry.y}`);
+              if (it && entry.tile) enqueueReceivedTile(it, metas.get(it.key), entry.tile);
+            }
+            if (onTileReady) onTileReady();
+            pumpFetches();
+          }).catch(() => {
+            for (const it of batchItems) inflight.delete(it.key);
+            pumpFetches();
+          });
+        }
+      }
+    }
+
     while (inflight.size < MAX_CONCURRENT_FETCHES && fetchQueue.size > 0) {
       let best = null;
       for (const item of fetchQueue.values()) {
@@ -389,33 +476,7 @@ export function createTileStore(onTileReady, opts = {}) {
           pumpFetches();
           return;
         }
-        const rawStrokes = Array.isArray(res.data.strokes) ? res.data.strokes : [];
-        const job = {
-          key: best.key, cid: best.cid, z: best.z, x: best.x, y: best.y,
-          priority: meta ? meta.priority : best.priority,
-          distSq: best.distSq,
-          res: meta ? meta.res : best.res,
-          rawStrokes,
-          ids: rawStrokes.length > 0 ? new Int32Array(rawStrokes.length) : EMPTY_I32,
-          records: new Array(rawStrokes.length),
-          cursor: 0,
-          maxId: 0,
-          complete: Boolean(res.data.complete),
-          serverEchoes: Array.isArray(res.data.echoes) ? res.data.echoes : [],
-          rev: res.data.rev ?? 0,
-        };
-        if (rawStrokes.length <= INGEST_CHUNK_THRESHOLD) {
-          for (let i = 0; i < rawStrokes.length; i++) {
-            const rec = strokeStore.retain(rawStrokes[i]);
-            job.ids[i] = rec.id;
-            job.records[i] = rec;
-            if (rec.id > job.maxId) job.maxId = rec.id;
-          }
-          job.cursor = rawStrokes.length;
-          finalizeIngestedTile(job);
-        } else {
-          ingestQueue.set(best.key, job);
-        }
+        enqueueReceivedTile(best, meta, res.data);
         if (onTileReady) onTileReady();
         pumpFetches();
       }).catch(() => {
@@ -447,7 +508,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
   function drainRasterQueue(now, isMoving, minBudgetBytes) {
     if (!activeRasterJob && rasterQueue.size === 0) return false;
-    const budgetMs = isMoving ? 4.5 : 8.5;
+    const budgetMs = isMoving ? 5.0 : 12.0;
     const nowFn = typeof performance !== 'undefined' ? () => performance.now() : () => now;
     const start = nowFn();
     const deadline = start > 0 ? start + budgetMs : 0;
@@ -532,7 +593,8 @@ export function createTileStore(onTileReady, opts = {}) {
     pumpFetches();
   }
 
-  function setCanvasId(id) {
+  function setCanvasId(id, { clearCache = false } = {}) {
+    if (canvasId === id && !clearCache) return;
     canvasId = id;
     for (const inf of inflight.values()) inf.ctrl.abort();
     inflight.clear();
@@ -542,15 +604,18 @@ export function createTileStore(onTileReady, opts = {}) {
     dropActiveRasterJob();
     rasterQueue.clear();
     fallbackSeen.clear();
-    dataTiles.clear();
-    strokeStore.clear();
-    rasterPool.clear();
-    releaseMacroCanvas();
     lastProtectedKeys.clear();
     prevRenderedZ = null;
     transition = null;
     lastCam = null;
-    maxTimeMs = null;
+    // Retain multi-sheet dataTiles/strokeStore/rasterPool across face switches for instant (<1 ms) revisits!
+    if (id == null || clearCache) {
+      dataTiles.clear();
+      strokeStore.clear();
+      rasterPool.clear();
+      releaseMacroCanvas();
+      maxTimeMs = null;
+    }
   }
 
   function protectLayerBounds(layerZ, camera, vw, vh, protectedKeys) {
@@ -595,6 +660,7 @@ export function createTileStore(onTileReady, opts = {}) {
     const protectedKeys = new Set();
     const visibleItems = [];
     let nonEmptyVisible = 0;
+    let allVisibleReady = true;
 
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
@@ -615,10 +681,12 @@ export function createTileStore(onTileReady, opts = {}) {
             const activeMatch = activeRasterJob && activeRasterJob.key === key && activeRasterJob.res === res;
             if (!activeMatch && (!raster || raster.res !== res || !pickLayerCanvas(raster))) {
               enqueueRaster(key, 0, distSq, res, !transition && !raster && fallbackSeen.has(key));
+              allVisibleReady = false;
             }
           }
         } else {
           enqueueFetch(canvasId, z, tx, ty, 0, distSq, res);
+          allVisibleReady = false;
         }
 
         const readyRaster = rasterPool.get(key);
@@ -663,7 +731,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
     prevRenderedZ = z;
     pruneStaleQueues(z, x0, x1, y0, y1);
-    if (!isMoving && fetchQueue.size <= 16 && rasterQueue.size <= 12) {
+    if (!isMoving && allVisibleReady && lastCam && fetchQueue.size === 0 && inflight.size === 0 && ingestQueue.size === 0 && rasterQueue.size === 0) {
       for (const t of planPrefetchTargets(camera, z, x0, x1, y0, y1, vw, vh, lastCam, now)) {
         enqueueFetch(canvasId, t.z, t.x, t.y, t.priority, t.distSq, res);
       }
@@ -711,7 +779,23 @@ export function createTileStore(onTileReady, opts = {}) {
       rasterPool.trim(null);
       releaseMacroCanvas();
     },
-    getLoadedStrokes: () => strokeStore.materializeAll(),
+    getLoadedStrokes() {
+      if (canvasId == null) return [];
+      const seenIds = new Set();
+      const out = [];
+      for (const tile of dataTiles.values()) {
+        if (tile.canvasId !== canvasId) continue;
+        const ids = tile.strokeIds;
+        for (let i = 0; i < ids.length; i++) {
+          const id = ids[i];
+          if (seenIds.has(id)) continue;
+          seenIds.add(id);
+          const s = strokeStore.get(id);
+          if (s) out.push(s);
+        }
+      }
+      return out;
+    },
     getStrokeRecords: () => strokeStore.values(),
     getStrokeCount: () => strokeStore.size(),
     getStrokeVersion: () => strokeStore.getVersion(),

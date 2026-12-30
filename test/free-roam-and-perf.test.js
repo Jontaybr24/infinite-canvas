@@ -11,6 +11,16 @@ import { compactJs, minifyCss } from '../src/static-opt.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 import { expandCompactTile } from '../public/js/net.js';
 import {
+  decodeBinaryBatch,
+  decodeBinaryTile,
+  decodeDeduplicatedTileBatch,
+  encodeBinaryBatch,
+  encodeBinaryTile,
+  encodeDeduplicatedTileBatch,
+} from '../public/shared/tile-bin.js';
+import { createTileStore } from '../public/js/tiles.js';
+import { createCamera } from '../public/js/camera.js';
+import {
   computeTransposedFaceTransforms,
   createFreeRoamCamera,
   getFaceAdjacency,
@@ -163,8 +173,124 @@ test('static asset optimizer preserves valid JS syntax, minifies CSS, serves Bro
     assert.equal(cmpRaw.v, 2);
     const expanded = expandCompactTile(cmpRaw);
     assert.deepEqual(expanded, stdTile);
+
+    // Binary tile (?fmt=b) parity with JSON
+    const binRes = await fetch(`http://127.0.0.1:${port}/api/canvases/${canvas.id}/tiles/0/0/0?fmt=b`);
+    assert.equal(binRes.status, 200);
+    assert.ok((binRes.headers.get('content-type') || '').includes('octet-stream'));
+    const binTile = decodeBinaryTile(await binRes.arrayBuffer());
+    assert.equal(binTile.rev, stdTile.rev);
+    assert.equal(binTile.complete, stdTile.complete);
+    assert.equal(binTile.strokes.length, stdTile.strokes.length);
+    assert.equal(binTile.strokes[0].id, stdTile.strokes[0].id);
+    assert.equal(binTile.strokes[0].brush, 'pen');
+    assert.equal(binTile.strokes[0].color, '#18181b');
+    assert.ok(binTile.strokes[0].ptsBytes instanceof Uint8Array && binTile.strokes[0].ptsBytes.length > 0);
+
+    // Face-snap and /api/face-batch binary endpoints
+    const snapRes = await fetch(`http://127.0.0.1:${port}/api/canvases/${canvas.id}/face-snap?x=0&y=0&span=1024`);
+    assert.equal(snapRes.status, 200);
+    const snapTile = decodeBinaryTile(await snapRes.arrayBuffer());
+    assert.equal(snapTile.strokes.length, 1);
+
+    const fbRes = await fetch(`http://127.0.0.1:${port}/api/face-batch?q=${canvas.id}:0:0:1024:77`);
+    assert.equal(fbRes.status, 200);
+    const fbEntries = decodeBinaryBatch(await fbRes.arrayBuffer());
+    assert.equal(fbEntries.length, 1);
+    assert.equal(fbEntries[0].key, 77);
+    assert.equal(fbEntries[0].tile.strokes.length, 1);
+
+    // Deduplicated viewport /tile-batch endpoint
+    const tbRes = await fetch(`http://127.0.0.1:${port}/api/canvases/${canvas.id}/tile-batch?z=0&tiles=0:0,1:0`);
+    assert.equal(tbRes.status, 200);
+    const tbEntries = decodeDeduplicatedTileBatch(await tbRes.arrayBuffer());
+    assert.equal(tbEntries.length, 2);
+    assert.equal(tbEntries[0].x, 0);
+    assert.equal(tbEntries[0].tile.strokes.length, 1);
+    assert.equal(tbEntries[1].x, 1);
+    assert.equal(tbEntries[1].tile.strokes.length, 0);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('binary tile codec v2 round-trips covers, flags, echoes, and multi-sheet tileStore retains cache across face switches', async () => {
+  const ptsBytes = encodePoints([{ x: 0, y: 0, p: 0.5 }, { x: 40, y: 30, p: 0.8 }], 0, 0, 0.125);
+  const srcTile = {
+    rev: 9,
+    complete: true,
+    echoes: [{ x: 12, y: 18, targetZ: 3, count: 4, buried: true, macroDrawZ: -1 }],
+    strokes: [
+      {
+        id: 42, seq: 42, brush: 'spray', color: '#e11d48', opacity: 0.8, width: 12, seed: 99,
+        ox: 100.5, oy: -250.25, q: 0.125, t: 1700000000500, f: 2,
+        cover: { fineZ: 3.5, fineL: 0.25 }, ptsBytes,
+      },
+      {
+        id: 43, seq: 43, brush: 'watercolor', color: '#2563eb', opacity: 1, width: 24, seed: 101,
+        ox: 120, oy: -200, q: 0.25, t: 1700000001500, ptsBytes,
+      },
+    ],
+  };
+
+  const dec = decodeBinaryTile(encodeBinaryTile(srcTile));
+  assert.equal(dec.rev, 9);
+  assert.equal(dec.complete, true);
+  assert.deepEqual(dec.echoes, srcTile.echoes);
+  assert.equal(dec.strokes.length, 2);
+  assert.equal(dec.strokes[0].f, 2);
+  assert.deepEqual(dec.strokes[0].cover, { fineZ: 3.5, fineL: 0.25 });
+  assert.ok(Math.abs(dec.strokes[0].ox - 100.5) < 1e-3);
+  assert.equal(dec.strokes[1].t, 1700000001500);
+
+  const batchDec = decodeBinaryBatch(encodeBinaryBatch([{ key: 5, buf: encodeBinaryTile(srcTile) }]));
+  assert.equal(batchDec.length, 1);
+  assert.equal(batchDec[0].key, 5);
+  assert.equal(batchDec[0].tile.strokes.length, 2);
+
+  const vBatchDec = decodeDeduplicatedTileBatch(encodeDeduplicatedTileBatch({
+    rev: 9,
+    strokes: srcTile.strokes,
+    tiles: [
+      { x: 0, y: 0, complete: true, echoes: srcTile.echoes, indices: [0, 1] },
+      { x: 1, y: 0, complete: true, echoes: [], indices: [1] },
+    ],
+  }));
+  assert.equal(vBatchDec.length, 2);
+  assert.equal(vBatchDec[0].tile.strokes.length, 2);
+  assert.equal(vBatchDec[1].tile.strokes.length, 1);
+  assert.equal(vBatchDec[0].tile.strokes[1], vBatchDec[1].tile.strokes[0]); // shared reference!
+
+  // Multi-sheet cache retention across face switches (0 fetches on revisit!)
+  let fetches = 0;
+  const mockCtx = {
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, drawImage() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, stroke() {}, fill() {},
+    fillRect() {}, arc() {}, ellipse() {}, closePath() {}, setLineDash() {},
+  };
+  const makeCanvas = (w = 512, h = 512) => ({ width: w, height: h, getContext: () => mockCtx });
+  const store = createTileStore(null, {
+    fetchTileFn: async () => {
+      fetches++;
+      return { ok: true, data: { rev: 1, complete: true, strokes: [srcTile.strokes[1]], echoes: [] } };
+    },
+    makeCanvas,
+  });
+  const cam = createCamera();
+  store.setCanvasId(10);
+  store.drawVisible(mockCtx, cam, 256, 256, 1, 100, false);
+  await new Promise((r) => setTimeout(r, 15));
+  const afterFaceA = fetches;
+  assert.ok(afterFaceA > 0);
+  store.setCanvasId(11);
+  store.drawVisible(mockCtx, cam, 256, 256, 1, 150, false);
+  await new Promise((r) => setTimeout(r, 15));
+  const afterFaceB = fetches;
+  assert.ok(afterFaceB > afterFaceA);
+  // Switching back to face 10 hits retained multi-sheet cache with ZERO new HTTP fetches!
+  store.setCanvasId(10);
+  store.drawVisible(mockCtx, cam, 256, 256, 1, 200, false);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fetches, afterFaceB, 'revisiting face 10 must reuse cached tiles with zero fetches');
 });

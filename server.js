@@ -81,12 +81,18 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
       server.listen(port, host, () => {
         server.off('error', reject);
         const addr = server.address();
-        // Pre-warm the active canvas spatial index asynchronously in small non-blocking chunks
+        // Pre-warm the active canvas AND all its 3D child sheets asynchronously in small non-blocking chunks
         if (dbCtx.spatial && typeof dbCtx.spatial.prewarmCanvas === 'function') {
           const openRow = dbCtx.stmts.getOpenCanvas.get();
-          if (openRow && openRow.stroke_count >= 2048) {
-            setImmediate(() => {
-              if (!closed) dbCtx.spatial.prewarmCanvas(openRow).catch(() => {});
+          if (openRow) {
+            const sheets = [openRow, ...dbCtx.stmts.listChildSheets.all(openRow.id)];
+            setImmediate(async () => {
+              for (const sh of sheets) {
+                if (closed) break;
+                if (sh.stroke_count > 0) {
+                  await dbCtx.spatial.prewarmCanvas(sh).catch(() => {});
+                }
+              }
             });
           }
         }

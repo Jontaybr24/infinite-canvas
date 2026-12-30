@@ -70,7 +70,7 @@ export function expandRelativePoints(relPts, ox, oy) {
 export function decodeStrokePoints(s) {
   if (s._pts) return s._pts;
   if (s._relPts) return expandRelativePoints(s._relPts, s.ox, s.oy);
-  const bytes = typeof s.pts === 'string' ? fromBase64(s.pts) : s.pts;
+  const bytes = s.ptsBytes || (typeof s.pts === 'string' ? fromBase64(s.pts) : s.pts);
   const pts = decodePoints(bytes, s.ox, s.oy, s.q);
   s._pts = pts;
   if (!s._bbox) {
@@ -144,8 +144,13 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
 
   const screenWidth = stroke.width * scale;
 
-  // Tiny zoomed-out strokes (< 7 px total extent on tile): clean curved fast path (zero sub-pixel speckle)
-  if (clipBounds && screenExtent < 7.0) {
+  // Zoomed-out or hairline strokes: clean curved fast path (zero sub-pixel stipple overhead;
+  // full rich brush texture engages automatically as soon as strokes reach >= 6 px width on screen)
+  const useFastPath = clipBounds && (
+    screenExtent < 20.0
+    || (screenWidth < 6.0 && stroke.brush !== 'dotted' && stroke.brush !== 'dashed' && stroke.brush !== 'neon')
+  );
+  if (useFastPath) {
     ctx.save();
     ctx.globalAlpha = opacity * (TINY_BRUSH_ALPHA[stroke.brush] ?? 1);
     ctx.strokeStyle = stroke.color;
@@ -183,7 +188,7 @@ function makeRecord(raw) {
     bbox = raw._bbox || measurePoints(pts, raw.width, reach);
     relPts = packRelativePoints(pts, raw.ox, raw.oy, raw.q);
   } else {
-    const dec = decodeRelativeCompact(raw.pts, raw.ox, raw.oy, raw.q, raw.width, reach);
+    const dec = decodeRelativeCompact(raw.ptsBytes || raw.pts, raw.ox, raw.oy, raw.q, raw.width, reach);
     relPts = dec.relPts;
     ptCount = dec.count;
     bbox = raw._bbox || dec.bbox;

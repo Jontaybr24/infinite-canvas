@@ -5,11 +5,11 @@ const VALID_KINDS = new Set(['announcement', 'patch_note']);
 const INITIAL_PATCH_NOTES = [
   {
     kind: 'patch_note',
-    version: 'v1.0.0',
-    title: '3D Turning Solids, Gallery Contributors & Installable App',
+    version: 'v0.1.2.0',
+    title: '3D Turning Solids, Free Roam, Gallery Contributors & Installable App',
     showOnVisit: false,
     body: [
-      'Infinite Canvas 1.0 brings a whole new dimension to the shared canvas while keeping the classic flat view untouched:',
+      'Infinite Canvas v0.1.2.0 brings a whole new dimension to the shared canvas while keeping the classic flat view untouched:',
       '- Turning 3D Solids: pick Tetrahedron, Cube, Octahedron, Dodecahedron, or Icosahedron from the toolbar. Every face is its own endless canvas, and Front is always the Origin face.',
       '- Smooth Turning & Handle: lift and spin the solid with mouse, touch, pinch, twist, or arrow keys — or drag the live turning handle in the corner.',
       '- Gallery Contributors: explore any completed canvas by smart-grouped drawings and see every anonymous artist (Artist 1, Artist 2, ...) who collaborated on a piece.',
@@ -23,7 +23,7 @@ const INITIAL_PATCH_NOTES = [
     title: '4D Time Travel, Eraser, ±12 Zoom & Safer Canvas',
     showOnVisit: false,
     body: [
-      'Earlier highlights leading into v1.0.0:',
+      'Earlier highlights leading into v0.1.2.0:',
       '- 4D Time Bar in the Gallery: scrub and replay a canvas as it grew over time across every face.',
       '- Eraser Tool: erase your own recent marks with instant ink refund.',
       '- Expanded ±12 Zoom: dive deeper into micro-details or zoom way out across giant murals.',

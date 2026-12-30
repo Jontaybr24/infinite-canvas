@@ -130,10 +130,10 @@ export function createRenderer(canvasEl, camera) {
     scheduleDraw(true);
   }
 
-  function setCanvasId(id) {
-    if (canvasId === id) return;
+  function setCanvasId(id, opts) {
+    if (canvasId === id && !(opts && opts.clearCache)) return;
     canvasId = id;
-    tileStore.setCanvasId(id);
+    tileStore.setCanvasId(id, opts);
     optimistic.length = 0;
     liveStroke = null;
     scheduleDraw(true);

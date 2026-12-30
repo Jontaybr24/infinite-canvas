@@ -2,9 +2,9 @@
 
 export function defaultRasterBudgetBytes() {
   const mem = typeof navigator !== 'undefined' ? Number(navigator.deviceMemory) : NaN;
-  if (Number.isFinite(mem) && mem <= 2) return 20 * 1024 * 1024;
-  if (Number.isFinite(mem) && mem <= 4) return 28 * 1024 * 1024;
-  return 42 * 1024 * 1024;
+  if (Number.isFinite(mem) && mem <= 2) return 24 * 1024 * 1024;
+  if (Number.isFinite(mem) && mem <= 4) return 40 * 1024 * 1024;
+  return 96 * 1024 * 1024;
 }
 
 export function pickTileResolution(dpr = 1) {

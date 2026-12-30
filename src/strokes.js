@@ -251,7 +251,7 @@ export function addStroke(dbCtx, opts) {
   return txResult;
 }
 
-export function queryTile(dbCtx, canvasId, z, x, y, limits) {
+export function queryTile(dbCtx, canvasId, z, x, y, limits, opts = null) {
   if (!Number.isInteger(z) || z < limits.ZOOM_MIN_EXP || z > limits.ZOOM_MAX_EXP
     || !Number.isInteger(x) || !Number.isInteger(y)) {
     const err = new Error('Invalid tile coordinates');
@@ -270,7 +270,10 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
   const maxx = (x + 1) * tileWorld;
   const miny = y * tileWorld;
   const maxy = (y + 1) * tileWorld;
-  const minExtent = limits.TILE_MIN_EXTENT_PX / scale;
+  const minPx = (opts && opts.minScreenPx > 0) ? opts.minScreenPx : limits.TILE_MIN_EXTENT_PX;
+  const maxStrokes = (opts && opts.maxStrokes > 0) ? Math.min(limits.TILE_MAX_STROKES, opts.maxStrokes) : limits.TILE_MAX_STROKES;
+  const skipEchoes = Boolean(opts && opts.skipEchoes);
+  const minExtent = minPx / scale;
 
   let metaRows;
   let payloadRows;
@@ -278,7 +281,15 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
   let hiddenRows;
   let preformatted = false;
   if (dbCtx.spatial) {
-    const res = dbCtx.spatial.query(canvas, minx, maxx, miny, maxy, minExtent, limits.TILE_MAX_STROKES, 64, z);
+    const res = dbCtx.spatial.query(
+      canvas, minx, maxx, miny, maxy, minExtent, maxStrokes, 64, z,
+      opts ? {
+        binary: Boolean(opts.binary),
+        compact: Boolean(opts.compact),
+        skipEchoes,
+        skipCover: Boolean(opts.skipCover),
+      } : null,
+    );
     metaRows = res.visibleMeta;
     payloadRows = res.payloads;
     payloadJsons = res.payloadJsons || null;
@@ -286,16 +297,16 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
     preformatted = Boolean(res.preformatted);
   } else {
     const rows = dbCtx.stmts.queryTile.all(
-      canvasId, minx, maxx, miny, maxy, minExtent, limits.TILE_MAX_STROKES,
+      canvasId, minx, maxx, miny, maxy, minExtent, maxStrokes,
     );
     rows.sort((a, b) => a.id - b.id);
     metaRows = rows;
     payloadRows = rows;
-    hiddenRows = dbCtx.stmts.queryTileHidden.all(canvasId, minx, maxx, miny, maxy, minExtent);
+    hiddenRows = skipEchoes ? [] : dbCtx.stmts.queryTileHidden.all(canvasId, minx, maxx, miny, maxy, minExtent);
   }
 
-  const echoes = extractTileEchoes(metaRows, hiddenRows, z, tileWorld, minx, miny);
-  const complete = payloadRows.length < limits.TILE_MAX_STROKES && hiddenRows.length === 0;
+  const echoes = skipEchoes ? [] : extractTileEchoes(metaRows, hiddenRows, z, tileWorld, minx, miny);
+  const complete = payloadRows.length < maxStrokes && hiddenRows.length === 0;
 
   return {
     rev: canvas.rev,
@@ -304,6 +315,40 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits) {
     payloadJsons,
     echoes,
     complete,
+  };
+}
+
+export function queryFaceSnap(dbCtx, canvasId, cx, cy, spanW, maxStrokes = 220) {
+  const canvas = dbCtx.stmts.getCanvasById.get(canvasId);
+  if (!canvas) return null;
+  const safeSpan = Math.max(1e-4, Math.min(2 ** 28, Number(spanW) || 1024));
+  const half = safeSpan * 0.52;
+  const minx = cx - half;
+  const maxx = cx + half;
+  const miny = cy - half;
+  const maxy = cy + half;
+  const effZoom = 320 / safeSpan;
+  const minExtent = 2.6 / effZoom;
+  const tileZ = Math.max(-12, Math.min(12, Math.round(Math.log2(effZoom))));
+  if (dbCtx.spatial) {
+    const res = dbCtx.spatial.query(
+      canvas, minx, maxx, miny, maxy, minExtent, maxStrokes, 0, tileZ,
+      { binary: true, skipEchoes: true, skipCover: true },
+    );
+    return {
+      rev: canvas.rev,
+      strokes: res.payloads,
+      echoes: [],
+      complete: res.payloads.length < maxStrokes,
+    };
+  }
+  const rows = dbCtx.stmts.queryTile.all(canvasId, minx, maxx, miny, maxy, minExtent, maxStrokes);
+  rows.sort((a, b) => a.id - b.id);
+  return {
+    rev: canvas.rev,
+    strokes: rows.map(formatPublicStroke),
+    echoes: [],
+    complete: rows.length < maxStrokes,
   };
 }
 

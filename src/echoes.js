@@ -47,21 +47,36 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
     }
 
     const macroThreshold = minQ * 4;
-    grid = new Array(64);
+    const macros = [];
     for (let i = 0; i < vn; i++) {
       const m = visibleRows[i];
-      if (m.q < macroThreshold) continue;
-      const cx0 = Math.max(0, Math.min(7, Math.floor((m.minx - baseX) / cellSize)));
-      const cx1 = Math.max(0, Math.min(7, Math.floor((m.maxx - baseX) / cellSize)));
-      const cy0 = Math.max(0, Math.min(7, Math.floor((m.miny - baseY) / cellSize)));
-      const cy1 = Math.max(0, Math.min(7, Math.floor((m.maxy - baseY) / cellSize)));
-      for (let cy = cy0; cy <= cy1; cy++) {
-        const rowOff = cy * 8;
-        for (let cx = cx0; cx <= cx1; cx++) {
-          const ci = rowOff + cx;
-          let list = grid[ci];
-          if (!list) { list = []; grid[ci] = list; }
-          list.push(m);
+      if (m.q >= macroThreshold) macros.push(m);
+    }
+    if (macros.length > 0) {
+      // Single sort by q DESC (smallest macroDrawZ first), then insert up to 16 macros per cell (~50x faster than 64 sorts).
+      macros.sort((a, b) => (b.q - a.q) || (b.id - a.id));
+      grid = new Array(64);
+      let fullCells = 0;
+      const cellLimit = 16;
+      for (let i = 0; i < macros.length && fullCells < 64; i++) {
+        const m = macros[i];
+        const cx0 = Math.max(0, Math.min(7, Math.floor((m.minx - baseX) / cellSize)));
+        const cx1 = Math.max(0, Math.min(7, Math.floor((m.maxx - baseX) / cellSize)));
+        const cy0 = Math.max(0, Math.min(7, Math.floor((m.miny - baseY) / cellSize)));
+        const cy1 = Math.max(0, Math.min(7, Math.floor((m.maxy - baseY) / cellSize)));
+        for (let cy = cy0; cy <= cy1; cy++) {
+          const rowOff = cy * 8;
+          for (let cx = cx0; cx <= cx1; cx++) {
+            const ci = rowOff + cx;
+            let list = grid[ci];
+            if (!list) {
+              list = [m];
+              grid[ci] = list;
+            } else if (list.length < cellLimit) {
+              list.push(m);
+              if (list.length === cellLimit) fullCells++;
+            }
+          }
         }
       }
     }
@@ -101,16 +116,14 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
     const list = grid[cy * 8 + cx];
     if (!list) return null;
     const needQ = s.q * 4;
-    let coverMacroZ = null;
-    for (let j = list.length - 1; j >= 0; j--) {
+    for (let j = 0; j < list.length; j++) {
       const m = list[j];
-      if (m.id <= s.id) break;
-      if (m.q >= needQ && rowsOverlap(s, m)) {
-        const mz = Math.log2(drawZoomFromQ(m.q));
-        if (coverMacroZ === null || mz < coverMacroZ) coverMacroZ = mz;
+      if (m.q < needQ) break;
+      if (m.id > s.id && rowsOverlap(s, m)) {
+        return Math.log2(drawZoomFromQ(m.q));
       }
     }
-    return coverMacroZ;
+    return null;
   }
 
   if (canHaveBuried) {

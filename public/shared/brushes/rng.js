@@ -64,7 +64,7 @@ export function forEachSmoothQuad(pts, fn) {
   }
 }
 
-function walkSmoothSegments(pts, onSeg) {
+function walkSmoothSegments(pts, onSeg, minDevSq = 0.0625, maxSub = 32) {
   if (pts.length < 2) return;
   if (pts.length === 2) {
     onSeg(pts[0].x, pts[0].y, pts[0].p, pts[1].x, pts[1].y, pts[1].p);
@@ -74,7 +74,7 @@ function walkSmoothSegments(pts, onSeg) {
     const ddx = cx - (ax + bx) * 0.5;
     const ddy = cy - (ay + by) * 0.5;
     const devSq = ddx * ddx + ddy * ddy;
-    const sub = devSq < 0.0625 ? 1 : Math.min(32, Math.ceil(Math.sqrt(Math.sqrt(devSq) * 2)));
+    const sub = devSq < minDevSq ? 1 : Math.min(maxSub, Math.ceil(Math.sqrt(Math.sqrt(devSq) * 2)));
     let px = ax;
     let py = ay;
     let pp = ap;
@@ -96,12 +96,12 @@ function walkSmoothSegments(pts, onSeg) {
 }
 
 // Flattens the midpoint quadratic curve into smooth polyline points (<= 0.25 px sagitta).
-export function flattenSmoothPath(pts) {
+export function flattenSmoothPath(pts, maxSub = 16) {
   if (pts.length <= 2) return pts;
   const out = [{ x: pts[0].x, y: pts[0].y, p: pts[0].p }];
   walkSmoothSegments(pts, (_x0, _y0, _p0, x1, y1, p1) => {
     out.push({ x: x1, y: y1, p: p1 });
-  });
+  }, 0.2, maxSub);
   return out;
 }
 
@@ -109,23 +109,36 @@ const samplePool = [];
 const sampleView = [];
 
 // Zero-allocation curve resampler for synchronous brush loops (reuses pooled sample objects).
-export function resamplePathScratch(pts, step, needAngle = true) {
+// When clip + pad are provided, segments fully outside the padded clip rect skip emitting samples
+// and accumulate `skipBefore` so brushes advance their PRNG in O(1) with bit-identical output!
+export function resamplePathScratch(pts, step, needAngle = true, clip = null, pad = 0) {
   const s = Math.max(0.25, step);
   if (pts.length === 0) {
     sampleView.length = 0;
     return sampleView;
   }
+  const cMinX = clip ? clip.minx - pad : -Infinity;
+  const cMaxX = clip ? clip.maxx + pad : Infinity;
+  const cMinY = clip ? clip.miny - pad : -Infinity;
+  const cMaxY = clip ? clip.maxy + pad : Infinity;
   let count = 0;
+  let skipped = 0;
   const push = (x, y, p, angle) => {
+    if (clip && (x < cMinX || x > cMaxX || y < cMinY || y > cMaxY)) {
+      skipped++;
+      return;
+    }
     let slot = samplePool[count];
     if (!slot) {
-      slot = { x: 0, y: 0, p: 0, angle: 0 };
+      slot = { x: 0, y: 0, p: 0, angle: 0, skipBefore: 0 };
       samplePool[count] = slot;
     }
     slot.x = x;
     slot.y = y;
     slot.p = p;
     slot.angle = angle;
+    slot.skipBefore = skipped;
+    skipped = 0;
     sampleView[count++] = slot;
   };
 
@@ -134,17 +147,31 @@ export function resamplePathScratch(pts, step, needAngle = true) {
     : 0;
   push(pts[0].x, pts[0].y, pts[0].p, firstAngle);
   if (pts.length === 1) {
-    sampleView.length = 1;
+    sampleView.length = count;
+    sampleView.trailingSkipped = skipped;
     return sampleView;
   }
 
   let carry = 0;
+  const minDevSq = Math.max(0.25, s * s * 0.14);
   walkSmoothSegments(pts, (x0, y0, p0, x1, y1, p1) => {
     const dx = x1 - x0;
     const dy = y1 - y0;
     const distSq = dx * dx + dy * dy;
     if (distSq < 1e-12) return;
     const dist = Math.sqrt(distSq);
+    if (clip && ((x0 < cMinX && x1 < cMinX) || (x0 > cMaxX && x1 > cMaxX)
+      || (y0 < cMinY && y1 < cMinY) || (y0 > cMaxY && y1 > cMaxY))) {
+      const rem = dist - (s - carry);
+      if (rem >= 0) {
+        const steps = 1 + Math.floor(rem / s);
+        skipped += steps;
+        carry = rem - (steps - 1) * s;
+      } else {
+        carry += dist;
+      }
+      return;
+    }
     const invDist = 1 / dist;
     const angle = needAngle ? Math.atan2(dy, dx) : 0;
     let d = s - carry;
@@ -154,8 +181,9 @@ export function resamplePathScratch(pts, step, needAngle = true) {
       d += s;
     }
     carry = dist - (d - s);
-  });
+  }, minDevSq, 8);
   sampleView.length = count;
+  sampleView.trailingSkipped = skipped;
   return sampleView;
 }
 
