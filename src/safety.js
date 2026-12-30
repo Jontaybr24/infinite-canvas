@@ -5,7 +5,7 @@ import { analyzeStrokesForNsfw } from '../public/js/nsfw-filter.js';
 import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 import { resolveRootId } from './canvases.js';
 
-export const CURRENT_SAFETY_VERSION = '2';
+export const CURRENT_SAFETY_VERSION = '3';
 
 export function flagCodeFromRow(row) {
   if (!row || row.flag_override === 'safe') return 0;

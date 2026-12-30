@@ -123,7 +123,7 @@ async function renderHomePreview(canvasEl, canvasId) {
 
   for (const s of strokes) {
     try {
-      const pts = decodePoints(fromBase64(s.pts), s.ox, s.oy, s.q);
+      const pts = decodePoints(s.ptsBytes || fromBase64(s.pts), s.ox, s.oy, s.q);
       decoded.push({ ...s, _pts: pts });
     } catch {
       // skip bad stroke

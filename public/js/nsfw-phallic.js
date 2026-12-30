@@ -129,6 +129,34 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
     if (crossedCount >= 2) return { score: 0, coreIndices: null };
   }
 
+  // Reject tall letters between round ones ("noodle", "bald"): open lines standing on the same
+  // baseline as both circles.
+  if (!hasTipClosure && matchedIdx.length >= 2) {
+    const baseOf = (f) => {
+      let low = Infinity;
+      for (let i = 0; i < f.pts.length; i++) {
+        const u = (f.pts[i].x - mx) * px + (f.pts[i].y - my) * py;
+        if (u < low) low = u;
+      }
+      return low;
+    };
+    const line = Math.max(baseOf(feats[skipA]), baseOf(feats[skipB]));
+    if (matchedIdx.every((k) => Math.abs(baseOf(feats[k]) - line) <= avgExt * 0.16)) {
+      return { score: 0, coreIndices: null };
+    }
+  }
+
+  // Reject stripes on a wide closed body that the two circles sit outside of (bees, beetles)
+  for (let k = 0; k < feats.length; k++) {
+    if (k === skipA || k === skipB || matchedIdx.includes(k) || !feats[k].isClosed) continue;
+    const body = feats[k];
+    const inside = (x, y, slack) => Math.abs(x - body.cx) <= body.w * 0.5 + slack && Math.abs(y - body.cy) <= body.h * 0.5 + slack;
+    if (Math.min(body.w, body.h) < shaftW * 1.6 || inside(feats[skipA].cx, feats[skipA].cy, 0) || inside(feats[skipB].cx, feats[skipB].cy, 0)) continue;
+    if (matchedIdx.every((m) => feats[m].pts.every((q) => inside(q.x, q.y, shaftW * 0.1)))) {
+      return { score: 0, coreIndices: null };
+    }
+  }
+
   // Reject striped bodies (bees, banded rockets, ladders) with >= 2 perpendicular interior stripes
   let interiorCrossStripes = 0;
   for (let k = 0; k < feats.length; k++) {

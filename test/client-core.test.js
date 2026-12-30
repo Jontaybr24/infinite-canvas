@@ -976,6 +976,28 @@ test('NSFW detector achieves >= 95% offensive word recall, < 3% harmless word FP
   }
   assert.ok(fps / harmless.length < 0.03, `harmless word FP ${(fps / harmless.length * 100).toFixed(1)}% must be < 3%`);
 
+  // A picture in other colors drawn over a word must not hide it, however many strokes it has.
+  const diamond = (cx, cy, r, color) => mk([[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy], [cx, cy - r]], { color });
+  const cover = (count) => Array.from({ length: count }, (_, i) => mk(
+    [[(i * 37) % 230, -5 + (i % 7) * 6], [(i * 37) % 230 + 22, 60 - (i % 5) * 9]],
+    { color: ['#ef4444', '#22c55e', '#3b82f6'][i % 3] },
+  ));
+  for (const count of [40, 240]) {
+    const word = wobblyWord('SLUT');
+    const hit = new Set(analyzeStrokesForNsfw([...word, ...cover(count)]).flatMap((r) => r.strokeIds));
+    assert.ok(word.every((r) => hit.has(r.id)), `a word under ${count} other strokes must still be caught`);
+  }
+  const petals = [0, 1, 2, 3, 4, 5].map((i) => diamond(20 + i * 42, 35, 17, i % 2 ? '#f59e0b' : '#ec4899'));
+  assert.equal(analyzeStrokesForNsfw(petals).length, 0, 'rows of petals must stay visible');
+
+  // Two circles and two lines are not always rude: "d" and "l" between round letters, stripes on a bee.
+  const oval = (cx, cy, rx, ry) => mk(Array.from({ length: 25 }, (_, i) => [cx + Math.cos(i / 24 * Math.PI * 2) * rx, cy + Math.sin(i / 24 * Math.PI * 2) * ry]));
+  const line = (x, y0, y1) => mk(Array.from({ length: 7 }, (_, i) => [x, y0 + (y1 - y0) * i / 6]));
+  const oodlo = [oval(45, -14, 11, 13), oval(80, -14, 11, 13), oval(116, -14, 11, 13), line(128, -46, -2), line(142, -46, -2), oval(163, -14, 11, 13)];
+  assert.equal(analyzeStrokesForNsfw(oodlo).length, 0, 'tall letters between round ones must stay visible');
+  const stripedBee = [oval(0, 0, 30, 20), oval(-8, -28, 12, 16), oval(12, -28, 12, 16), line(-10, -18, 18), line(5, -19, 19)];
+  assert.equal(analyzeStrokesForNsfw(stripedBee).length, 0, 'a striped bee must stay visible');
+
   // Tricky harmless doodles + wash preservation
   const circle = (cx, cy, r, n = 24) => Array.from({ length: n + 1 }, (_, i) => [cx + Math.cos(i / n * Math.PI * 2) * r, cy + Math.sin(i / n * Math.PI * 2) * r]);
   const rocket = [

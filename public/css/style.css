@@ -1353,7 +1353,7 @@ body.portal-page {
   overflow-x: hidden;
   overflow-y: visible;
   height: auto;
-  min-height: 100%;
+  min-height: 100vh;
   color: var(--space-text);
   background-color: var(--space-bg);
   background-image:

@@ -23,6 +23,31 @@ export {
 };
 
 const DETECTION_THRESHOLD = 0.72;
+const MAX_PENS_PER_CLUSTER = 24;
+
+// Looks for words in all strokes together, then in the strokes of each color alone: a word must not
+// slip through because somebody drew a picture over it in other colors.
+function findWords(feats) {
+  const hits = feats.length <= 180 ? detectProfanityRegions(feats) : [];
+  const byColor = new Map();
+  for (const f of feats) {
+    const { color } = f.rec;
+    if (!byColor.has(color)) byColor.set(color, []);
+    byColor.get(color).push(f);
+  }
+  if (byColor.size < 2 || byColor.size > MAX_PENS_PER_CLUSTER) return hits;
+  const found = new Set(hits.flatMap((h) => h.strokeIds));
+  for (const own of byColor.values()) {
+    if (own.length < 3 || own.length > 180) continue;
+    for (const h of detectProfanityRegions(own)) {
+      if (h.strokeIds.some((id) => found.has(id))) continue;
+      // Petals and windows of one color are rows of closed loops; written words also have open lines.
+      const ids = new Set(h.strokeIds);
+      if (own.some((f) => ids.has(f.id) && !f.isClosed && !f.isDot)) hits.push(h);
+    }
+  }
+  return hits;
+}
 
 function clusterByScaleAndSpace(items) {
   const n = items.length;
@@ -243,8 +268,8 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
 
       const usedSet = new Set(rIds);
       const rest = feats.filter((f) => !usedSet.has(f.id));
-      if (rest.length >= 3 && rest.length <= 180) {
-        const textHits = detectProfanityRegions(rest);
+      if (rest.length >= 3) {
+        const textHits = findWords(rest);
         for (let ti = 0; ti < textHits.length; ti++) {
           const th = textHits[ti];
           if (th.score >= threshold) {
@@ -259,8 +284,8 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
       continue;
     }
 
-    if (feats.length >= 3 && feats.length <= 180) {
-      const textHits = detectProfanityRegions(feats);
+    if (feats.length >= 3) {
+      const textHits = findWords(feats);
       for (let ti = 0; ti < textHits.length; ti++) {
         const th = textHits[ti];
         if (th.score >= threshold) {
