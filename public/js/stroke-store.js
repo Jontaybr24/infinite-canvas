@@ -101,7 +101,120 @@ export function toWorldScratch(stroke) {
   return decodeStrokePoints(stroke);
 }
 
+function closestPointOnStrokeTo(stroke, originX, originY, scale, px, py) {
+  let minD2 = Infinity;
+  let nearX = 0;
+  let nearY = 0;
+  if (stroke._relPts) {
+    const rel = stroke._relPts;
+    const n = stroke._ptCount;
+    const baseDx = stroke.ox - originX;
+    const baseDy = stroke.oy - originY;
+    let ax = (baseDx + rel[0]) * scale;
+    let ay = (baseDy + rel[1]) * scale;
+    if (n <= 1) {
+      const dx = px - ax, dy = py - ay;
+      return { minD2: dx * dx + dy * dy, nearX: ax, nearY: ay };
+    }
+    for (let i = 1; i < n; i++) {
+      const j = i * 3;
+      const bx = (baseDx + rel[j]) * scale;
+      const by = (baseDy + rel[j + 1]) * scale;
+      const sdx = bx - ax, sdy = by - ay;
+      const lenSq = sdx * sdx + sdy * sdy;
+      let t = lenSq > 1e-12 ? ((px - ax) * sdx + (py - ay) * sdy) / lenSq : 0;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      const cx = ax + t * sdx, cy = ay + t * sdy;
+      const dx = px - cx, dy = py - cy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < minD2) { minD2 = d2; nearX = cx; nearY = cy; }
+      ax = bx; ay = by;
+    }
+    return { minD2, nearX, nearY };
+  }
+  const pts = decodeStrokePoints(stroke);
+  const n = pts.length;
+  let ax = (pts[0].x - originX) * scale;
+  let ay = (pts[0].y - originY) * scale;
+  if (n <= 1) {
+    const dx = px - ax, dy = py - ay;
+    return { minD2: dx * dx + dy * dy, nearX: ax, nearY: ay };
+  }
+  for (let i = 1; i < n; i++) {
+    const bx = (pts[i].x - originX) * scale;
+    const by = (pts[i].y - originY) * scale;
+    const sdx = bx - ax, sdy = by - ay;
+    const lenSq = sdx * sdx + sdy * sdy;
+    let t = lenSq > 1e-12 ? ((px - ax) * sdx + (py - ay) * sdy) / lenSq : 0;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    const cx = ax + t * sdx, cy = ay + t * sdy;
+    const dx = px - cx, dy = py - cy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < minD2) { minD2 = d2; nearX = cx; nearY = cy; }
+    ax = bx; ay = by;
+  }
+  return { minD2, nearX, nearY };
+}
+
 export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBounds = null) {
+  let opacity = stroke.opacity;
+  const extent = stroke._bbox ? stroke._bbox.extent : null;
+  const screenExtent = extent != null ? extent * scale : Infinity;
+  const screenWidth = stroke.width * scale;
+
+  // Deep-zoom distance cull & colossal-stroke guard: avoids sending 10,000-590,000 px wide paths to Skia
+  // and immediately skips AABB false-positives whose curve never enters the tile.
+  if (clipBounds && (screenExtent > 600 || screenWidth > 400)) {
+    const tcx = (clipBounds.minx + clipBounds.maxx) * 0.5;
+    const tcy = (clipBounds.miny + clipBounds.maxy) * 0.5;
+    const tileR = Math.hypot(clipBounds.maxx - tcx, clipBounds.maxy - tcy) + 2;
+    const reach = BRUSH_META_MAP[stroke.brush]?.reach ?? 0.8;
+    const { minD2, nearX, nearY } = closestPointOnStrokeTo(stroke, originX, originY, scale, tcx, tcy);
+    const maxHit = screenWidth * reach + tileR + 4;
+    if (minD2 > maxHit * maxHit) return false;
+
+    if (screenWidth > 700) {
+      const minD = Math.sqrt(minD2);
+      const halfW = screenWidth * 0.5;
+      const alpha = opacity * (TINY_BRUSH_ALPHA[stroke.brush] ?? 1);
+      // Case 1: Entire tile lies deep inside the colossal stroke interior -> single fillRect
+      if (minD <= halfW * 0.92 - tileR) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = stroke.color;
+        ctx.fillRect(clipBounds.minx, clipBounds.miny, clipBounds.maxx - clipBounds.minx, clipBounds.maxy - clipBounds.miny);
+        ctx.restore();
+        return true;
+      }
+      // Case 2: Colossal stroke boundary crosses tile -> exact half-plane quad (zero GPU tessellation stall)
+      if (minD < halfW + tileR + 4 && minD > 1e-4) {
+        const nx = (tcx - nearX) / minD;
+        const ny = (tcy - nearY) / minD;
+        const tx = -ny;
+        const ty = nx;
+        const ex = nearX + nx * halfW;
+        const ey = nearY + ny * halfW;
+        const span = tileR * 3.5;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(clipBounds.minx, clipBounds.miny, clipBounds.maxx - clipBounds.minx, clipBounds.maxy - clipBounds.miny);
+        ctx.clip();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = stroke.color;
+        ctx.beginPath();
+        ctx.moveTo(ex - tx * span, ey - ty * span);
+        ctx.lineTo(ex + tx * span, ey + ty * span);
+        ctx.lineTo(ex + tx * span - nx * span, ey + ty * span - ny * span);
+        ctx.lineTo(ex - tx * span - nx * span, ey - ty * span - ny * span);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        return true;
+      }
+      return false;
+    }
+  }
+
   let n;
   if (stroke._relPts) {
     const rel = stroke._relPts;
@@ -132,17 +245,11 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
     }
   }
 
-  let opacity = stroke.opacity;
-  const extent = stroke._bbox ? stroke._bbox.extent : null;
-  const screenExtent = extent != null ? extent * scale : Infinity;
-
   // Smooth LOD scale-in feathering: prevents tiny deeper-zoom drawings from popping in at 0.5 px
   if (clipBounds && screenExtent < 5.0 && stroke.q > 0 && drawZoomFromQ(stroke.q) > scale * 1.35) {
     const t = Math.max(0, Math.min(1, (screenExtent - 0.5) / 4.5));
     opacity *= Math.max(0.05, t * t * (3 - 2 * t));
   }
-
-  const screenWidth = stroke.width * scale;
 
   // Zoomed-out or hairline strokes: clean curved fast path (zero sub-pixel stipple overhead;
   // full rich brush texture engages automatically as soon as strokes reach >= 6 px width on screen)
@@ -160,7 +267,7 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
     traceSmoothPath(ctx, localView);
     ctx.stroke();
     ctx.restore();
-    return;
+    return true;
   }
 
   drawStrokeToCtx(
@@ -171,6 +278,7 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
     stroke.seed,
     clipBounds,
   );
+  return true;
 }
 
 function makeRecord(raw) {

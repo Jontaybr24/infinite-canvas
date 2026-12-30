@@ -109,8 +109,7 @@ export function stepRasterJob(job, deadlineMs) {
         for (let i = 0; i < grp.strokes.length; i++) {
           const s = grp.strokes[i];
           if (s._bbox && !boxesOverlap(s._bbox, tBox)) continue;
-          drawStrokeIntoRect(mctx, s, ox, oy, scale, TILE_CLIP);
-          anyMacro = true;
+          if (drawStrokeIntoRect(mctx, s, ox, oy, scale, TILE_CLIP)) anyMacro = true;
         }
         if (anyMacro) {
           applyMacroGradientShift(

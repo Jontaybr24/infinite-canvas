@@ -1,7 +1,7 @@
 // Exact 3D Free Roam camera math, face-adjacency graph, and scale/position-relative face transposition.
 // Works across Flat + all 4 Platonic solids so artists can view and craft seamless 3D art across nearby faces.
 
-import { getSolid, matMulVec, matToQuat, quatAxisAngle, quatMul, quatNorm, quatToMat } from './solids.js';
+import { getSolid, matMulVec, matToQuat, quatAxisAngle, quatMul, quatNorm, quatSlerp, quatToMat } from './solids.js';
 
 const FLAT_SOLID = Object.freeze({
   name: 'flat',
@@ -80,6 +80,49 @@ export function getFaceAdjacency(solidName) {
   return adj;
 }
 
+// Precompute a single watertight unified 3D mesh (deduplicated vertices + face vertex rings + unique shared edges)
+const meshCache = new Map();
+export function getUnifiedMesh(solidName) {
+  const key = solidName || 'flat';
+  if (meshCache.has(key)) return meshCache.get(key);
+  const shape = getFreeRoamShape(key);
+  const verts3D = [];
+  const faceVerts = [];
+  const edgeMap = new Map();
+  const edges = [];
+
+  const internVert = (p) => {
+    for (let i = 0; i < verts3D.length; i++) {
+      if (v3Dist2(verts3D[i], p) < 1e-6) return i;
+    }
+    verts3D.push(p);
+    return verts3D.length - 1;
+  };
+
+  for (let fi = 0; fi < shape.faces.length; fi++) {
+    const f = shape.faces[fi];
+    const ring = f.poly.map(([u, v]) => internVert(faceLocalTo3D(f, u, v)));
+    faceVerts.push(ring);
+    for (let k = 0; k < ring.length; k++) {
+      const a = ring[k];
+      const b = ring[(k + 1) % ring.length];
+      const eKey = a < b ? `${a}:${b}` : `${b}:${a}`;
+      const prev = edgeMap.get(eKey);
+      if (prev) {
+        prev.faceB = fi;
+      } else {
+        const edge = { a, b, faceA: fi, faceB: -1 };
+        edgeMap.set(eKey, edge);
+        edges.push(edge);
+      }
+    }
+  }
+
+  const mesh = Object.freeze({ shape, verts3D, faceVerts, edges });
+  meshCache.set(key, mesh);
+  return mesh;
+}
+
 /**
  * Compute each face's 3D placement and 2D world-space texture anchor transposed relative to
  * the drawn scale and position of the active face and its nearby faces.
@@ -152,24 +195,18 @@ export function computeTransposedFaceTransforms(solidName, activeFaceIdx, active
       : { x: 0, y: 0, z: 0 };
 
     if (hasSaved) {
-      // Transpose relative to the face's actual drawn scale & position!
-      // Clamp extreme 3D plane scaling to [0.25, 4.0] so geometry stays navigable while preserving relative scale contrast.
+      // Keep every face welded to the watertight unified 3D solid mesh (zero cracks/floating panels),
+      // while transposing each face's artwork at its drawn scale (scaleRatio) and saved (x, y, z) anchor!
       const dz = Math.max(-2, Math.min(2, (saved.z ?? az) - az));
-      const scaleRatio = 2 ** (-dz); // Drawn more zoomed-in => smaller relative 3D span; drawn wider => larger!
-      let center3D = f.c;
-      if (edgeInfo && Math.abs(scaleRatio - 1) > 1e-4) {
-        // Hinge the transposed face cleanly along its shared 3D edge midpoint with the active face!
-        const offsetFromEdge = v3Sub(f.c, edgeInfo.mid3);
-        center3D = v3Add(edgeInfo.mid3, v3Scale(offsetFromEdge, scaleRatio));
-      }
+      const scaleRatio = 2 ** (-dz);
       return {
         faceIndex: fi,
         ring,
         cam: { x: saved.x, y: saved.y, z: saved.z },
         scaleRatio,
-        center3D,
-        U: v3Scale(f.U, scaleRatio),
-        V: v3Scale(f.V, scaleRatio),
+        center3D: f.c,
+        U: f.U,
+        V: f.V,
         n: f.n,
         poly: f.poly,
       };
@@ -213,26 +250,72 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
     pos: [f.n[0] * baseDist, f.n[1] * baseDist, f.n[2] * baseDist],
     q: [0, 0, 0, 1],
     fovDeg: 52,
-    near: 0.08,
+    near: 0.04,
     far: 120,
+    baseDist,
     pivot: [0, 0, 0],
   };
 
-  // Orient camera to face the active face upright from its outward normal (XYZW quaternion convention matching solids.js)
-  function resetToFace(faceIdx = activeFaceIdx) {
+  function computeFacePose(faceIdx = activeFaceIdx, dist = baseDist) {
     const sh = getFreeRoamShape(solidName);
     const target = sh.faces[faceIdx] || sh.faces[0];
-    const dist = sh.name === 'flat' ? 2.6 : Math.max(2.6, sh.radius * 2.45);
+    const d = Math.max(0.22, Math.min(24, dist));
     const R = target.U;
     const D = target.V;
     const F = [-target.n[0], -target.n[1], -target.n[2]];
+    return {
+      faceIndex: target.index,
+      pos: [
+        target.c[0] - F[0] * d,
+        target.c[1] - F[1] * d,
+        target.c[2] - F[2] * d,
+      ],
+      pivot: [...target.c],
+      q: matToQuat([R[0], R[1], R[2], D[0], D[1], D[2], F[0], F[1], F[2]]),
+      dist: d,
+    };
+  }
+
+  function setPose(pose) {
+    state.pos = [...pose.pos];
+    state.pivot = [...pose.pivot];
+    state.q = quatNorm(pose.q);
+  }
+
+  function slerpPose(fromPose, toPose, t) {
+    const u = Math.max(0, Math.min(1, t));
     state.pos = [
-      target.c[0] - F[0] * dist,
-      target.c[1] - F[1] * dist,
-      target.c[2] - F[2] * dist,
+      fromPose.pos[0] + (toPose.pos[0] - fromPose.pos[0]) * u,
+      fromPose.pos[1] + (toPose.pos[1] - fromPose.pos[1]) * u,
+      fromPose.pos[2] + (toPose.pos[2] - fromPose.pos[2]) * u,
     ];
-    state.pivot = [...target.c];
-    state.q = matToQuat([R[0], R[1], R[2], D[0], D[1], D[2], F[0], F[1], F[2]]);
+    state.pivot = [
+      fromPose.pivot[0] + (toPose.pivot[0] - fromPose.pivot[0]) * u,
+      fromPose.pivot[1] + (toPose.pivot[1] - fromPose.pivot[1]) * u,
+      fromPose.pivot[2] + (toPose.pivot[2] - fromPose.pivot[2]) * u,
+    ];
+    state.q = quatSlerp(fromPose.q, toPose.q, u);
+  }
+
+  function getPose() {
+    return { pos: [...state.pos], pivot: [...state.pivot], q: [...state.q], dist: getDistance() };
+  }
+
+  function getDistance() {
+    return Math.hypot(
+      state.pos[0] - state.pivot[0],
+      state.pos[1] - state.pivot[1],
+      state.pos[2] - state.pivot[2],
+    ) || baseDist;
+  }
+
+  function getZoomOffset() {
+    return Math.log2(baseDist / Math.max(0.15, getDistance()));
+  }
+
+  // Orient camera to face the active face upright from its outward normal (XYZW quaternion convention matching solids.js)
+  function resetToFace(faceIdx = activeFaceIdx, dist = baseDist) {
+    setPose(computeFacePose(faceIdx, dist));
   }
 
   function viewMatrix() {
@@ -294,14 +377,24 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
   function dolly(amount) {
     const M = viewMatrix();
     const fwd = [M[6], M[7], M[8]];
-    const dist = Math.hypot(
-      state.pos[0] - state.pivot[0],
-      state.pos[1] - state.pivot[1],
-      state.pos[2] - state.pivot[2],
-    );
-    const nextDist = Math.max(0.35, Math.min(28, dist * Math.exp(amount)));
+    const dist = getDistance();
+    const nextDist = Math.max(0.22, Math.min(24, dist * Math.exp(amount)));
     const delta = dist - nextDist;
     for (let i = 0; i < 3; i++) state.pos[i] += fwd[i] * delta;
+  }
+
+  function getMostAlignedFace(faceTransforms) {
+    const M = viewMatrix();
+    // Camera forward vector is row 2 of M; outward face normal points opposite (-fwd) when facing camera
+    const fwd = [M[6], M[7], M[8]];
+    let bestIdx = 0;
+    let bestScore = -Infinity;
+    for (let i = 0; i < faceTransforms.length; i++) {
+      const ft = faceTransforms[i];
+      const align = -(ft.n[0] * fwd[0] + ft.n[1] * fwd[1] + ft.n[2] * fwd[2]);
+      if (align > bestScore) { bestScore = align; bestIdx = ft.faceIndex; }
+    }
+    return bestIdx;
   }
 
   // Raycast from screen pixel (sx, sy) against all transposed faces; returns closest hit with local (u, v) and world (wx, wy)
@@ -360,6 +453,13 @@ export function createFreeRoamCamera(solidName, activeFaceIdx = 0) {
   return {
     state,
     resetToFace,
+    computeFacePose,
+    getPose,
+    setPose,
+    slerpPose,
+    getDistance,
+    getZoomOffset,
+    getMostAlignedFace,
     viewMatrix,
     worldToView,
     projectPoint,

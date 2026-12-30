@@ -24,7 +24,9 @@ import {
   computeTransposedFaceTransforms,
   createFreeRoamCamera,
   getFaceAdjacency,
+  getUnifiedMesh,
 } from '../public/shared/free-roam-math.js';
+import { createStrokeStore, drawStrokeIntoRect } from '../public/js/stroke-store.js';
 import { createSolidState } from '../public/js/solid-state.js';
 
 function rawGet(port, urlPath, headers = {}) {
@@ -293,4 +295,66 @@ test('binary tile codec v2 round-trips covers, flags, echoes, and multi-sheet ti
   store.drawVisible(mockCtx, cam, 256, 256, 1, 200, false);
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(fetches, afterFaceB, 'revisiting face 10 must reuse cached tiles with zero fetches');
+});
+
+test('deep-zoom colossal stroke culling prevents giant Skia tessellation and unified 3D mesh + face snap math are exact', () => {
+  // 1) Verify unified watertight Euler topology V - E + F = 2 for all 5 Platonic solids
+  const expected = [
+    ['tetrahedron', 4, 6, 4],
+    ['cube', 8, 12, 6],
+    ['octahedron', 6, 12, 8],
+    ['dodecahedron', 20, 30, 12],
+    ['icosahedron', 12, 30, 20],
+  ];
+  for (const [name, V, E, F] of expected) {
+    const mesh = getUnifiedMesh(name);
+    assert.equal(mesh.verts3D.length, V, `${name} welded vertices`);
+    assert.equal(mesh.edges.length, E, `${name} unique shared edges`);
+    assert.equal(mesh.faceVerts.length, F, `${name} faces`);
+    for (const ed of mesh.edges) {
+      assert.ok(ed.faceA >= 0 && ed.faceB >= 0 && ed.faceA !== ed.faceB, `${name} edge must weld 2 distinct faces`);
+    }
+  }
+
+  // 2) Verify face snap pose snaps dead-on perpendicular to target face and full zoom range works
+  const cam = createFreeRoamCamera('tetrahedron', 0);
+  const pose2 = cam.computeFacePose(2, cam.state.baseDist);
+  cam.slerpPose(cam.getPose(), pose2, 1);
+  const solidState = createSolidState({ solid: 'tetrahedron', face: 0 });
+  const fts = computeTransposedFaceTransforms('tetrahedron', 0, { x: 0, y: 0, z: 0 }, solidState, 'transposed');
+  assert.equal(cam.getMostAlignedFace(fts), 2, 'snapped pose aligns directly to face 2');
+  cam.dolly(-1.5);
+  assert.ok(cam.getZoomOffset() > 1.0, 'dolly-in increases zoom offset');
+  const hitSnapped = cam.pickFaceAt(500, 400, 1000, 800, [fts[2]], 300);
+  assert.ok(hitSnapped && hitSnapped.faceIndex === 2, 'center raycast hits snapped isolated face');
+
+  // 3) Verify deep-zoom colossal strokes (500,000 px wide!) never pass huge lineWidth to Skia & miss-tile strokes return false
+  const store = createStrokeStore();
+  const clip = { minx: 0, maxx: 512, miny: 0, maxy: 512 };
+  const q = 0.5;
+  const missRaw = {
+    id: 9001, brush: 'pen', color: '#111111', opacity: 1, width: 20, seed: 1, ox: -50, oy: 100, q,
+    ptsBytes: encodePoints([{ x: -50, y: 100, p: 0.5 }, { x: 100, y: -50, p: 0.5 }], -50, 100, q),
+  };
+  const missRec = store.retain(missRaw);
+  let maxLw = 0;
+  let fillRects = 0;
+  const recCtx = {
+    fillStyle: '', strokeStyle: '', globalAlpha: 1, lineCap: '', lineJoin: '',
+    set lineWidth(v) { if (v > maxLw) maxLw = v; },
+    get lineWidth() { return maxLw; },
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+    quadraticCurveTo() {}, rect() {}, clip() {}, stroke() {}, fill() {},
+    fillRect() { fillRects++; },
+  };
+  assert.equal(drawStrokeIntoRect(recCtx, missRec, 0, 0, 1024, clip), false, 'off-tile deep-zoom stroke must cull cleanly');
+
+  const giantRaw = {
+    id: 9002, brush: 'watercolor', color: '#e11d48', opacity: 0.8, width: 500, seed: 2, ox: 0, oy: 0, q,
+    ptsBytes: encodePoints([{ x: -10, y: 0.25, p: 0.5 }, { x: 10, y: 0.25, p: 0.5 }], 0, 0, q),
+  };
+  const giantRec = store.retain(giantRaw);
+  assert.equal(drawStrokeIntoRect(recCtx, giantRec, 0, 0, 1024, clip), true);
+  assert.equal(fillRects, 1, 'colossal interior stroke must render via single fillRect');
+  assert.equal(maxLw, 0, 'colossal stroke must never pass 512,000 px lineWidth to Canvas2D');
 });
