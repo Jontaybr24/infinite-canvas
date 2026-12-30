@@ -390,10 +390,10 @@ function buildTemplates() {
 const TEMPLATES = buildTemplates();
 const TEMPLATE_KEYS = Object.keys(TEMPLATES);
 
-// Substring-safe 4+ letter profanity roots (match inside longer words like FUCKER, NIGGAS, FAGGOTS)
+// Substring-safe 4+ letter profanity roots (match inside longer words like FUCKER, NIGGAS, FAGGOTS, BOOBIES)
 const SUBSTRING_WORDS = [
   'FUCK', 'CUNT', 'DICK', 'COCK', 'PORN', 'SLUT', 'WHORE', 'BITCH',
-  'PENIS', 'PUSSY', 'BOOBS', 'TITS', 'RAPE', 'NIGGA', 'NIGGER', 'NIGG',
+  'PENIS', 'PUSSY', 'BOOB', 'TITS', 'RAPE', 'NIGGA', 'NIGGER', 'NIGG',
   'FAGGOT', 'FAGOT', 'FAGG', 'SHIT',
 ];
 // Short 3-letter words require whole-word spacing boundaries to prevent false positives
@@ -415,7 +415,10 @@ function rasterizeGlyph(glyphFeats) {
   const h = maxy - miny;
   if (h < 1e-6) return null;
 
-  const isNarrowBar = w / h < 0.26;
+  const isDottedI = glyphFeats.length === 2
+    && glyphFeats.some((f) => f.isDot)
+    && glyphFeats.every((f) => f.w <= Math.max(f.h * 0.65, f.width * 2.2));
+  const isNarrowBar = isDottedI || (w / h < 0.26);
   const raw = new Float32Array(CELLS);
   const plot = (px, py) => {
     const nx = isNarrowBar ? 0.5 : (px - minx) / Math.max(w, 1e-6);
@@ -516,7 +519,7 @@ function groupGlyphs(feats) {
       if (Math.abs((a.drawZ ?? 0) - (b.drawZ ?? 0)) > 1.5) continue;
       const extRatio = Math.max(a.extent, b.extent) / Math.max(Math.min(a.extent, b.extent), 1e-6);
       const widthRatio = Math.max(a.width, b.width) / Math.max(Math.min(a.width, b.width), 1e-6);
-      const tol = Math.min(a.width, b.width) * 2.2 + Math.min(a.extent, b.extent) * 0.14;
+      const tol = Math.min(a.width, b.width) * 1.4 + Math.min(a.extent, b.extent) * 0.08;
       if (
         (a.isDot || b.isDot || (extRatio <= 4.5 && widthRatio <= 2.5))
         && a.maxx + tol >= b.minx
@@ -528,12 +531,14 @@ function groupGlyphs(feats) {
         union(i, j);
         continue;
       }
-      // Dot directly above a short vertical stem ('i' / 'j')
-      const dot = a.isDot && !b.isDot ? a : (b.isDot && !a.isDot ? b : null);
-      const stem = dot === a ? b : (dot === b ? a : null);
-      if (dot && stem && stem.w <= stem.h * 0.65) {
-        const vGap = stem.miny - dot.maxy;
-        if (vGap >= -stem.h * 0.2 && vGap <= stem.h * 2.2 && Math.abs(dot.cx - stem.cx) <= Math.max(stem.h * 0.6, stem.width * 3)) {
+      // Dot directly above a short vertical stem ('i' / 'j'), including tiny zoomed-in stems
+      const upper = a.cy < b.cy ? a : b;
+      const lower = upper === a ? b : a;
+      if (upper.isDot && lower.w <= Math.max(lower.h * 0.65, lower.width * 2.2)) {
+        const vGap = lower.miny - upper.maxy;
+        const maxVGap = lower.isDot ? Math.max(lower.h * 6, lower.width * 12) : lower.h * 2.2;
+        const maxDx = Math.max(lower.h * 0.65, lower.width * 3.0);
+        if (vGap >= -lower.width && vGap <= maxVGap && Math.abs(upper.cx - lower.cx) <= maxDx) {
           union(i, j);
         }
       }
@@ -671,7 +676,7 @@ export function detectProfanityRegions(feats) {
         && gap <= maxH * 1.15
         && dy <= Math.min(maxH * 0.95, minH * 2.6)
       ) {
-        const d = Math.hypot(Math.max(0, gap) * 0.5, dy * 2.2);
+        const d = Math.hypot(Math.max(0, gap) * 0.5, dy * 2.5);
         if (d < bestDist) { bestDist = d; bestRow = row; }
       }
     }

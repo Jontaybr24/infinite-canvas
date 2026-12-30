@@ -117,7 +117,7 @@ function clusterByScaleAndSpace(items) {
     let pairPad = Math.min(Math.max(it.extent, o.extent) * 0.45, Math.min(it.extent, o.extent) * 1.4)
       + Math.max(it.width, o.width) * 1.25;
     if (it.isDot || o.isDot) {
-      pairPad = Math.max(pairPad, Math.max(it.extent, o.extent) * 0.5);
+      pairPad = Math.max(pairPad, Math.max(it.extent, o.extent) * 0.85);
     }
     if (
       contained
