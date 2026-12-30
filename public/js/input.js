@@ -439,6 +439,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     const k = e.key.toLowerCase();
     if (k === 't' && opts.onToggleTurn) { e.preventDefault(); opts.onToggleTurn(); return; }
+    if (k === 'r' && opts.onToggleFreeRoam) { e.preventDefault(); opts.onToggleFreeRoam(); return; }
     if (isLiftedNow()) return;
     const { vw, vh } = renderer.size;
     if (k === 'b' && opts.onToggleBrushes) { e.preventDefault(); opts.onToggleBrushes(); }

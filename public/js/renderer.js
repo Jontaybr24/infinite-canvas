@@ -3,7 +3,7 @@
 import { backgroundAt } from '../shared/background.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
 import { createSmoothBackground } from './bg-smooth.js';
-import { loadNsfwFilterPref } from './nsfw-filter.js';
+import { loadNsfwFilterPref } from './safe-mode.js';
 import {
   createTileStore,
   decodeStrokePoints,

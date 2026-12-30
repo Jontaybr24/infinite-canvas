@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { getOptimizedStaticAsset } from './static-opt.js';
 
 const MIME = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -33,13 +34,29 @@ export function acceptsGzip(req) {
   return typeof ae === 'string' && /\bgzip\b/i.test(ae);
 }
 
+export function acceptsBrotli(req) {
+  const ae = req.headers['accept-encoding'];
+  return typeof ae === 'string' && /\bbr\b/i.test(ae);
+}
+
 export function sendBody(req, res, status, contentType, bodyBuf, extraHeaders = {}, compress = true) {
   const headers = { 'Content-Type': contentType, ...extraHeaders };
   let out = bodyBuf;
-  if (compress && out.length >= 512 && acceptsGzip(req)) {
-    out = zlib.gzipSync(out, { level: 1 });
-    headers['Content-Encoding'] = 'gzip';
-    headers.Vary = 'Accept-Encoding';
+  if (compress && out.length >= 512) {
+    if (acceptsBrotli(req)) {
+      out = zlib.brotliCompressSync(out, {
+        params: {
+          [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+          [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+        },
+      });
+      headers['Content-Encoding'] = 'br';
+      headers.Vary = 'Accept-Encoding';
+    } else if (acceptsGzip(req)) {
+      out = zlib.gzipSync(out, { level: 1 });
+      headers['Content-Encoding'] = 'gzip';
+      headers.Vary = 'Accept-Encoding';
+    }
   }
   headers['Content-Length'] = out.length;
   res.writeHead(status, headers);
@@ -128,9 +145,30 @@ export function resolveSafeFile(rootDir, relPath) {
 export function serveStaticFile(req, res, filePath, isAdminRoute) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME[ext] || 'application/octet-stream';
-  const buf = fs.readFileSync(filePath);
-  const extra = isAdminRoute ? {} : { 'Cache-Control': 'no-cache' };
-  sendBody(req, res, 200, contentType, buf, extra, COMPRESSIBLE.has(ext));
+  const entry = getOptimizedStaticAsset(filePath, COMPRESSIBLE.has(ext));
+  if (!isAdminRoute && req.headers['if-none-match'] === entry.etag) {
+    res.writeHead(304, { ETag: entry.etag, 'Cache-Control': 'no-cache' });
+    res.end();
+    return;
+  }
+  const extra = isAdminRoute ? {} : { 'Cache-Control': 'no-cache', ETag: entry.etag };
+  if (entry.br && acceptsBrotli(req)) {
+    sendBody(req, res, 200, contentType, entry.br, {
+      ...extra,
+      'Content-Encoding': 'br',
+      Vary: 'Accept-Encoding',
+    }, false);
+    return;
+  }
+  if (entry.gz && acceptsGzip(req)) {
+    sendBody(req, res, 200, contentType, entry.gz, {
+      ...extra,
+      'Content-Encoding': 'gzip',
+      Vary: 'Accept-Encoding',
+    }, false);
+    return;
+  }
+  sendBody(req, res, 200, contentType, entry.raw, extra, false);
 }
 
 export function parseIntParam(raw) {

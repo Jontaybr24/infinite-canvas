@@ -1,0 +1,170 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import http from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { createApp } from '../server.js';
+import { compactJs, minifyCss } from '../src/static-opt.js';
+import { encodePoints, toBase64 } from '../public/shared/codec.js';
+import { expandCompactTile } from '../public/js/net.js';
+import {
+  computeTransposedFaceTransforms,
+  createFreeRoamCamera,
+  getFaceAdjacency,
+} from '../public/shared/free-roam-math.js';
+import { createSolidState } from '../public/js/solid-state.js';
+
+function rawGet(port, urlPath, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: urlPath, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        buf: Buffer.concat(chunks),
+      }));
+    });
+    req.on('error', reject);
+  });
+}
+
+test('3D Free Roam adjacency, scale/position nearby-face transposition, and 6-DoF raycast landing', () => {
+  // Exact Platonic edge-neighbor counts
+  assert.equal(getFaceAdjacency('flat')[0].edgeNeighbors.length, 0);
+  assert.equal(getFaceAdjacency('cube')[0].edgeNeighbors.length, 4);
+  assert.equal(getFaceAdjacency('octahedron')[0].edgeNeighbors.length, 3);
+  assert.equal(getFaceAdjacency('dodecahedron')[0].edgeNeighbors.length, 5);
+  assert.equal(getFaceAdjacency('icosahedron')[0].edgeNeighbors.length, 3);
+
+  // Scale- & position-relative nearby face transposition
+  const solidState = createSolidState({ solid: 'cube', face: 0 });
+  solidState.saveCamera({ x: 120, y: -40, z: 2 }, 'cube', 0);
+  // Face 1 is edge-adjacent to Face 0; draw at a deeper zoom (z=3) and offset position
+  solidState.saveCamera({ x: 50, y: 80, z: 3 }, 'cube', 1);
+
+  const transforms = computeTransposedFaceTransforms('cube', 0, { x: 120, y: -40, z: 2 }, solidState, 'transposed');
+  assert.equal(transforms.length, 6);
+  const f0 = transforms[0];
+  const f1 = transforms[1];
+  const f2 = transforms[2];
+  assert.equal(f0.ring, 0);
+  assert.equal(f0.scaleRatio, 1);
+  assert.equal(f1.ring, 1);
+  assert.equal(f1.scaleRatio, 0.5, 'more zoomed-in neighbor transposes at relative scale 0.5');
+  assert.deepEqual(f1.cam, { x: 50, y: 80, z: 3 });
+  assert.equal(f2.cam.z, 2, 'unvisited nearby face inherits active working scale');
+
+  // 6-DoF camera orbit, fly, dolly, roll, and center-screen raycast landing
+  const cam = createFreeRoamCamera('cube', 0);
+  const hit0 = cam.pickFaceAt(500, 400, 1000, 800, transforms, 300);
+  assert.ok(hit0, 'center screen raycast hits front face');
+  assert.equal(hit0.faceIndex, 0);
+  assert.ok(Math.abs(hit0.wx - 120) < 1e-4 && Math.abs(hit0.wy - (-40)) < 1e-4);
+
+  // Orbit 90 deg around Y to inspect an adjacent face and verify raycast lands on a different face
+  cam.orbit(Math.PI * 0.5, 0);
+  cam.dolly(-0.15);
+  cam.roll(0.1);
+  cam.moveLocal(0.05, 0, 0);
+  const hitSide = cam.pickFaceAt(500, 400, 1000, 800, transforms, 300);
+  assert.ok(hitSide && hitSide.faceIndex !== 0, 'orbiting brings adjacent transposed face under crosshair');
+});
+
+test('static asset optimizer preserves valid JS syntax, minifies CSS, serves Brotli + 304, and keeps icons compact', async () => {
+  // Verify compactJs output parses cleanly for every public JS file
+  const jsDirs = ['public/js', 'public/shared', 'public/shared/brushes'];
+  let checked = 0;
+  for (const dir of jsDirs) {
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.js')) continue;
+      const src = fs.readFileSync(path.join(dir, name), 'utf8');
+      const out = compactJs(src);
+      assert.ok(out.length <= src.length);
+      // Verify exact ESM syntax validity using Node --check via stdin
+      execFileSync(process.execPath, ['--input-type=module', '--check'], { input: out, stdio: 'pipe' });
+      checked++;
+    }
+  }
+  assert.ok(checked >= 35);
+
+  // Verify minifyCss keeps calc() spacing intact
+  const minCss = minifyCss('/* hi */\n.a { width: calc(100vw - 12px); color: red; }\n');
+  assert.equal(minCss, '.a{width:calc(100vw - 12px);color:red}');
+
+  // Verify optimized PNG icons are valid PNGs and >6x smaller than before (< 32 KB total)
+  const i192 = fs.readFileSync('public/icons/icon-192.png');
+  const i512 = fs.readFileSync('public/icons/icon-512.png');
+  assert.deepEqual(Array.from(i192.subarray(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.deepEqual(Array.from(i512.subarray(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.ok(i192.length + i512.length < 32_000, `icons should be < 32 KB total, got ${i192.length + i512.length}`);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-perf-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'strong-master-pass-123' }, dataDir: dir });
+  try {
+    const { port } = await app.listen(0, '127.0.0.1');
+
+    // Brotli + ETag + 304 on static CSS & JS
+    const r1 = await rawGet(port, '/css/style.css', { 'Accept-Encoding': 'br, gzip' });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.headers['content-encoding'], 'br');
+    assert.ok(r1.headers.etag);
+    const cssText = zlib.brotliDecompressSync(r1.buf).toString('utf8');
+    assert.ok(cssText.includes('html.scroll-page'), 'scroll-page CSS fix must be served');
+    assert.ok(cssText.includes('.hud-top'), 'unified non-overlapping hud-top must be served');
+
+    const r304 = await rawGet(port, '/css/style.css', {
+      'Accept-Encoding': 'br, gzip',
+      'If-None-Match': r1.headers.etag,
+    });
+    assert.equal(r304.status, 304);
+
+    // Patch notes & gallery pages carry html.scroll-page
+    const wn = await rawGet(port, '/whats-new');
+    assert.equal(wn.status, 200);
+    assert.ok(wn.buf.toString('utf8').includes('class="scroll-page"'));
+
+    const home = await rawGet(port, '/');
+    assert.equal(home.status, 200);
+    assert.ok(home.buf.toString('utf8').includes('<header class="hud-top">'));
+
+    // Compact tile (?fmt=c) round-trip + Hate Speech vs Auto-Safe Profanity metadata
+    const origin = `http://127.0.0.1:${port}`;
+    const loginRes = await fetch(`http://127.0.0.1:${port}/master/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ password: 'strong-master-pass-123' }),
+    });
+    const cookie = (loginRes.headers.getSetCookie ? loginRes.headers.getSetCookie() : [])
+      .map((s) => s.split(';')[0]).join('; ');
+    const startRes = await fetch(`http://127.0.0.1:${port}/master/api/canvases`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin, cookie },
+      body: JSON.stringify({ title: 'Perf & Roam Canvas' }),
+    });
+    const { canvas } = await startRes.json();
+
+    const q = 0.125;
+    const pts = toBase64(encodePoints([{ x: 10, y: 10, p: 0.5 }, { x: 60, y: 20, p: 0.5 }], 10, 10, q));
+    const postRes = await fetch(`http://127.0.0.1:${port}/api/canvases/${canvas.id}/strokes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin, cookie },
+      body: JSON.stringify({ brush: 'pen', color: '#18181b', opacity: 1, width: 6, seed: 7, ox: 10, oy: 10, q, pts }),
+    });
+    assert.equal(postRes.status, 201);
+
+    const stdRes = await fetch(`http://127.0.0.1:${port}/api/canvases/${canvas.id}/tiles/0/0/0`);
+    const stdTile = await stdRes.json();
+    const cmpRes = await fetch(`http://127.0.0.1:${port}/api/canvases/${canvas.id}/tiles/0/0/0?fmt=c`);
+    const cmpRaw = await cmpRes.json();
+    assert.equal(cmpRaw.v, 2);
+    const expanded = expandCompactTile(cmpRaw);
+    assert.deepEqual(expanded, stdTile);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

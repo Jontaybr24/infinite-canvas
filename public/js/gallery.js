@@ -2,7 +2,7 @@
 
 import { decodePoints, fromBase64 } from '../shared/codec.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
-import { bindNsfwToggle } from './nsfw-filter.js';
+import { bindNsfwToggle } from './safe-mode.js';
 import { createVisitGate } from './visit-gate.js';
 import { createAccountHud } from './account-hud.js';
 import { initPwa } from './pwa.js';
@@ -27,9 +27,14 @@ const visitGate = createVisitGate({
 
 nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   nsfwEnabled = enabled;
-  for (let i = 0; i < previewCards.length; i++) {
-    paintPreviewCard(previewCards[i]);
+  const paintQueue = [...previewCards];
+  function flushNext() {
+    const card = paintQueue.shift();
+    if (!card) return;
+    paintPreviewCard(card);
+    if (paintQueue.length > 0) requestAnimationFrame(flushNext);
   }
+  if (paintQueue.length > 0) requestAnimationFrame(flushNext);
 }, {
   beforeDisable: (allow) => visitGate.guardSafeModeDisable(allow),
 });

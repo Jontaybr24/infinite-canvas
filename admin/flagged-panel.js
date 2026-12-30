@@ -18,8 +18,8 @@ async function apiJson(url, method = 'GET', body) {
 
 function reasonLabel(item) {
   if (item.reason === 'hate_symbol') return 'Hate Symbol';
-  if (item.reason === 'hate_text') return 'Hate Text';
-  if (item.reason === 'text') return 'Profanity';
+  if (item.reason === 'hate_text') return 'Hate Speech';
+  if (item.reason === 'text') return 'Profanity (Auto-Safe)';
   if (item.reason === 'anatomy') return 'Explicit Anatomy';
   if (item.reason === 'shape') return 'Explicit Shape';
   return 'Flagged';
@@ -107,19 +107,23 @@ export function createFlaggedPanel(containerEl, opts = {}) {
   const hateTab = document.createElement('button');
   hateTab.type = 'button';
   hateTab.className = 'preset-btn active';
-  hateTab.textContent = 'Hate Symbols (0)';
+  hateTab.textContent = 'Hate Speech & Symbols (0)';
 
   const allTab = document.createElement('button');
   allTab.type = 'button';
   allTab.className = 'preset-btn';
-  allTab.textContent = 'All Flagged (0)';
+  allTab.textContent = 'NSFW Visuals (0)';
+
+  const autoSafePill = document.createElement('span');
+  autoSafePill.className = 'card-hint';
+  autoSafePill.textContent = 'Profanity: Auto-Safe';
 
   const refreshBtn = document.createElement('button');
   refreshBtn.type = 'button';
   refreshBtn.className = 'admin-btn secondary sm';
   refreshBtn.textContent = 'Rescan';
 
-  toolbar.append(hateTab, allTab, refreshBtn);
+  toolbar.append(hateTab, allTab, autoSafePill, refreshBtn);
 
   const listEl = document.createElement('div');
   listEl.className = 'flagged-grid';
@@ -129,10 +133,17 @@ export function createFlaggedPanel(containerEl, opts = {}) {
   containerEl.appendChild(wrap);
 
   function renderList() {
-    const hateCount = report ? report.hateCount : 0;
-    const totalCount = report ? report.totalCount : 0;
-    hateTab.textContent = `Hate Symbols (${hateCount})`;
-    allTab.textContent = `All Flagged (${totalCount})`;
+    const allItems = report && Array.isArray(report.items) ? report.items : [];
+    const hateItems = allItems.filter((it) => it.category === 'hate');
+    const visualItems = allItems.filter((it) => it.category !== 'hate' && !it.autoSafe && it.reason !== 'text');
+    const autoSafeCount = report ? (report.autoSafeCount ?? allItems.filter((it) => it.autoSafe || it.reason === 'text').length) : 0;
+    const hateCount = hateItems.length;
+    const totalCount = hateCount + visualItems.length;
+    hateTab.textContent = `Hate Speech & Symbols (${hateCount})`;
+    allTab.textContent = `NSFW Visuals (${visualItems.length})`;
+    autoSafePill.textContent = autoSafeCount > 0
+      ? `Profanity: ${autoSafeCount} auto-safe`
+      : 'Profanity: Auto-Safe';
     hateTab.classList.toggle('active', activeTab === 'hate');
     hateTab.classList.toggle('hate-alert', hateCount > 0);
     allTab.classList.toggle('active', activeTab === 'all');
@@ -154,16 +165,14 @@ export function createFlaggedPanel(containerEl, opts = {}) {
       listEl.appendChild(p);
       return;
     }
-    const items = (report && Array.isArray(report.items) ? report.items : []).filter((it) => (
-      activeTab === 'hate' ? it.category === 'hate' : true
-    ));
+    const items = activeTab === 'hate' ? hateItems : visualItems;
 
     if (items.length === 0) {
       const p = document.createElement('p');
       p.className = 'flagged-empty';
       p.textContent = activeTab === 'hate'
-        ? `No hate symbols or slurs detected on "${activeCanvasTitle || `Canvas #${activeCanvasId}`}".`
-        : `No flagged drawings detected on "${activeCanvasTitle || `Canvas #${activeCanvasId}`}".`;
+        ? `No hate speech or hate symbols need inspection on "${activeCanvasTitle || `Canvas #${activeCanvasId}`}".`
+        : `No explicit visual drawings flagged on "${activeCanvasTitle || `Canvas #${activeCanvasId}`}".`;
       listEl.appendChild(p);
       return;
     }

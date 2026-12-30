@@ -1,10 +1,42 @@
 // Slim bottom-center toolbar: 22-brush picker with rendered samples, color/opacity, size, ink level, undo, hand.
 
 import { BRUSHES, BRUSH_FAMILIES, getBrush, makeRng } from '../shared/brushes/index.js';
-import { SWATCHES } from './palette.js';
-import { mountColorPicker } from './color-picker.js';
-import { makeSolidSvg, renderSolidPickerPanel } from './solid-picker.js';
-import { solidDisplayName } from './solid-state.js';
+import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
+
+const SOLID_NAMES = { flat: 'Flat', cube: 'Cube', oct: 'Octahedron', dodec: 'Dodecahedron', ico: 'Icosahedron' };
+let solidPickerMod = null;
+let colorModsPromise = null;
+let solidModPromise = null;
+
+function makeFlatSolidSvg(size = 16) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('aria-hidden', 'true');
+  const r = document.createElementNS(ns, 'rect');
+  r.setAttribute('x', '4'); r.setAttribute('y', '4'); r.setAttribute('width', '16'); r.setAttribute('height', '16'); r.setAttribute('rx', '2');
+  svg.appendChild(r);
+  return svg;
+}
+
+function loadColorMods() {
+  if (!colorModsPromise) {
+    colorModsPromise = Promise.all([import('./color-picker.js'), import('./palette.js')]);
+  }
+  return colorModsPromise;
+}
+
+function loadSolidPickerMod() {
+  if (!solidModPromise) {
+    solidModPromise = import('./solid-picker.js').then((m) => { solidPickerMod = m; return m; });
+  }
+  return solidModPromise;
+}
 
 const DEFAULT_COLOR = '#18181b';
 const DEFAULT_SIZE = 6;
@@ -213,8 +245,12 @@ export function createToolbar(containerEl, opts) {
     shapeBtn.textContent = '';
     const shapeLbl = document.createElement('span');
     shapeLbl.className = 'shape-btn-lbl';
-    shapeLbl.textContent = solidDisplayName(currentSolid);
-    shapeBtn.append(makeSolidSvg(currentSolid, 16), shapeLbl);
+    shapeLbl.textContent = SOLID_NAMES[currentSolid] || 'Flat';
+    const svgEl = solidPickerMod ? solidPickerMod.makeSolidSvg(currentSolid, 16) : makeFlatSolidSvg(16);
+    shapeBtn.append(svgEl, shapeLbl);
+    if (!solidPickerMod && currentSolid !== 'flat') {
+      loadSolidPickerMod().then(() => syncLabels()).catch(() => {});
+    }
     shapeBtn.classList.toggle('active', openPanel === 'solid' || currentSolid !== 'flat');
     shapeBtn.setAttribute('aria-expanded', openPanel === 'solid' ? 'true' : 'false');
   }
@@ -270,7 +306,10 @@ export function createToolbar(containerEl, opts) {
     }
   }
 
-  function renderColorPanel() {
+  async function renderColorPanel() {
+    popover.textContent = '';
+    const [{ mountColorPicker }, { SWATCHES }] = await loadColorMods();
+    if (openPanel !== 'color') return;
     popover.textContent = '';
     colorPickerCtrl = mountColorPicker(popover, {
       color: state.color,
@@ -291,8 +330,10 @@ export function createToolbar(containerEl, opts) {
     });
   }
 
-  function renderSolidPanel() {
-    renderSolidPickerPanel(popover, {
+  async function renderSolidPanel() {
+    const mod = await loadSolidPickerMod();
+    if (openPanel !== 'solid') return;
+    mod.renderSolidPickerPanel(popover, {
       solid: currentSolid,
       faceIndex: currentFaceIndex,
       onSelectSolid(nextSolid) {
@@ -304,6 +345,7 @@ export function createToolbar(containerEl, opts) {
         closePanel();
       },
       onTurn: opts.onTurnSolid ? () => { closePanel(); opts.onTurnSolid(); } : null,
+      onFreeRoam: opts.onFreeRoam ? () => { closePanel(); opts.onFreeRoam(); } : null,
     });
   }
 
@@ -313,12 +355,14 @@ export function createToolbar(containerEl, opts) {
       return;
     }
     openPanel = name;
+    notifyPopoverOpen('toolbar');
     if (name === 'brushes') renderBrushPanel();
     else if (name === 'color') renderColorPanel();
     else if (name === 'solid') renderSolidPanel();
     popover.classList.remove('hidden');
     syncLabels();
   }
+  onOtherPopoverOpen('toolbar', () => { if (openPanel) closePanel(); });
 
   brushBtn.addEventListener('click', (e) => {
     e.stopPropagation();

@@ -7,16 +7,67 @@ import { createToolbar } from './toolbar.js';
 import { createNotices } from './notices.js';
 import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
-import { bindNsfwToggle } from './nsfw-filter.js';
-import { findEraserHits } from './eraser.js';
+import { bindNsfwToggle } from './safe-mode.js';
+import { initHudLayout } from './hud-layout.js';
 import { createBrushCursor } from './brush-cursor.js';
-import { createEyedropperLoupe, sampleCanvasColor } from './eyedropper.js';
 import { createSolidState, parseSolidFromSearch } from './solid-state.js';
-import { createSolidController } from './solid-controller.js';
-import { createVisitGate } from './visit-gate.js';
-import { createAccountHud } from './account-hud.js';
-import { initPwa } from './pwa.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
+
+let findEraserHitsFn = null;
+let eraserModPromise = null;
+function ensureEraserMod() {
+  if (!eraserModPromise) {
+    eraserModPromise = import('./eraser.js').then((m) => { findEraserHitsFn = m.findEraserHits; return m; });
+  }
+  return eraserModPromise;
+}
+
+let eyedropperMod = null;
+let pickerLoupe = null;
+let eyedropperPromise = null;
+function ensureEyedropperMod() {
+  if (!eyedropperPromise) {
+    eyedropperPromise = import('./eyedropper.js').then((m) => {
+      eyedropperMod = m;
+      pickerLoupe = m.createEyedropperLoupe();
+      return m;
+    });
+  }
+  return eyedropperPromise;
+}
+
+let solidCtrlPromise = null;
+function ensureSolidController() {
+  if (solidCtrl) return Promise.resolve(solidCtrl);
+  if (!solidCtrlPromise) {
+    solidCtrlPromise = import('./solid-controller.js').then(({ createSolidController }) => {
+      solidCtrl = createSolidController({
+        stageEl,
+        camera,
+        renderer,
+        solidState,
+        onBeforeLift() {
+          if (input) input.finishBeforeLift();
+          brushCursor.hide();
+        },
+        onLiftedChange(isLifted) {
+          toolbar.setLifted(isLifted);
+          if (isLifted) brushCursor.hide();
+          if (input && input.refreshCursor) input.refreshCursor();
+          if (coordsHud) coordsHud.sync();
+        },
+        onLandFace(_faceIdx, announce) {
+          syncActiveSheet(announce);
+        },
+      });
+      solidCtrl.setNsfwFilterEnabled(nsfwCtl.isEnabled());
+      if (currentCanvas) solidCtrl.syncRootCanvas();
+      updateAdaptiveContrast();
+      return solidCtrl;
+    });
+  }
+  return solidCtrlPromise;
+}
 
 const stageEl = document.getElementById('stage');
 const toolbarWrap = document.getElementById('toolbar-wrap');
@@ -36,51 +87,16 @@ const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
 
+initHudLayout();
 let nsfwCtl = null;
-const visitGate = createVisitGate({
-  whatsNewLinkEl: whatsNewLink,
-  showVisitPosts: true,
-  onToast: (msg, dur) => showToast(msg, dur),
-  onAgeChoice(choice) {
-    if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
-  },
-});
+let visitGate = null;
+let accountHud = null;
 
 nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
   if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
 }, {
-  beforeDisable: (allow) => visitGate.guardSafeModeDisable(allow),
-});
-initPwa();
-
-const accountHud = createAccountHud(topNav, {
-  onToast: (msg, dur) => showToast(msg, dur),
-  getCurrentSpot() {
-    if (!currentCanvas) return null;
-    const c = camera.getCoords();
-    return {
-      canvasId: currentCanvas.id,
-      solid: solidState.solid,
-      face: solidCtrl ? solidCtrl.getShareFace() : solidState.faceIndex,
-      x: c.x,
-      y: c.y,
-      z: c.z,
-    };
-  },
-  async onJumpBookmark(bm) {
-    const targetSolid = bm.solid || 'flat';
-    const targetFace = targetSolid === 'flat' ? 0 : (bm.face || 0);
-    if (solidCtrl && (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace)) {
-      await solidCtrl.selectSolid(targetSolid, targetFace);
-    }
-    camera.setView(bm.x, bm.y, bm.z);
-    solidState.saveCamera(camera);
-    renderer.scheduleDraw(true);
-    toolbar.syncZoom(camera.zoom);
-    updateZoomHint();
-    if (coordsHud) coordsHud.sync();
-  },
+  beforeDisable: (allow) => (visitGate ? visitGate.guardSafeModeDisable(allow) : true),
 });
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
@@ -92,7 +108,6 @@ const ownStrokeIds = new Set();
 const erasingInFlight = new Set();
 let eraserCursor = null; // { sx, sy, r } | null
 const brushCursor = createBrushCursor();
-const pickerLoupe = createEyedropperLoupe();
 let lastPickedColor = null;
 let lastOwnOnlyToastAt = 0;
 let meState = { ink: 1_500_000, inkMax: 1_500_000, refillPerSec: 1_500_000 / 3600, at: Date.now() };
@@ -123,35 +138,20 @@ const toolbar = createToolbar(toolbarWrap, {
     if (input && input.refreshCursor) input.refreshCursor();
   },
   onSelectSolid(nextSolid) {
-    if (solidCtrl) solidCtrl.selectSolid(nextSolid, 0);
+    ensureSolidController().then((c) => c.selectSolid(nextSolid, 0));
   },
   onSelectFace(nextFace) {
-    if (solidCtrl) solidCtrl.snapToFace(nextFace);
+    ensureSolidController().then((c) => c.snapToFace(nextFace));
   },
   onTurnSolid() {
-    if (solidCtrl) solidCtrl.toggleLiftOrLand();
+    ensureSolidController().then((c) => c.toggleLiftOrLand());
+  },
+  onFreeRoam() {
+    ensureSolidController().then((c) => c.toggleFreeRoam());
   },
 });
 
-solidCtrl = createSolidController({
-  stageEl,
-  camera,
-  renderer,
-  solidState,
-  onBeforeLift() {
-    if (input) input.finishBeforeLift();
-    brushCursor.hide();
-  },
-  onLiftedChange(isLifted) {
-    toolbar.setLifted(isLifted);
-    if (isLifted) brushCursor.hide();
-    if (input && input.refreshCursor) input.refreshCursor();
-    if (coordsHud) coordsHud.sync();
-  },
-  onLandFace(_faceIdx, announce) {
-    syncActiveSheet(announce);
-  },
-});
+if (initialSolid.solid !== 'flat') ensureSolidController();
 
 toolbar.setSolidState(solidState.solid, solidState.faceIndex);
 
@@ -420,8 +420,12 @@ function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
   renderer.scheduleDraw();
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   pruneOwnStrokes();
+  if (!findEraserHitsFn) {
+    ensureEraserMod();
+    return;
+  }
   const strokes = renderer.getLoadedStrokes();
-  const ownHits = findEraserHits(
+  const ownHits = findEraserHitsFn(
     strokes,
     wx,
     wy,
@@ -434,7 +438,7 @@ function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
     return;
   }
   if (isStart) {
-    const anyHits = findEraserHits(strokes, wx, wy, camera.zoom, radiusPx);
+    const anyHits = findEraserHitsFn(strokes, wx, wy, camera.zoom, radiusPx);
     const now = Date.now();
     if (anyHits.length > 0 && now - lastOwnOnlyToastAt > 3000) {
       lastOwnOnlyToastAt = now;
@@ -453,7 +457,10 @@ input = createInput(stageEl, camera, renderer, {
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onToggleTurn: () => {
     if (solidState.solid === 'flat') toolbar.toggleShapePicker();
-    else if (solidCtrl) solidCtrl.toggleLiftOrLand();
+    else ensureSolidController().then((c) => c.toggleLiftOrLand());
+  },
+  onToggleFreeRoam: () => {
+    ensureSolidController().then((c) => c.toggleFreeRoam());
   },
   onStepSize: (dir) => {
     toolbar.stepSize(dir);
@@ -471,6 +478,7 @@ input = createInput(stageEl, camera, renderer, {
   },
   onHandChange: (active) => toolbar.setHandActive(active),
   onEraserChange: (active) => {
+    if (active) ensureEraserMod();
     toolbar.setEraserActive(active);
     if (!active && eraserCursor) {
       eraserCursor = null;
@@ -478,27 +486,29 @@ input = createInput(stageEl, camera, renderer, {
     }
   },
   onPickerChange: (active) => {
+    if (active) ensureEyedropperMod();
     toolbar.setPickerActive(active);
     if (!active) {
       lastPickedColor = null;
-      pickerLoupe.hide();
+      if (pickerLoupe) pickerLoupe.hide();
     }
   },
   onPickPreview(sx, sy, isTouch) {
-    const color = sampleCanvasColor(stageEl, sx, sy) || toolbar.getState().color;
+    if (!eyedropperMod) { ensureEyedropperMod(); return; }
+    const color = eyedropperMod.sampleCanvasColor(stageEl, sx, sy) || toolbar.getState().color;
     lastPickedColor = color;
-    pickerLoupe.show(sx, sy, color, isTouch);
+    if (pickerLoupe) pickerLoupe.show(sx, sy, color, isTouch);
   },
   onPickCommit(sx, sy) {
-    const color = sampleCanvasColor(stageEl, sx, sy) || lastPickedColor;
+    const color = (eyedropperMod && eyedropperMod.sampleCanvasColor(stageEl, sx, sy)) || lastPickedColor;
     lastPickedColor = null;
-    pickerLoupe.hide();
+    if (pickerLoupe) pickerLoupe.hide();
     if (color) toolbar.setColor(color);
     if (input) input.setPickerMode(false);
   },
   onPickCancel() {
     lastPickedColor = null;
-    pickerLoupe.hide();
+    if (pickerLoupe) pickerLoupe.hide();
   },
   onEraseHover(sx, sy, isTouch) {
     eraserCursor = sx == null ? null : { sx, sy, r: isTouch ? 24 : 16 };
@@ -601,4 +611,49 @@ window.addEventListener('resize', () => {
 
 toolbar.syncZoom(camera.zoom);
 loadInitialState();
-visitGate.start();
+
+// Defer non-critical shell modules (age prompt, posts, corner account HUD, PWA) so first paint is instant
+Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pwa.js')]).then(
+  ([{ createVisitGate }, { createAccountHud }, { initPwa }]) => {
+    visitGate = createVisitGate({
+      whatsNewLinkEl: whatsNewLink,
+      showVisitPosts: true,
+      onToast: (msg, dur) => showToast(msg, dur),
+      onAgeChoice(choice) {
+        if (choice === 'under18' && nsfwCtl) nsfwCtl.setEnabled(true, true);
+      },
+    });
+    initPwa();
+    accountHud = createAccountHud(topNav, {
+      onToast: (msg, dur) => showToast(msg, dur),
+      getCurrentSpot() {
+        if (!currentCanvas) return null;
+        const c = camera.getCoords();
+        return {
+          canvasId: currentCanvas.id,
+          solid: solidState.solid,
+          face: solidCtrl ? solidCtrl.getShareFace() : solidState.faceIndex,
+          x: c.x,
+          y: c.y,
+          z: c.z,
+        };
+      },
+      async onJumpBookmark(bm) {
+        const targetSolid = bm.solid || 'flat';
+        const targetFace = targetSolid === 'flat' ? 0 : (bm.face || 0);
+        if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace) {
+          const c = await ensureSolidController();
+          await c.selectSolid(targetSolid, targetFace);
+        }
+        camera.setView(bm.x, bm.y, bm.z);
+        solidState.saveCamera(camera);
+        renderer.scheduleDraw(true);
+        toolbar.syncZoom(camera.zoom);
+        updateZoomHint();
+        if (coordsHud) coordsHud.sync();
+      },
+    });
+    updateAdaptiveContrast();
+    visitGate.start();
+  },
+).catch(() => {});

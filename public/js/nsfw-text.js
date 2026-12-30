@@ -2,11 +2,14 @@
 
 import { classifyGlyph, rasterizeGlyph } from './nsfw-glyphs.js';
 
-// High-severity hate slurs (flagged separately as category: 'hate')
+// High-severity hate speech & slurs (flagged separately as category: 'hate' for moderator inspection)
 const HATE_WORDS = [
   'NIGGA', 'NIGGAS', 'NIGGER', 'NIGGERS',
   'FAGGOT', 'FAGGOTS', 'FAGOT', 'FAGOTS', 'FAG', 'FAGS',
   'KIKE', 'KIKES',
+  'SPIC', 'SPICS', 'CHINK', 'CHINKS',
+  'WETBACK', 'WETBACKS', 'TRANNY', 'TRANNIES', 'RETARD', 'RETARDS',
+  'NAZI', 'NAZIS', 'HITLER', 'KKK', 'WPWW',
 ];
 
 // Explicit profanity whole-word forms & common inflections/compounds.

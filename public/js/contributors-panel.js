@@ -52,7 +52,12 @@ export function createContributorsPanel(drawerEl, bodyEl, opts = {}) {
   let filterMode = 'all'; // 'all' | 'collab'
   let selectedArtist = 0; // 0 = all, or artistNumber
 
+  let paintGen = 0;
+  let paintRaf = 0;
+
   function render() {
+    paintGen += 1;
+    if (paintRaf) { cancelAnimationFrame(paintRaf); paintRaf = 0; }
     bodyEl.textContent = '';
     if (loading) {
       const p = document.createElement('p');
@@ -140,6 +145,7 @@ export function createContributorsPanel(drawerEl, bodyEl, opts = {}) {
 
     const grid = document.createElement('div');
     grid.className = 'contrib-grid';
+    const pendingThumbs = [];
     for (const d of filtered) {
       const card = document.createElement('article');
       card.className = 'contrib-card' + (d.isCollaborative ? ' is-collab' : '');
@@ -148,7 +154,7 @@ export function createContributorsPanel(drawerEl, bodyEl, opts = {}) {
       thumb.className = 'contrib-thumb';
       thumb.width = 220;
       thumb.height = 120;
-      drawPreview(thumb, d);
+      pendingThumbs.push({ thumb, d });
 
       const meta = document.createElement('div');
       meta.className = 'contrib-meta';
@@ -191,6 +197,19 @@ export function createContributorsPanel(drawerEl, bodyEl, opts = {}) {
       grid.appendChild(card);
     }
     bodyEl.appendChild(grid);
+    // Batch-paint preview thumbnails (4/frame) so opening Contributors with 120 drawings never hangs
+    const gen = paintGen;
+    let cursor = 0;
+    const paintBatch = () => {
+      paintRaf = 0;
+      if (gen !== paintGen) return;
+      const end = Math.min(pendingThumbs.length, cursor + 4);
+      for (; cursor < end; cursor++) {
+        drawPreview(pendingThumbs[cursor].thumb, pendingThumbs[cursor].d);
+      }
+      if (cursor < pendingThumbs.length) paintRaf = requestAnimationFrame(paintBatch);
+    };
+    if (pendingThumbs.length > 0) paintRaf = requestAnimationFrame(paintBatch);
   }
 
   async function refresh() {

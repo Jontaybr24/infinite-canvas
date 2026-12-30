@@ -231,6 +231,15 @@ export function openDb(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_strokes_created
       ON strokes(created_at) WHERE removed_at IS NULL
   `);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_strokes_canvas_id
+      ON strokes(canvas_id, id) WHERE removed_at IS NULL
+  `);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_strokes_stats
+      ON strokes(canvas_id, created_at, ink, brush, painter_key, session_id)
+      WHERE removed_at IS NULL
+  `);
 
   const stmts = {
     // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly)
@@ -392,6 +401,26 @@ export function openDb(dataDir) {
       JOIN strokes_rt rt ON rt.id = s.id
       WHERE s.canvas_id = ? AND s.removed_at IS NULL
       ORDER BY s.extent DESC
+    `),
+    loadCanvasSpatialChunk: db.prepare(`
+      SELECT s.id, s.q, s.extent, s.width, s.color, s.flag, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ? AND s.removed_at IS NULL AND s.id > ?
+      ORDER BY s.id ASC
+      LIMIT ?
+    `),
+    loadCanvasActiveMetaChunk: db.prepare(`
+      SELECT s.id, s.session_id, s.painter_key, s.author_name,
+             s.color, s.opacity, s.width, s.ox, s.oy, s.q, s.ink, s.created_at,
+             s.flag, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ? AND s.removed_at IS NULL AND s.id > ?
+      ORDER BY s.id ASC
+      LIMIT ?
     `),
     loadCanvasAllActiveStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,

@@ -80,7 +80,17 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
       server.once('error', reject);
       server.listen(port, host, () => {
         server.off('error', reject);
-        resolve(server.address());
+        const addr = server.address();
+        // Pre-warm the active canvas spatial index asynchronously in small non-blocking chunks
+        if (dbCtx.spatial && typeof dbCtx.spatial.prewarmCanvas === 'function') {
+          const openRow = dbCtx.stmts.getOpenCanvas.get();
+          if (openRow && openRow.stroke_count >= 2048) {
+            setImmediate(() => {
+              if (!closed) dbCtx.spatial.prewarmCanvas(openRow).catch(() => {});
+            });
+          }
+        }
+        resolve(addr);
       });
     });
   }

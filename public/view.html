@@ -11,19 +11,21 @@
 </head>
 <body>
   <canvas id="stage" class="stage" aria-label="Completed canvas"></canvas>
-  <div class="top-left-stack">
-    <div id="viewer-title" class="viewer-title ui-adaptive hidden"></div>
-    <div id="coords-wrap" class="coords-wrap inline"></div>
-  </div>
-  <nav class="top-nav" aria-label="Navigation">
-    <button id="contributors-toggle" class="nav-link nav-toggle ui-adaptive" type="button" aria-pressed="false" title="View anonymous drawing contributors">Contributors</button>
-    <button id="nsfw-toggle" class="nav-link nav-toggle ui-adaptive active" type="button" aria-pressed="true" title="NSFW blur filter is on (click to turn off)">
-      <span class="nav-toggle-dot" aria-hidden="true"></span>
-      <span class="nav-toggle-label">Safe: On</span>
-    </button>
-    <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
-    <a id="live-link" class="nav-link ui-adaptive" href="/">Live</a>
-  </nav>
+  <header class="hud-top">
+    <div class="top-left-stack">
+      <div id="viewer-title" class="viewer-title ui-adaptive hidden"></div>
+      <div id="coords-wrap" class="coords-wrap inline"></div>
+    </div>
+    <nav class="top-nav" aria-label="Navigation">
+      <button id="contributors-toggle" class="nav-link nav-toggle ui-adaptive" type="button" aria-pressed="false" title="View anonymous drawing contributors">Contributors</button>
+      <button id="nsfw-toggle" class="nav-link nav-toggle ui-adaptive active" type="button" aria-pressed="true" title="NSFW blur filter is on (click to turn off)">
+        <span class="nav-toggle-dot" aria-hidden="true"></span>
+        <span class="nav-toggle-label">Safe: On</span>
+      </button>
+      <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
+      <a id="live-link" class="nav-link ui-adaptive" href="/">Live</a>
+    </nav>
+  </header>
   <aside id="contributors-drawer" class="contrib-drawer ui-adaptive hidden" aria-label="Anonymous drawing contributors">
     <div class="contrib-drawer-head">
       <span class="contrib-drawer-title">Contributors</span>

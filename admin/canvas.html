@@ -11,15 +11,17 @@
 </head>
 <body>
   <canvas id="stage" class="stage" aria-label="Canvas moderation surface"></canvas>
-  <div class="top-left-stack">
-    <div id="viewer-title" class="viewer-title ui-adaptive hidden"></div>
-    <div id="coords-wrap" class="coords-wrap inline"></div>
-  </div>
-  <nav class="top-nav" aria-label="Navigation">
-    <button id="mod-flagged-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false">Flagged</button>
-    <a class="nav-link ui-adaptive" href="/__BASE__">Dashboard</a>
-    <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
-  </nav>
+  <header class="hud-top">
+    <div class="top-left-stack">
+      <div id="viewer-title" class="viewer-title ui-adaptive hidden"></div>
+      <div id="coords-wrap" class="coords-wrap inline"></div>
+    </div>
+    <nav class="top-nav" aria-label="Navigation">
+      <button id="mod-flagged-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false">Flagged</button>
+      <a class="nav-link ui-adaptive" href="/__BASE__">Dashboard</a>
+      <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
+    </nav>
+  </header>
   <aside id="mod-flagged-drawer" class="flagged-drawer hidden" aria-label="Flagged drawings and hate symbols">
     <div class="flagged-drawer-head">
       <span class="flagged-drawer-title">Flagged Review</span>

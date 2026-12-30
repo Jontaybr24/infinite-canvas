@@ -118,41 +118,95 @@ export function computeDrawingStats(dbCtx, events, { canvasId = null, range = '2
     if (hit) {
       canvasSummary = hit;
     } else {
-      const canvasRows = dbCtx.stmts.loadCanvasStatsRows.all(root.id, root.id);
-      const ret = countReturning(canvasRows);
-      let totalInk = 0;
-      const brushCounts = new Map();
-      const faceCounts = new Map();
-      for (let i = 0; i < canvasRows.length; i++) {
-        const r = canvasRows[i];
-        totalInk += Number(r.ink || 0);
-        brushCounts.set(r.brush, (brushCounts.get(r.brush) || 0) + 1);
-        const fk = r.face || 'origin';
-        let fAgg = faceCounts.get(fk);
-        if (!fAgg) { fAgg = { face: r.face || null, strokes: 0, ink: 0, painters: new Set() }; faceCounts.set(fk, fAgg); }
-        fAgg.strokes += 1;
-        fAgg.ink += Number(r.ink || 0);
-        fAgg.painters.add(r.pk);
-      }
+      // Fast SQLite C++ aggregate queries scoped by sheet IDs (backed by idx_strokes_stats covering index)
+      const sheets = [root, ...dbCtx.stmts.listChildSheets.all(root.id)];
+      const sheetIds = sheets.map((s) => s.id);
+      const faceById = new Map(sheets.map((s) => [s.id, s.face || null]));
+      const ph = sheetIds.map(() => '?').join(',');
+      const db = dbCtx.db;
+
+      const totals = db.prepare(`
+        SELECT COUNT(*) AS totalStrokes,
+               COALESCE(SUM(ink), 0) AS totalInk,
+               COUNT(DISTINCT COALESCE(painter_key, session_id)) AS uniquePainters,
+               MIN(created_at) AS minAt,
+               MAX(created_at) AS maxAt
+        FROM strokes
+        WHERE canvas_id IN (${ph}) AND removed_at IS NULL
+      `).get(...sheetIds);
+
+      const retRow = db.prepare(`
+        SELECT COUNT(*) AS cnt FROM (
+          SELECT COALESCE(painter_key, session_id) AS pk
+          FROM strokes
+          WHERE canvas_id IN (${ph}) AND removed_at IS NULL
+          GROUP BY pk
+          HAVING COUNT(DISTINCT session_id) > 1 OR (MAX(created_at) - MIN(created_at)) >= ?
+        )
+      `).get(...sheetIds, SESSION_GAP_MS);
+
+      const topBrushes = db.prepare(`
+        SELECT brush, COUNT(*) AS strokes
+        FROM strokes
+        WHERE canvas_id IN (${ph}) AND removed_at IS NULL
+        GROUP BY brush
+        ORDER BY strokes DESC
+        LIMIT 6
+      `).all(...sheetIds).map((r) => ({ brush: r.brush, strokes: Number(r.strokes || 0) }));
+
+      const faceRows = db.prepare(`
+        SELECT canvas_id, COUNT(*) AS strokes, COALESCE(SUM(ink), 0) AS ink,
+               COUNT(DISTINCT COALESCE(painter_key, session_id)) AS painters
+        FROM strokes
+        WHERE canvas_id IN (${ph}) AND removed_at IS NULL
+        GROUP BY canvas_id
+        ORDER BY strokes DESC
+        LIMIT 12
+      `).all(...sheetIds);
+      const faces = faceRows.map((f) => ({
+        face: faceById.get(f.canvas_id) || null,
+        strokes: Number(f.strokes || 0),
+        ink: Math.round(Number(f.ink || 0)),
+        painters: Number(f.painters || 0),
+      }));
+
       let canvasSeries = [];
-      if (canvasRows.length > 0) {
-        const minAt = canvasRows[0].created_at;
-        const maxAt = Math.max(minAt + 60_000, canvasRows[canvasRows.length - 1].created_at);
-        canvasSeries = buildBuckets(canvasRows, minAt, maxAt, 28);
+      const totalStrokes = Number(totals.totalStrokes || 0);
+      if (totalStrokes > 0 && totals.minAt != null) {
+        const minAt = Number(totals.minAt);
+        const maxAt = Math.max(minAt + 60_000, Number(totals.maxAt || minAt));
+        const bucketCount = 28;
+        const step = Math.max(60_000, maxAt - minAt) / bucketCount;
+        const bRows = db.prepare(`
+          SELECT MIN(${bucketCount - 1}, MAX(0, CAST((created_at - ?) / ? AS INTEGER))) AS idx,
+                 COALESCE(SUM(ink), 0) AS ink,
+                 COUNT(*) AS strokes,
+                 COUNT(DISTINCT COALESCE(painter_key, session_id)) AS painters
+          FROM strokes
+          WHERE canvas_id IN (${ph}) AND removed_at IS NULL
+          GROUP BY idx
+        `).all(minAt, step, ...sheetIds);
+        const byIdx = new Map(bRows.map((r) => [Number(r.idx), r]));
+        canvasSeries = new Array(bucketCount);
+        for (let i = 0; i < bucketCount; i++) {
+          const hitB = byIdx.get(i);
+          canvasSeries[i] = {
+            ts: Math.round(minAt + i * step),
+            endTs: Math.round(minAt + (i + 1) * step),
+            ink: hitB ? Math.round(Number(hitB.ink || 0)) : 0,
+            strokes: hitB ? Number(hitB.strokes || 0) : 0,
+            painters: hitB ? Number(hitB.painters || 0) : 0,
+          };
+        }
       }
+
       canvasSummary = {
-        canvasUnique: ret.unique,
-        canvasReturning: ret.returning,
-        totalInk: Math.round(totalInk),
-        totalStrokes: canvasRows.length,
-        topBrushes: Array.from(brushCounts.entries())
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 6)
-          .map(([brush, strokes]) => ({ brush, strokes })),
-        faces: Array.from(faceCounts.values())
-          .sort((a, b) => b.strokes - a.strokes)
-          .slice(0, 12)
-          .map((f) => ({ face: f.face, strokes: f.strokes, ink: Math.round(f.ink), painters: f.painters.size })),
+        canvasUnique: Number(totals.uniquePainters || 0),
+        canvasReturning: Number(retRow ? retRow.cnt : 0),
+        totalInk: Math.round(Number(totals.totalInk || 0)),
+        totalStrokes,
+        topBrushes,
+        faces,
         canvasSeries,
       };
       setBounded(cache.canvas, cKey, canvasSummary);

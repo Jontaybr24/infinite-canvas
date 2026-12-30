@@ -31,6 +31,17 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Native document scrolling for Patch Notes, Gallery, and Sign-In pages */
+html.scroll-page,
+html:has(body.gallery-page),
+html:has(body.portal-page),
+html:has(body.neon-auth-page) {
+  height: auto;
+  min-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
 .stage {
   position: fixed;
   inset: 0;
@@ -68,14 +79,42 @@ html, body {
   color: inherit;
 }
 
+/* Unified non-overlapping top HUD header (wraps cleanly before elements can ever touch) */
+.hud-top {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  pointer-events: none;
+}
+
+.hud-top > * {
+  pointer-events: auto;
+}
+
 .top-nav {
   position: fixed;
   top: 12px;
   right: 12px;
   z-index: 20;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.hud-top .top-nav {
+  position: static;
+  margin-left: auto;
+  max-width: 100%;
 }
 
 .nav-link {
@@ -151,8 +190,8 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
-  max-width: calc(100vw - 140px);
+  gap: 6px;
+  max-width: 100%;
 }
 
 .coords-wrap {
@@ -163,9 +202,12 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: 6px;
+  max-width: 100%;
 }
 
+.hud-top .top-left-stack,
+.hud-top .coords-wrap,
 .coords-wrap.inline {
   position: static;
 }
@@ -360,9 +402,15 @@ html, body {
 }
 
 .warp-pop {
+  position: fixed;
+  top: calc(var(--hud-top-h, 64px) + 8px);
+  left: 12px;
+  z-index: 38;
   border-radius: 16px;
   padding: 12px;
   width: min(300px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--hud-top-h, 64px) - var(--hud-bottom-h, 72px) - 20px);
+  overflow-y: auto;
   animation: hud-pop 160ms ease-out;
 }
 
@@ -716,7 +764,7 @@ html, body {
   border-radius: 18px;
   padding: 14px;
   width: min(372px, calc(100vw - 20px));
-  max-height: min(62vh, 430px);
+  max-height: min(62dvh, calc(100dvh - var(--hud-top-h, 64px) - var(--hud-bottom-h, 72px) - 24px), 430px);
   overflow-y: auto;
   animation: hud-pop 160ms ease-out;
 }
@@ -800,6 +848,51 @@ html, body {
 
 .solid-picker-head .family-title {
   margin: 0;
+}
+
+.solid-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.solid-roam-btn {
+  border-color: rgba(167, 139, 250, 0.5);
+}
+
+body.free-roam-active .toolbar-wrap,
+body.free-roam-active .solid-handle {
+  display: none !important;
+}
+
+.roam-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 34;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 26px;
+}
+
+.roam-info {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.roam-btn {
+  min-height: 44px;
+  padding: 0 11px;
+  font-size: 12px;
 }
 
 .solid-turn-btn {
@@ -895,9 +988,9 @@ body.solid-lifted .depth-pill {
 
 .viewer-shape-pop {
   position: fixed;
-  top: 64px;
+  top: calc(var(--hud-top-h, 64px) + 8px);
   right: 12px;
-  z-index: 32;
+  z-index: 38;
 }
 
 .flagged-badge.face {
@@ -909,7 +1002,7 @@ body.solid-lifted .depth-pill {
 .solid-handle {
   position: fixed;
   right: 14px;
-  bottom: max(76px, calc(env(safe-area-inset-bottom) + 70px));
+  bottom: calc(var(--hud-bottom-h, 76px) + 12px);
   z-index: 28;
   width: 76px;
   height: 76px;
@@ -1151,15 +1244,15 @@ body.solid-lifted .depth-pill {
 /* Notices & status pills */
 .notices-wrap {
   position: fixed;
-  top: 12px;
+  top: calc(var(--hud-top-h, 64px) + 8px);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 25;
+  z-index: 26;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  max-width: calc(100vw - 120px);
+  max-width: calc(100vw - 24px);
   pointer-events: none;
 }
 
@@ -1209,7 +1302,8 @@ body.solid-lifted .depth-pill {
 /* Full dark hyperspace theme for Gallery & Portal pages */
 body.gallery-page,
 body.portal-page {
-  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-y: visible;
   height: auto;
   min-height: 100%;
   color: var(--space-text);
@@ -1245,9 +1339,10 @@ body.portal-page {
 
 .gallery-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   margin-bottom: 28px;
   padding-bottom: 18px;
   border-bottom: 1px solid rgba(56, 189, 248, 0.2);
@@ -1689,13 +1784,17 @@ body.matrix-blue {
 @media (max-width: 540px) {
   .solid-handle {
     right: 8px;
-    bottom: max(112px, calc(env(safe-area-inset-bottom) + 106px));
-    width: 64px;
-    height: 64px;
+    bottom: calc(var(--hud-bottom-h, 108px) + 10px);
+    width: 60px;
+    height: 60px;
   }
   .solid-handle-canvas {
-    width: 64px;
-    height: 64px;
+    width: 60px;
+    height: 60px;
+  }
+  .hud-top {
+    gap: 6px;
+    padding: max(8px, env(safe-area-inset-top)) 8px 0 8px;
   }
   .coords-share-lbl,
   .shape-btn-lbl {
@@ -1759,18 +1858,18 @@ body.matrix-blue {
     padding: 10px;
   }
   .notices-wrap {
-    max-width: calc(100vw - 20px);
-    top: 64px;
+    max-width: calc(100vw - 16px);
+    top: calc(var(--hud-top-h, 64px) + 6px);
   }
   .top-left-stack {
-    max-width: calc(100vw - 172px);
+    max-width: 100%;
   }
   .top-nav {
     flex-direction: row;
     flex-wrap: wrap;
     justify-content: flex-end;
     align-items: center;
-    max-width: min(176px, calc(100vw - 176px));
+    max-width: 100%;
     gap: 5px;
   }
   .nav-link {
@@ -1781,11 +1880,12 @@ body.matrix-blue {
     letter-spacing: 0.04em;
   }
   .account-pop {
-    top: 64px;
+    top: calc(var(--hud-top-h, 64px) + 6px);
     z-index: 42;
   }
   .contrib-drawer {
-    top: 64px;
+    top: calc(var(--hud-top-h, 64px) + 6px);
+    bottom: calc(var(--hud-bottom-h, 72px) + 8px);
     z-index: 40;
   }
   .contrib-close-btn,
@@ -1819,8 +1919,9 @@ body.matrix-blue {
 }
 .gallery-contrib-link:hover { text-decoration: underline; }
 .contrib-drawer {
-  position: fixed; top: 68px; right: 12px; bottom: max(76px, env(safe-area-inset-bottom) + 64px);
-  width: min(390px, calc(100vw - 24px)); z-index: 33; border-radius: 18px;
+  position: fixed; top: calc(var(--hud-top-h, 64px) + 8px); right: 12px;
+  bottom: calc(var(--hud-bottom-h, 72px) + 12px);
+  width: min(390px, calc(100vw - 24px)); z-index: 38; border-radius: 18px;
   display: flex; flex-direction: column; overflow: hidden;
 }
 .contrib-drawer-head {
@@ -1914,8 +2015,8 @@ body.matrix-blue {
 .post-para { margin: 0 0 10px; }
 .post-bullets { margin: 0 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
 .gate-backdrop {
-  position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center;
-  padding: 18px; background: rgba(3, 6, 18, 0.72); backdrop-filter: blur(10px);
+  position: fixed; inset: 0; z-index: 90; display: flex; align-items: safe center; justify-content: center;
+  padding: 18px; overflow-y: auto; background: rgba(3, 6, 18, 0.72); backdrop-filter: blur(10px);
 }
 .gate-card {
   width: min(440px, 100%); max-height: 85vh; overflow-y: auto; border-radius: 22px; padding: 26px 24px;
@@ -2037,8 +2138,10 @@ body.matrix-blue {
   background: linear-gradient(135deg, #0284c7, #7c3aed);
 }
 .account-pop {
-  position: fixed; top: 64px; right: 12px; z-index: 36; width: min(330px, calc(100vw - 24px));
-  display: flex; flex-direction: column; gap: 12px;
+  position: fixed; top: calc(var(--hud-top-h, 64px) + 8px); right: 12px; z-index: 42;
+  width: min(330px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--hud-top-h, 64px) - var(--hud-bottom-h, 72px) - 20px);
+  overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
 }
 .account-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .account-handle { font-size: 11px; opacity: 0.72; }

@@ -645,9 +645,9 @@ body.mod-theme {
 /* Moderation canvas side drawer */
 .flagged-drawer {
   position: fixed;
-  top: 66px;
+  top: calc(var(--hud-top-h, 66px) + 8px);
   right: 14px;
-  bottom: 84px;
+  bottom: calc(var(--hud-bottom-h, 84px) + 12px);
   width: min(360px, calc(100vw - 28px));
   z-index: 36;
   display: flex;

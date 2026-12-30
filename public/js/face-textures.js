@@ -46,7 +46,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime }) {
 
   function cancelScheduledFree() { if (freeTimer) { clearTimeout(freeTimer); freeTimer = 0; } }
 
-  function prepareVisible(solidObj, vis, solidState, activeCam, rPx, k, dpr, now) {
+  function prepareVisible(solidObj, vis, solidState, activeCam, rPx, k, dpr, now, camOverrides = null) {
     cancelScheduledFree();
     const maxSide = vis.length > 6 ? 768 : 1024, keep = new Set(vis);
     let painted = 0, more = false;
@@ -68,7 +68,8 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime }) {
           e.canvas.width = side; e.canvas.height = side; e.side = side; e.bytes = side * side * 4; totalBytes += e.bytes; e.dirty = true;
         }
       }
-      const camSrc = fi === solidState.faceIndex ? activeCam.getCoords() : solidState.getSavedCamera(solidObj.name, fi);
+      const camSrc = (camOverrides && camOverrides.get(fi))
+        || (fi === solidState.faceIndex ? activeCam.getCoords() : solidState.getSavedCamera(solidObj.name, fi));
       const ck = `${camSrc.x.toFixed(3)},${camSrc.y.toFixed(3)},${camSrc.z.toFixed(3)},${rPx.toFixed(1)}`;
       if (e.camKey !== ck || e.epoch !== epoch) { e.camKey = ck; e.epoch = epoch; e.dirty = true; }
       if (e.dirty) {

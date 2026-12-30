@@ -181,6 +181,7 @@ export function createFlaggedScanner(dbCtx, limits) {
         ? `?s=${parsedFace.solid}&f=${parsedFace.face}&x=${cx}&y=${cy}&z=${z}`
         : `?x=${cx}&y=${cy}&z=${z}`;
 
+      const isAutoSafeProfanity = category !== 'hate' && reason === 'text';
       items.push({
         key: `${sheet.id}:${strokeIds[0]}:${reason}`,
         canvasId: sheet.id,
@@ -190,6 +191,8 @@ export function createFlaggedScanner(dbCtx, limits) {
         linkQuery,
         category,
         reason,
+        needsInspection: category === 'hate',
+        autoSafe: isAutoSafeProfanity,
         score: Number((maxScore || 0.85).toFixed(2)),
         strokeIds,
         strokeCount: strokeIds.length,
@@ -241,12 +244,15 @@ export function createFlaggedScanner(dbCtx, limits) {
       return (ca - cb) || (b.score - a.score) || (b.strokeIds[0] - a.strokeIds[0]);
     });
 
+    const autoSafeCount = items.filter((it) => it.autoSafe).length;
     return {
       canvasId: root.id,
       canvasTitle: root.title,
       rev: root.rev,
       strokeCount: root.total_strokes != null ? root.total_strokes : root.stroke_count,
       hateCount,
+      inspectionCount: hateCount,
+      autoSafeCount,
       nsfwCount,
       totalCount: items.length,
       items,

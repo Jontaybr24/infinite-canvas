@@ -39,7 +39,7 @@ export function makeSolidSvg(name, size = 18) {
   return svg;
 }
 
-export function renderSolidPickerPanel(container, { solid, faceIndex, onSelectSolid, onSelectFace, onTurn }) {
+export function renderSolidPickerPanel(container, { solid, faceIndex, onSelectSolid, onSelectFace, onTurn, onFreeRoam }) {
   container.textContent = '';
   const head = document.createElement('div');
   head.className = 'solid-picker-head';
@@ -47,12 +47,24 @@ export function renderSolidPickerPanel(container, { solid, faceIndex, onSelectSo
   title.className = 'family-title';
   title.textContent = 'Canvas Shape';
   head.appendChild(title);
+  const headActions = document.createElement('div');
+  headActions.className = 'solid-head-actions';
+  if (onFreeRoam) {
+    const roamBtn = document.createElement('button');
+    roamBtn.type = 'button';
+    roamBtn.className = 'solid-turn-btn solid-roam-btn';
+    roamBtn.textContent = '3D Roam (R)';
+    roamBtn.title = 'Free roam 3D camera with nearby faces transposed by drawn scale & position';
+    roamBtn.addEventListener('click', onFreeRoam);
+    headActions.appendChild(roamBtn);
+  }
   if (solid !== 'flat' && onTurn) {
     const turnBtn = document.createElement('button');
     turnBtn.type = 'button'; turnBtn.className = 'solid-turn-btn'; turnBtn.textContent = 'Turn (T)';
     turnBtn.addEventListener('click', onTurn);
-    head.appendChild(turnBtn);
+    headActions.appendChild(turnBtn);
   }
+  if (headActions.childElementCount > 0) head.appendChild(headActions);
   container.appendChild(head);
 
   const group = document.createElement('div');

@@ -1,5 +1,21 @@
-// Per-solid, per-face sheet mapping, camera memory, and label helpers.
-import { SOLIDS, faceCount, faceKey, parseFaceKey } from '../shared/solids.js';
+// Per-solid, per-face sheet mapping, camera memory, and label helpers (zero geometry import on Flat).
+
+const SOLIDS_LIST = Object.freeze(['tetrahedron', 'cube', 'octahedron', 'dodecahedron', 'icosahedron']);
+const FACE_COUNTS = Object.freeze({ flat: 1, tetrahedron: 4, cube: 6, octahedron: 8, dodecahedron: 12, icosahedron: 20 });
+const FACE_KEY_RE = /^(tetrahedron|cube|octahedron|dodecahedron|icosahedron)-([1-9][0-9]?)$/;
+
+function faceCount(s) { return FACE_COUNTS[s] || 1; }
+function faceKey(s, fi) {
+  if (!fi || !FACE_COUNTS[s] || s === 'flat') return null;
+  return fi > 0 && fi < FACE_COUNTS[s] ? `${s}-${fi}` : null;
+}
+function parseFaceKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = raw.match(FACE_KEY_RE);
+  if (!m) return null;
+  const f = Number(m[2]);
+  return f >= 1 && f < FACE_COUNTS[m[1]] ? { solid: m[1], face: f } : null;
+}
 
 const NAMES = { flat: 'Flat', tetrahedron: 'Tetrahedron', cube: 'Cube', octahedron: 'Octahedron', dodecahedron: 'Dodecahedron', icosahedron: 'Icosahedron' };
 export const solidDisplayName = (s) => (Object.prototype.hasOwnProperty.call(NAMES, s) ? NAMES[s] : 'Flat');
@@ -12,7 +28,7 @@ export function formatFaceKeyLabel(key) {
 export function parseSolidFromSearch(search) {
   if (typeof search !== 'string' || !search) return { solid: 'flat', face: 0 };
   const p = new URLSearchParams(search), s = p.get('s');
-  if (!s || !SOLIDS.includes(s)) return { solid: 'flat', face: 0 };
+  if (!s || !SOLIDS_LIST.includes(s)) return { solid: 'flat', face: 0 };
   const rf = p.get('f');
   if (rf === null || rf === '') return { solid: s, face: 0 };
   if (!/^(0|[1-9][0-9]?)$/.test(rf)) return { solid: 'flat', face: 0 };
@@ -22,7 +38,7 @@ export function parseSolidFromSearch(search) {
 
 export function createSolidState(initial = { solid: 'flat', face: 0 }) {
   let rootId = null;
-  let solid = SOLIDS.includes(initial.solid) ? initial.solid : 'flat';
+  let solid = SOLIDS_LIST.includes(initial.solid) ? initial.solid : 'flat';
   let faceIndex = solid === 'flat' ? 0 : Math.max(0, Math.min(faceCount(solid) - 1, initial.face || 0));
   const sheetMap = new Map(), cameras = new Map();
   const keyFor = (s, f) => (!s || s === 'flat' || !f ? 'origin' : (faceKey(s, f) || 'origin'));
@@ -41,12 +57,13 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     cameras.set(keyFor(s, f), { x: c.x, y: c.y, z: c.z });
   }
   const getSavedCamera = (s, f) => cameras.get(keyFor(s, f)) || { x: 0, y: 0, z: 0 };
+  const hasSavedCamera = (s, f) => cameras.has(keyFor(s, f));
   const activeFaceKey = () => (solid === 'flat' ? null : faceKey(solid, faceIndex));
   const sheetIdFor = (s, f) => (rootId == null ? null : (!s || s === 'flat' || !f ? rootId : (sheetMap.get(faceKey(s, f)) ?? null)));
   const activeSheetId = () => sheetIdFor(solid, faceIndex);
 
   function setSolid(nextSolid, cam, targetFace = 0) {
-    const cs = SOLIDS.includes(nextSolid) ? nextSolid : 'flat';
+    const cs = SOLIDS_LIST.includes(nextSolid) ? nextSolid : 'flat';
     const nf = cs === 'flat' ? 0 : Math.max(0, Math.min(faceCount(cs) - 1, targetFace));
     const prevK = keyFor(solid, faceIndex), nextK = keyFor(cs, nf);
     if (cam) saveCamera(cam, solid, faceIndex);
@@ -70,7 +87,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     get faceIndex() { return faceIndex; },
     setRootCanvas,
     registerSheet(face, id) { if (face && Number.isInteger(id)) sheetMap.set(face, id); },
-    saveCamera, getSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, setSolid, setFace,
+    saveCamera, getSavedCamera, hasSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, setSolid, setFace,
     isForActiveSheet(cid) { return cid == null ? true : (activeSheetId() != null && cid === activeSheetId()); },
     getFaceLabel: () => formatFaceLabel(solid, faceIndex),
     getShareSolid: () => (solid === 'flat' ? null : solid),

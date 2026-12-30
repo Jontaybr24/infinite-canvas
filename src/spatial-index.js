@@ -6,10 +6,11 @@ import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-g
 const MAX_INDEXED_STROKES = 400_000;
 const MAX_INDEXED_SHEETS = 64;
 const PENDING_MERGE_THRESHOLD = 256;
-const MAX_RESP_CACHE_BYTES = 48 * 1024 * 1024;
-const MAX_PAYLOAD_CACHE = 32000;
+const MAX_RESP_CACHE_BYTES = 16 * 1024 * 1024;
+const MAX_PAYLOAD_CACHE = 12000;
 const PK_CHUNK_SIZE = 500;
 const GRID_MIN_STROKES = 2048;
+const PREWARM_CHUNK_SIZE = 2000;
 
 function formatRowToPublic(row) {
   const ptsB64 = typeof row.pts === 'string'
@@ -99,8 +100,7 @@ export function createSpatialManager(db, stmts) {
     return s;
   }
 
-  function buildIndex(canvas) {
-    const rows = stmts.loadCanvasSpatial.all(canvas.id);
+  function installRowsAsIndex(canvas, rows) {
     const n = rows.length;
     const ids = new Int32Array(n);
     const minx = new Float64Array(n);
@@ -146,6 +146,125 @@ export function createSpatialManager(db, stmts) {
     while (indices.size > 1 && (indexedStrokes > MAX_INDEXED_STROKES || indices.size > MAX_INDEXED_SHEETS)) {
       const oldest = indices.keys().next().value;
       if (oldest === canvas.id) break;
+      dropIndex(oldest);
+    }
+    return idx;
+  }
+
+  function buildIndex(canvas) {
+    const rows = stmts.loadCanvasSpatial.all(canvas.id);
+    return installRowsAsIndex(canvas, rows);
+  }
+
+  let prewarmAborted = false;
+  async function prewarmCanvas(canvas) {
+    if (!canvas || !stmts.loadCanvasSpatialChunk || prewarmAborted) return null;
+    const existing = indices.get(canvas.id);
+    if (existing && existing.strokeCount === canvas.stroke_count && existing.rev === canvas.rev) {
+      return existing;
+    }
+    const cap = Math.max(256, Number(canvas.stroke_count || 0) + 128);
+    let ids = new Int32Array(cap);
+    let minx = new Float64Array(cap);
+    let maxx = new Float64Array(cap);
+    let miny = new Float64Array(cap);
+    let maxy = new Float64Array(cap);
+    let extent = new Float32Array(cap);
+    let width = new Float32Array(cap);
+    let q = new Float32Array(cap);
+    let luma = new Uint8Array(cap);
+    let flag = new Uint8Array(cap);
+    let n = 0;
+    let minQ = Infinity;
+
+    const grow = (need) => {
+      const nextCap = Math.max(need, ids.length * 2);
+      const growArr = (Arr, cur) => { const a = new Arr(nextCap); a.set(cur); return a; };
+      ids = growArr(Int32Array, ids);
+      minx = growArr(Float64Array, minx);
+      maxx = growArr(Float64Array, maxx);
+      miny = growArr(Float64Array, miny);
+      maxy = growArr(Float64Array, maxy);
+      extent = growArr(Float32Array, extent);
+      width = growArr(Float32Array, width);
+      q = growArr(Float32Array, q);
+      luma = growArr(Uint8Array, luma);
+      flag = growArr(Uint8Array, flag);
+    };
+
+    let lastId = 0;
+    while (!prewarmAborted) {
+      let chunk;
+      try {
+        chunk = stmts.loadCanvasSpatialChunk.all(canvas.id, lastId, PREWARM_CHUNK_SIZE);
+      } catch {
+        return null;
+      }
+      if (!chunk || chunk.length === 0) break;
+      if (n + chunk.length > ids.length) grow(n + chunk.length);
+      for (let i = 0; i < chunk.length; i++) {
+        const r = chunk[i];
+        ids[n] = r.id;
+        minx[n] = r.minx;
+        maxx[n] = r.maxx;
+        miny[n] = r.miny;
+        maxy[n] = r.maxy;
+        extent[n] = r.extent;
+        width[n] = r.width;
+        q[n] = r.q;
+        if (r.q < minQ) minQ = r.q;
+        luma[n] = colorLightnessByte(r.color);
+        flag[n] = flagCodeFromRow(r);
+        n++;
+      }
+      lastId = chunk[chunk.length - 1].id;
+      if (chunk.length < PREWARM_CHUNK_SIZE) break;
+      await new Promise((r) => setImmediate(r));
+    }
+    if (prewarmAborted) return null;
+    let latest;
+    try { latest = stmts.getCanvasById ? stmts.getCanvasById.get(canvas.id) : canvas; } catch { return null; }
+    if (!latest || latest.stroke_count !== canvas.stroke_count || latest.rev !== canvas.rev) return null;
+    if (indices.has(canvas.id)) {
+      const cur = indices.get(canvas.id);
+      if (cur.strokeCount === latest.stroke_count && cur.rev === latest.rev) return cur;
+    }
+
+    // Trim typed arrays to exact count; for >= GRID_MIN_STROKES the tiered grid itself handles extent ordering
+    const sIds = ids.subarray(0, n);
+    const sMinx = minx.subarray(0, n);
+    const sMaxx = maxx.subarray(0, n);
+    const sMiny = miny.subarray(0, n);
+    const sMaxy = maxy.subarray(0, n);
+    const sExtent = extent.subarray(0, n);
+    const sWidth = width.subarray(0, n);
+    const sQ = q.subarray(0, n);
+    const sLuma = luma.subarray(0, n);
+    const sFlag = flag.subarray(0, n);
+    if (n < GRID_MIN_STROKES) return buildIndex(latest);
+
+    await new Promise((r) => setImmediate(r));
+    if (prewarmAborted) return null;
+    const grid = buildTieredSpatialGrid(n, sMinx, sMaxx, sMiny, sMaxy, sExtent, sQ);
+    const idx = {
+      canvasId: latest.id,
+      strokeCount: latest.stroke_count,
+      rev: latest.rev,
+      ids: sIds, minx: sMinx, maxx: sMaxx, miny: sMiny, maxy: sMaxy,
+      extent: sExtent, width: sWidth, q: sQ, luma: sLuma, flag: sFlag, minQ,
+      grid,
+      pending: [],
+      removedIds: new Set(),
+      coverCache: new Map(),
+    };
+    totalBuilds += 1;
+    buildsByCanvas.set(latest.id, (buildsByCanvas.get(latest.id) || 0) + 1);
+    dropIndex(latest.id);
+    indices.set(latest.id, idx);
+    indexedStrokes += n;
+    while (indices.size > 1 && (indexedStrokes > MAX_INDEXED_STROKES || indices.size > MAX_INDEXED_SHEETS)) {
+      const oldest = indices.keys().next().value;
+      if (oldest === latest.id) break;
       dropIndex(oldest);
     }
     return idx;
@@ -314,7 +433,7 @@ export function createSpatialManager(db, stmts) {
     const scale = 2 ** tileZ;
     const macroQMin = 1 / (8 * (2 ** (tileZ - 1.0)));
 
-    const visibleMeta = [];
+    const visibleIdx = [];
     const hiddenRows = [];
 
     if (grid) {
@@ -322,7 +441,7 @@ export function createSpatialManager(db, stmts) {
       const tiers = grid.tiers;
       for (let ti = 0; ti < tiers.length; ti++) {
         const grp = tiers[ti];
-        const needVis = maxStrokes - visibleMeta.length;
+        const needVis = maxStrokes - visibleIdx.length;
         const canVisible = grp.maxExt >= minExtent && needVis > 0;
         const canHidden = grp.minExt < minExtent && hiddenRows.length < hiddenLimit;
         if (!canVisible && !canHidden) continue;
@@ -335,10 +454,7 @@ export function createSpatialManager(db, stmts) {
           const ext = extent[i];
           if (ext >= minExtent) {
             if (tierVis) {
-              tierVis.push({
-                id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
-                extent: ext, width: width[i], q: q[i], flag: flag[i],
-              });
+              tierVis.push(i);
               return 1;
             }
           } else if (hiddenRows.length < hiddenLimit) {
@@ -353,10 +469,10 @@ export function createSpatialManager(db, stmts) {
 
         if (tierVis && tierVis.length > 0) {
           if (tierVis.length > needVis) {
-            tierVis.sort((a, b) => (b.extent - a.extent) || (a.id - b.id));
+            tierVis.sort((a, b) => (extent[b] - extent[a]) || (ids[a] - ids[b]));
             tierVis.length = needVis;
           }
-          for (let k = 0; k < tierVis.length; k++) visibleMeta.push(tierVis[k]);
+          for (let k = 0; k < tierVis.length; k++) visibleIdx.push(tierVis[k]);
         }
       }
     } else {
@@ -365,11 +481,8 @@ export function createSpatialManager(db, stmts) {
         if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
         const id = ids[i];
         if (hasRemoved && removedIds.has(id)) continue;
-        visibleMeta.push({
-          id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
-          extent: extent[i], width: width[i], q: q[i], flag: flag[i],
-        });
-        if (visibleMeta.length >= maxStrokes) break;
+        visibleIdx.push(i);
+        if (visibleIdx.length >= maxStrokes) break;
       }
       for (let i = split; i < n; i++) {
         if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
@@ -383,47 +496,104 @@ export function createSpatialManager(db, stmts) {
       }
     }
 
+    // Merge pending strokes only when present; otherwise stay zero-allocation on flat integer indices!
+    let visibleIds;
+    let visiblePending = null;
     if (pending.length > 0) {
-      let addedVisible = false;
+      const pendVis = [];
       for (let i = 0; i < pending.length; i++) {
         const p = pending[i];
         if (hasRemoved && removedIds.has(p.id)) continue;
         if (p.maxx < qMinx || p.minx > qMaxx || p.maxy < qMiny || p.miny > qMaxy) continue;
         if (p.extent >= minExtent) {
-          visibleMeta.push(p);
-          addedVisible = true;
+          pendVis.push(p);
         } else if (hiddenRows.length < hiddenLimit) {
           hiddenRows.push(p);
         }
       }
-      if (addedVisible && visibleMeta.length > maxStrokes) {
-        visibleMeta.sort((a, b) => b.extent - a.extent);
-        visibleMeta.length = maxStrokes;
+      if (pendVis.length > 0) {
+        const merged = new Array(visibleIdx.length + pendVis.length);
+        for (let i = 0; i < visibleIdx.length; i++) {
+          const k = visibleIdx[i];
+          merged[i] = { id: ids[k], ext: extent[k], idx: k, p: null };
+        }
+        for (let i = 0; i < pendVis.length; i++) {
+          merged[visibleIdx.length + i] = { id: pendVis[i].id, ext: pendVis[i].extent, idx: -1, p: pendVis[i] };
+        }
+        if (merged.length > maxStrokes) {
+          merged.sort((a, b) => b.ext - a.ext);
+          merged.length = maxStrokes;
+        }
+        merged.sort((a, b) => a.id - b.id);
+        visibleIds = new Int32Array(merged.length);
+        visiblePending = merged;
+        for (let i = 0; i < merged.length; i++) visibleIds[i] = merged[i].id;
       }
     }
 
-    visibleMeta.sort((a, b) => a.id - b.id);
+    if (!visiblePending) {
+      visibleIdx.sort((a, b) => ids[a] - ids[b]);
+      visibleIds = new Int32Array(visibleIdx.length);
+      for (let i = 0; i < visibleIdx.length; i++) visibleIds[i] = ids[visibleIdx[i]];
+    }
 
     const coverById = new Map();
     let macroChecked = 0;
-    for (let i = 0; i < visibleMeta.length; i++) {
-      const m = visibleMeta[i];
-      if (m.q > macroQMin && m.width * scale >= 16) {
-        if (macroChecked >= 24 && !idx.coverCache.has(m.id)) continue;
+    const visLen = visibleIds.length;
+    let minVisQ = Infinity;
+    let maxVisQ = 0;
+    for (let i = 0; i < visLen; i++) {
+      let mq, mw, mId, bx0, bx1, by0, by1;
+      if (visiblePending) {
+        const item = visiblePending[i];
+        if (item.p) {
+          mq = item.p.q; mw = item.p.width; mId = item.p.id;
+          bx0 = item.p.minx; bx1 = item.p.maxx; by0 = item.p.miny; by1 = item.p.maxy;
+        } else {
+          const k = item.idx;
+          mq = q[k]; mw = width[k]; mId = ids[k];
+          bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
+        }
+      } else {
+        const k = visibleIdx[i];
+        mq = q[k]; mw = width[k]; mId = ids[k];
+        bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
+      }
+      if (mq < minVisQ) minVisQ = mq;
+      if (mq > maxVisQ) maxVisQ = mq;
+      if (mq > macroQMin && mw * scale >= 16) {
+        if (macroChecked >= 24 && !idx.coverCache.has(mId)) continue;
         macroChecked++;
-        const cov = getMacroCoverMeta(idx, m);
-        if (cov) coverById.set(m.id, cov);
+        const cov = getMacroCoverMeta(idx, { id: mId, q: mq, minx: bx0, maxx: bx1, miny: by0, maxy: by1 });
+        if (cov) coverById.set(mId, cov);
       }
     }
 
+    // Only build visibleMeta objects for extractTileEchoes when scale contrast or hidden rows exist
+    let visibleMeta;
+    if (visLen > 0 && (maxVisQ >= minVisQ * 4 || hiddenRows.length > 0)) {
+      visibleMeta = new Array(visLen);
+      for (let i = 0; i < visLen; i++) {
+        if (visiblePending && visiblePending[i].p) {
+          visibleMeta[i] = visiblePending[i].p;
+        } else {
+          const k = visiblePending ? visiblePending[i].idx : visibleIdx[i];
+          visibleMeta[i] = {
+            id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
+            extent: extent[k], width: width[k], q: q[k], flag: flag[k],
+          };
+        }
+      }
+    } else {
+      visibleMeta = [];
+    }
+
     const missingIds = [];
-    const hitByIndex = new Array(visibleMeta.length);
-    for (let i = 0; i < visibleMeta.length; i++) {
-      const id = visibleMeta[i].id;
+    const hitByIndex = new Array(visLen);
+    for (let i = 0; i < visLen; i++) {
+      const id = visibleIds[i];
       const hit = payloadCache.get(id);
       if (hit) {
-        payloadCache.delete(id);
-        payloadCache.set(id, hit);
         hitByIndex[i] = hit;
       } else {
         missingIds.push(id);
@@ -448,11 +618,11 @@ export function createSpatialManager(db, stmts) {
       }
     }
 
-    const payloads = new Array(visibleMeta.length);
-    const payloadJsons = new Array(visibleMeta.length);
+    const payloads = new Array(visLen);
+    const payloadJsons = new Array(visLen);
     let pLen = 0;
-    for (let i = 0; i < visibleMeta.length; i++) {
-      const id = visibleMeta[i].id;
+    for (let i = 0; i < visLen; i++) {
+      const id = visibleIds[i];
       const entry = hitByIndex[i] || (fetchedById ? fetchedById.get(id) : null);
       if (!entry) continue;
       const cov = coverById.get(id);
@@ -541,9 +711,9 @@ export function createSpatialManager(db, stmts) {
     return entry;
   }
 
-  function putCachedResponse(cid, rev, z, x, y, box, jsonBuf, gzBuf) {
+  function putCachedResponse(cid, rev, z, x, y, box, jsonBuf, gzBuf, brBuf = null) {
     const key = `${cid}:${rev}:${z}:${x}:${y}`;
-    const bytes = jsonBuf.length + (gzBuf ? gzBuf.length : 0) + 128;
+    const bytes = jsonBuf.length + (gzBuf ? gzBuf.length : 0) + (brBuf ? brBuf.length : 0) + 128;
     if (bytes > MAX_RESP_CACHE_BYTES / 2) return;
     const prev = respCache.get(key);
     if (prev) {
@@ -552,7 +722,7 @@ export function createSpatialManager(db, stmts) {
     }
     respCache.set(key, {
       cid, rev, minx: box.minx, maxx: box.maxx, miny: box.miny, maxy: box.maxy,
-      jsonBuf, gzBuf, bytes,
+      jsonBuf, gzBuf, brBuf, bytes,
     });
     respBytes += bytes;
     while (respBytes > MAX_RESP_CACHE_BYTES && respCache.size > 0) {
@@ -564,6 +734,7 @@ export function createSpatialManager(db, stmts) {
   }
 
   function clear() {
+    prewarmAborted = true;
     indices.clear();
     respCache.clear();
     payloadCache.clear();
@@ -583,6 +754,7 @@ export function createSpatialManager(db, stmts) {
   return {
     query,
     queryNeighborhoodIds,
+    prewarmCanvas,
     onAddStroke,
     onRemoveStrokes,
     onRestoreStrokes,

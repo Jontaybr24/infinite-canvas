@@ -1,6 +1,7 @@
 // 3D (X, Y, Z) coordinate telemetry HUD, hyperspace warp popover, and share-link copy.
 
 import { Z_MAX, Z_MIN, buildShareUrl } from './camera.js';
+import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 
 function formatAxis(v, zoom) {
   const dec = zoom >= 32 ? 2 : zoom >= 4 ? 1 : 0;
@@ -194,11 +195,13 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
     readoutBtn.setAttribute('aria-expanded', String(open));
     pill.classList.toggle('active', open);
     if (open) {
+      notifyPopoverOpen('warp');
       fillInputs();
       fx.inp.focus();
       fx.inp.select();
     }
   }
+  onOtherPopoverOpen('warp', () => { if (open) setOpen(false); });
 
   async function doShare() {
     const info = opts.getFaceInfo ? opts.getFaceInfo() : null;

@@ -32,8 +32,41 @@ export function fetchCanvas(id) {
   return requestJson(`/api/canvases/${id}`);
 }
 
-export function fetchTile(canvasId, z, x, y, signal) {
-  return requestJson(`/api/canvases/${canvasId}/tiles/${z}/${x}/${y}`, { signal });
+export function expandCompactTile(raw) {
+  if (!raw || raw.v !== 2 || !Array.isArray(raw.s)) return raw;
+  const brushes = raw.b || [];
+  const colors = raw.c || [];
+  const rows = raw.s;
+  const strokes = new Array(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const obj = {
+      id: r[0],
+      seq: r[0],
+      brush: brushes[r[1]] || 'pen',
+      color: colors[r[2]] || '#18181b',
+      opacity: r[3],
+      width: r[4],
+      seed: r[5],
+      ox: r[6],
+      oy: r[7],
+      q: r[8],
+      pts: r[9],
+      t: r[10],
+    };
+    if (r.length > 11 && r[11]) obj.f = r[11];
+    if (r.length > 12 && r[12]) obj.cover = r[12];
+    strokes[i] = obj;
+  }
+  return { rev: raw.rev, strokes, echoes: raw.e || [], complete: Boolean(raw.k) };
+}
+
+export async function fetchTile(canvasId, z, x, y, signal) {
+  const res = await requestJson(`/api/canvases/${canvasId}/tiles/${z}/${x}/${y}?fmt=c`, { signal });
+  if (res.ok && res.data && res.data.v === 2) {
+    res.data = expandCompactTile(res.data);
+  }
+  return res;
 }
 
 export function postStroke(canvasId, payload) {

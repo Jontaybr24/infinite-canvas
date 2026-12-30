@@ -1,7 +1,21 @@
 // Corner Account & Bookmarks HUD shown on public pages: anonymous drawing or optional signed-in account.
 
 import { formatCoordsQuery } from './camera.js';
-import { formatFaceLabel } from './solid-state.js';
+import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
+
+const SOLID_FACE_LABEL = {
+  cube: ['Front', 'Right', 'Back', 'Left', 'Top', 'Bottom'],
+  oct: null,
+  dodec: null,
+  ico: null,
+};
+
+function formatFaceLabelLite(solid, faceIndex) {
+  if (!solid || solid === 'flat') return '';
+  if (solid === 'cube') return `Cube · ${SOLID_FACE_LABEL.cube[faceIndex] || `Face ${faceIndex + 1}`}`;
+  const names = { oct: 'Octahedron', dodec: 'Dodecahedron', ico: 'Icosahedron' };
+  return `${names[solid] || solid} · Face ${Number(faceIndex || 0) + 1}`;
+}
 
 async function apiJson(url, method = 'GET', body) {
   const headers = {};
@@ -202,7 +216,7 @@ export function createAccountHud(navEl, opts = {}) {
         const go = document.createElement('a');
         go.className = 'account-bm-link';
         go.href = bookmarkHref(b);
-        const faceTxt = b.solid && b.solid !== 'flat' ? ` · ${formatFaceLabel(b.solid, b.face)}` : '';
+        const faceTxt = b.solid && b.solid !== 'flat' ? ` · ${formatFaceLabelLite(b.solid, b.face)}` : '';
         go.textContent = `${b.label}${faceTxt}`;
         go.addEventListener('click', (e) => {
           const cur = opts.getCurrentSpot ? opts.getCurrentSpot() : null;
@@ -250,6 +264,7 @@ export function createAccountHud(navEl, opts = {}) {
     }
     if (open) { close(); return; }
     open = true;
+    notifyPopoverOpen('account');
     btn.setAttribute('aria-expanded', 'true');
     btn.classList.add('active');
     pop.classList.remove('hidden');
@@ -260,6 +275,7 @@ export function createAccountHud(navEl, opts = {}) {
   document.addEventListener('pointerdown', (e) => {
     if (open && !pop.contains(e.target) && !btn.contains(e.target)) close();
   });
+  onOtherPopoverOpen('account', () => { if (open) close(); });
 
   async function init() {
     const r = await apiJson('/api/me');

@@ -11,6 +11,16 @@ const MAX_PREVIEW_STROKES = 32;
 const MAX_PREVIEW_PTS = 22;
 const SAME_ARTIST_TIME_MS = 120_000;
 const REPEAT_GAP_MS = 30 * 60 * 1000;
+const SCAN_CHUNK_SIZE = 2000;
+const CLUSTER_YIELD_EVERY = 4000;
+const PK_PREVIEW_CHUNK = 400;
+
+function cellKeyNum(cx, cy) {
+  if (cx >= -16777216 && cx < 16777216 && cy >= -16777216 && cy < 16777216) {
+    return (cx + 16777216) * 33554432 + (cy + 16777216);
+  }
+  return `${cx},${cy}`;
+}
 
 function samplePts(pts) {
   const n = pts.length;
@@ -32,7 +42,7 @@ function viewZoomForBox(minx, maxx, miny, maxy, limits) {
   return Number(Math.max(minZ, Math.min(maxZ, rawZ)).toFixed(3));
 }
 
-function clusterSheetRows(rows) {
+async function clusterSheetRows(rows) {
   const n = rows.length;
   if (n === 0) return [];
   const parent = new Int32Array(n);
@@ -56,7 +66,14 @@ function clusterSheetRows(rows) {
     if (ra !== rb) parent[ra] = rb;
   };
 
-  const grid = new Map();
+  // Per-zoom-band numeric Map avoids allocating hundreds of thousands of template-string keys!
+  const gridsByBand = new Map();
+  const getBandGrid = (bz) => {
+    let m = gridsByBand.get(bz);
+    if (!m) { m = new Map(); gridsByBand.set(bz, m); }
+    return m;
+  };
+
   const tryPair = (i, j) => {
     const a = rows[i], b = rows[j];
     if (Math.abs(drawZs[i] - drawZs[j]) > 2.0) return;
@@ -64,7 +81,6 @@ function clusterSheetRows(rows) {
     const maxQ = Math.max(a.q, b.q);
     const maxW = Math.max(a.width || 1, b.width || 1);
     const maxExt = Math.max(exts[i], exts[j]);
-    // Do not let giant background washes bridge unrelated artworks
     if (maxExt > 3200 * 8 * maxQ) return;
     let pad;
     if (sameArtist && Math.abs(a.created_at - b.created_at) <= SAME_ARTIST_TIME_MS) {
@@ -72,7 +88,6 @@ function clusterSheetRows(rows) {
     } else if (sameArtist) {
       pad = Math.min(maxExt * 0.45, 70 * 8 * maxQ) + maxW * 2.0;
     } else {
-      // Collaborative overlap/touch between different artists
       pad = Math.min(maxExt * 0.22, 34 * 8 * maxQ) + maxW * 1.8;
     }
     if (
@@ -84,6 +99,9 @@ function clusterSheetRows(rows) {
   };
 
   for (let i = 0; i < n; i++) {
+    if (i > 0 && (i % CLUSTER_YIELD_EVERY) === 0) {
+      await new Promise((r) => setImmediate(r));
+    }
     const a = rows[i];
     const zb = Math.round(drawZs[i]);
     if (exts[i] > 3200 * 8 * a.q) continue;
@@ -91,21 +109,24 @@ function clusterSheetRows(rows) {
     for (let dz = -1; dz <= 1; dz++) {
       const bz = zb + dz;
       const cell = Math.max(1e-4, 240 / (2 ** bz));
-      const x0 = Math.floor((a.minx - pad) / cell);
-      const x1 = Math.floor((a.maxx + pad) / cell);
-      const y0 = Math.floor((a.miny - pad) / cell);
-      const y1 = Math.floor((a.maxy + pad) / cell);
+      const invCell = 1 / cell;
+      const x0 = Math.floor((a.minx - pad) * invCell);
+      const x1 = Math.floor((a.maxx + pad) * invCell);
+      const y0 = Math.floor((a.miny - pad) * invCell);
+      const y1 = Math.floor((a.maxy + pad) * invCell);
       if ((x1 - x0 + 1) * (y1 - y0 + 1) > 48) continue;
+      const bandGrid = dz === 0 ? getBandGrid(bz) : gridsByBand.get(bz);
+      if (!bandGrid) continue;
       for (let cy = y0; cy <= y1; cy++) {
         for (let cx = x0; cx <= x1; cx++) {
-          const key = `${bz}:${cx}:${cy}`;
-          const bucket = grid.get(key);
+          const key = cellKeyNum(cx, cy);
+          const bucket = bandGrid.get(key);
           if (bucket) {
             for (let k = 0; k < bucket.length; k++) tryPair(i, bucket[k]);
           }
           if (dz === 0) {
             let own = bucket;
-            if (!own) { own = []; grid.set(key, own); }
+            if (!own) { own = []; bandGrid.set(key, own); }
             if (own.length < 180) own.push(i);
           }
         }
@@ -133,73 +154,81 @@ function classifyDrawing(strokeCount, contribCount, avgDrawZ) {
 
 export function createContributorsAnalyzer(dbCtx, limits) {
   const cache = new Map();
+  const inFlight = new Map();
 
-  function analyzeCanvas(rootId, { safe = true } = {}) {
-    const root = dbCtx.stmts.getCanvasById.get(Number(rootId));
-    if (!root || root.parent_id != null) {
-      const err = new Error('Canvas not found');
-      err.status = 404;
-      throw err;
+  async function loadPreviewPtsMap(ids) {
+    const map = new Map();
+    if (ids.length === 0) return map;
+    for (let off = 0; off < ids.length; off += PK_PREVIEW_CHUNK) {
+      const slice = ids.slice(off, off + PK_PREVIEW_CHUNK);
+      const ph = slice.map(() => '?').join(',');
+      const rows = dbCtx.db.prepare(`SELECT id, pts FROM strokes WHERE id IN (${ph})`).all(...slice);
+      for (let i = 0; i < rows.length; i++) map.set(rows[i].id, rows[i].pts);
+      if (off + PK_PREVIEW_CHUNK < ids.length) await new Promise((r) => setImmediate(r));
     }
+    return map;
+  }
 
-    const sheets = [root, ...dbCtx.stmts.listChildSheets.all(root.id)];
-    const sig = `${root.id}:${safe ? 1 : 0}:${sheets.map((s) => `${s.id}@${s.rev}:${s.stroke_count}`).join(',')}`;
-    const hit = cache.get(sig);
-    if (hit) {
-      cache.delete(sig);
-      cache.set(sig, hit);
-      return hit;
-    }
-
-    // Load active strokes across all sheets (respecting Safe Mode!) and assign deterministic Artist 1..N
-    const artistMap = new Map(); // pk -> { num, label, strokes, ink, drawings: 0, collabs: 0, sessions: Set, lastAt, bursts }
+  async function computeCanvas(root, sheets, safe, sig) {
+    const artistMap = new Map();
     const sheetRowsList = [];
 
     for (let si = 0; si < sheets.length; si++) {
       const sh = sheets[si];
-      const raw = dbCtx.stmts.loadCanvasActiveForContributors.all(sh.id);
-      const kept = safe ? raw.filter((r) => flagCodeFromRow(r) === 0) : raw;
-      sheetRowsList.push({ sheet: sh, rows: kept });
-      for (let i = 0; i < kept.length; i++) {
-        const r = kept[i];
-        const pk = r.painter_key || r.session_id;
-        let a = artistMap.get(pk);
-        if (!a) {
-          const num = artistMap.size + 1;
-          a = {
-            artistNumber: num,
-            label: `Artist ${num}`,
-            strokes: 0,
-            ink: 0,
-            drawingCount: 0,
-            collabCount: 0,
-            sessions: new Set([r.session_id]),
-            lastAt: r.created_at,
-            bursts: 1,
-          };
-          artistMap.set(pk, a);
-        } else {
-          a.sessions.add(r.session_id);
-          if (r.created_at - a.lastAt >= REPEAT_GAP_MS) a.bursts += 1;
-          if (r.created_at > a.lastAt) a.lastAt = r.created_at;
+      const kept = [];
+      let lastId = 0;
+      // Stream lightweight metadata WITHOUT pts BLOBs in chunks so event loop never blocks
+      while (true) {
+        const chunk = dbCtx.stmts.loadCanvasActiveMetaChunk.all(sh.id, lastId, SCAN_CHUNK_SIZE);
+        if (!chunk || chunk.length === 0) break;
+        for (let i = 0; i < chunk.length; i++) {
+          const r = chunk[i];
+          if (safe && flagCodeFromRow(r) !== 0) continue;
+          kept.push(r);
+          const pk = r.painter_key || r.session_id;
+          let a = artistMap.get(pk);
+          if (!a) {
+            const num = artistMap.size + 1;
+            a = {
+              artistNumber: num,
+              label: `Artist ${num}`,
+              strokes: 0,
+              ink: 0,
+              drawingCount: 0,
+              collabCount: 0,
+              sessions: new Set([r.session_id]),
+              lastAt: r.created_at,
+              bursts: 1,
+            };
+            artistMap.set(pk, a);
+          } else {
+            a.sessions.add(r.session_id);
+            if (r.created_at - a.lastAt >= REPEAT_GAP_MS) a.bursts += 1;
+            if (r.created_at > a.lastAt) a.lastAt = r.created_at;
+          }
+          a.strokes += 1;
+          a.ink += Number(r.ink || 0);
         }
-        a.strokes += 1;
-        a.ink += Number(r.ink || 0);
+        lastId = chunk[chunk.length - 1].id;
+        if (chunk.length < SCAN_CHUNK_SIZE) break;
+        await new Promise((r) => setImmediate(r));
       }
+      sheetRowsList.push({ sheet: sh, rows: kept });
     }
 
     const allDrawings = [];
     for (let si = 0; si < sheetRowsList.length; si++) {
       const { sheet, rows } = sheetRowsList[si];
-      const groups = clusterSheetRows(rows);
+      const groups = await clusterSheetRows(rows);
       const faceKeyStr = sheet.face || null;
       const parsedFace = faceKeyStr ? parseFaceKey(faceKeyStr) : null;
 
       for (let gi = 0; gi < groups.length; gi++) {
+        if (gi > 0 && (gi % 400) === 0) await new Promise((r) => setImmediate(r));
         const g = groups[gi];
         let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
         let minAt = Infinity, maxAt = 0, inkSum = 0, zSum = 0;
-        const perArtist = new Map(); // pk -> { count, signedName }
+        const perArtist = new Map();
 
         for (let i = 0; i < g.length; i++) {
           const r = g[i];
@@ -273,7 +302,6 @@ export function createContributorsAnalyzer(dbCtx, limits) {
       }
     }
 
-    // Rank collaborations first, then richest drawings, and materialize preview polylines for top items
     allDrawings.sort((a, b) => (
       (b.isCollaborative ? 1 : 0) - (a.isCollaborative ? 1 : 0)
       || (b.strokeCount - a.strokeCount)
@@ -281,14 +309,36 @@ export function createContributorsAnalyzer(dbCtx, limits) {
     ));
 
     const collabCount = allDrawings.filter((d) => d.isCollaborative).length;
-    const topDrawings = allDrawings.slice(0, MAX_DRAWINGS_RETURNED).map((d, idx) => {
-      const preview = [];
-      const g = d._rows;
+    const topSlice = allDrawings.slice(0, MAX_DRAWINGS_RETURNED);
+
+    // Fetch pts BLOBs ONLY for the sampled preview strokes of the <= 120 returned drawings!
+    const previewRowLists = new Array(topSlice.length);
+    const neededIds = [];
+    for (let di = 0; di < topSlice.length; di++) {
+      const g = topSlice[di]._rows;
       const step = g.length > MAX_PREVIEW_STROKES ? g.length / MAX_PREVIEW_STROKES : 1;
-      for (let i = 0; i < g.length && preview.length < MAX_PREVIEW_STROKES; i += step) {
+      const picked = [];
+      for (let i = 0; i < g.length && picked.length < MAX_PREVIEW_STROKES; i += step) {
         const r = g[Math.floor(i)];
+        picked.push(r);
+        neededIds.push(r.id);
+      }
+      previewRowLists[di] = picked;
+    }
+    const ptsById = await loadPreviewPtsMap(neededIds);
+
+    const topDrawings = new Array(topSlice.length);
+    for (let idx = 0; idx < topSlice.length; idx++) {
+      if (idx > 0 && (idx % 20) === 0) await new Promise((r) => setImmediate(r));
+      const d = topSlice[idx];
+      const preview = [];
+      const picked = previewRowLists[idx];
+      for (let i = 0; i < picked.length; i++) {
+        const r = picked[i];
+        const blob = ptsById.get(r.id);
+        if (!blob) continue;
         try {
-          const pts = decodePoints(r.pts, r.ox, r.oy, r.q);
+          const pts = decodePoints(blob, r.ox, r.oy, r.q);
           if (pts.length > 0) {
             preview.push({
               color: r.color,
@@ -300,8 +350,8 @@ export function createContributorsAnalyzer(dbCtx, limits) {
         } catch { /* skip corrupt */ }
       }
       const { _rows, ...rest } = d;
-      return { ...rest, index: idx + 1, preview };
-    });
+      topDrawings[idx] = { ...rest, index: idx + 1, preview };
+    }
 
     let returningArtists = 0;
     const artists = Array.from(artistMap.values()).map((a) => {
@@ -335,6 +385,29 @@ export function createContributorsAnalyzer(dbCtx, limits) {
     cache.set(sig, payload);
     while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
     return payload;
+  }
+
+  async function analyzeCanvas(rootId, { safe = true } = {}) {
+    const root = dbCtx.stmts.getCanvasById.get(Number(rootId));
+    if (!root || root.parent_id != null) {
+      const err = new Error('Canvas not found');
+      err.status = 404;
+      throw err;
+    }
+
+    const sheets = [root, ...dbCtx.stmts.listChildSheets.all(root.id)];
+    const sig = `${root.id}:${safe ? 1 : 0}:${sheets.map((s) => `${s.id}@${s.rev}:${s.stroke_count}`).join(',')}`;
+    const hit = cache.get(sig);
+    if (hit) {
+      cache.delete(sig);
+      cache.set(sig, hit);
+      return hit;
+    }
+    if (inFlight.has(sig)) return inFlight.get(sig);
+
+    const promise = computeCanvas(root, sheets, safe, sig).finally(() => inFlight.delete(sig));
+    inFlight.set(sig, promise);
+    return promise;
   }
 
   return { analyzeCanvas, clear() { cache.clear(); } };

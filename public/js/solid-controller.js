@@ -13,21 +13,51 @@ export function createSolidController({
 }) {
   let view = null;
   let handle = null;
+  let roamView = null;
   let loadPromise = null;
+  let roamPromise = null;
   let lastDark = false;
   let lastLifted = false;
 
   function syncUi() {
-    const lifted = Boolean(view && view.isLifted);
+    const lifted = Boolean((view && view.isLifted) || (roamView && roamView.isActive));
     if (lifted !== lastLifted) {
       lastLifted = lifted;
       if (typeof document !== 'undefined') document.body.classList.toggle('solid-lifted', lifted);
       if (onLiftedChange) onLiftedChange(lifted);
     }
     if (handle) {
-      if (solidState.solid === 'flat') handle.setVisible(false);
+      if (solidState.solid === 'flat' || (roamView && roamView.isActive)) handle.setVisible(false);
       else handle.draw();
     }
+  }
+
+  async function ensureRoamLoaded() {
+    if (roamView) return roamView;
+    if (!roamPromise) {
+      roamPromise = import('./free-roam-3d.js').then(({ createFreeRoamView }) => {
+        roamView = createFreeRoamView({
+          stageEl,
+          camera,
+          renderer,
+          solidState,
+          onExit() {
+            syncUi();
+          },
+          onLandAt({ faceIndex, x, y, z }) {
+            if (solidState.solid !== 'flat' && faceIndex !== solidState.faceIndex) {
+              solidState.setFace(faceIndex, camera);
+            }
+            camera.setView(x, y, z);
+            solidState.saveCamera(camera);
+            if (onLandFace) onLandFace(solidState.faceIndex, true);
+            syncUi();
+          },
+        });
+        return roamView;
+      });
+    }
+    return roamPromise;
   }
 
   async function ensureLoaded() {
@@ -70,9 +100,11 @@ export function createSolidController({
   if (solidState.solid !== 'flat') ensureLoaded();
 
   return {
-    get isLifted() { return Boolean(view && view.isLifted); },
+    get isLifted() { return Boolean((view && view.isLifted) || (roamView && roamView.isActive)); },
+    get isFreeRoam() { return Boolean(roamView && roamView.isActive); },
     getShareFace() { return view ? view.getShareFace() : solidState.getShareFace(); },
     async selectSolid(nextSolid, targetFace = 0) {
+      if (roamView && roamView.isActive) roamView.exit();
       const wasLifted = Boolean(view && view.isLifted);
       if (wasLifted && view) view.syncSolid();
       solidState.setSolid(nextSolid, camera, targetFace);
@@ -87,37 +119,55 @@ export function createSolidController({
     },
     async snapToFace(faceIdx) {
       if (solidState.solid === 'flat') return;
+      if (roamView && roamView.isActive) roamView.exit();
       if (onBeforeLift) onBeforeLift();
       await ensureLoaded();
       if (view) view.snapToFace(faceIdx);
     },
     async toggleLiftOrLand() {
       if (solidState.solid === 'flat') return false;
+      if (roamView && roamView.isActive) roamView.exit();
       if (!this.isLifted && onBeforeLift) onBeforeLift();
       await ensureLoaded();
       return view ? view.toggleLiftOrLand() : false;
     },
+    async toggleFreeRoam() {
+      if (view && view.isLifted) view.syncSolid();
+      if (!this.isFreeRoam && onBeforeLift) onBeforeLift();
+      const rv = await ensureRoamLoaded();
+      const on = rv.toggle();
+      syncUi();
+      return on;
+    },
     syncRootCanvas() {
       if (view) view.syncSolid();
+      if (roamView) roamView.syncSolid();
       syncUi();
     },
     setNsfwFilterEnabled(enabled) {
       if (view) view.setNsfwFilterEnabled(enabled);
+      if (roamView) roamView.setNsfwFilterEnabled(enabled);
     },
     setMaxTime(tsMs) {
       if (view) view.setMaxTime(tsMs);
+      if (roamView) roamView.setMaxTime(tsMs);
     },
     onLiveEvent(type, sheetId, payload) {
       if (view) view.onLiveEvent(type, sheetId, payload);
+      if (roamView) roamView.onLiveEvent(type, sheetId, payload);
     },
     updateContrast(isDark) {
       lastDark = Boolean(isDark);
       if (handle) handle.updateContrast(lastDark);
     },
     destroy() {
+      if (roamView) roamView.destroy();
       if (handle) handle.destroy();
       if (view) view.destroy();
-      if (typeof document !== 'undefined') document.body.classList.remove('solid-lifted');
+      if (typeof document !== 'undefined') {
+        document.body.classList.remove('solid-lifted');
+        document.body.classList.remove('free-roam-active');
+      }
     },
   };
 }

@@ -13,8 +13,8 @@ import {
   tilePixelRect,
 } from './tile-render.js';
 
-const RASTER_SLICE_STROKES = 160;
-const PROGRESSIVE_MIN_STROKES = 260;
+const RASTER_SLICE_STROKES = 96;
+const PROGRESSIVE_MIN_STROKES = 220;
 const FADE_IN_MS = 160;
 const TRANSITION_MS = 200;
 

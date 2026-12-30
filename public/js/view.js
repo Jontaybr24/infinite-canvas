@@ -5,16 +5,39 @@ import { createRenderer } from './renderer.js';
 import { createInput } from './input.js';
 import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
-import { bindNsfwToggle } from './nsfw-filter.js';
+import { bindNsfwToggle } from './safe-mode.js';
+import { initHudLayout, notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 import { createTimeBar } from './time-bar.js';
 import { createSolidState, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
-import { makeSolidSvg, renderSolidPickerPanel } from './solid-picker.js';
-import { createSolidController } from './solid-controller.js';
-import { createContributorsPanel } from './contributors-panel.js';
 import { createVisitGate } from './visit-gate.js';
 import { createAccountHud } from './account-hud.js';
 import { initPwa } from './pwa.js';
 import { connectEvents, fetchCanvas } from './net.js';
+
+let solidPickerMod = null;
+let solidPickerPromise = null;
+function loadSolidPicker() {
+  if (!solidPickerPromise) {
+    solidPickerPromise = import('./solid-picker.js').then((m) => { solidPickerMod = m; return m; });
+  }
+  return solidPickerPromise;
+}
+
+function makeFlatSolidSvg(size = 15) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('aria-hidden', 'true');
+  const r = document.createElementNS(ns, 'rect');
+  r.setAttribute('x', '4'); r.setAttribute('y', '4'); r.setAttribute('width', '16'); r.setAttribute('height', '16'); r.setAttribute('rx', '2');
+  svg.appendChild(r);
+  return svg;
+}
 
 const stageEl = document.getElementById('stage');
 const titleEl = document.getElementById('viewer-title');
@@ -33,6 +56,7 @@ const contribBody = document.getElementById('contributors-body');
 const match = window.location.pathname.match(/\/(\d+)$/);
 const canvasId = match ? Number(match[1]) : null;
 
+initHudLayout();
 const camera = createCamera();
 const initialSolid = parseSolidFromSearch(window.location.search);
 const solidState = createSolidState(initialSolid);
@@ -54,7 +78,11 @@ function syncShapeBtn() {
   const lbl = document.createElement('span');
   lbl.className = 'shape-btn-lbl';
   lbl.textContent = solidDisplayName(solidState.solid);
-  shapeBtn.append(makeSolidSvg(solidState.solid, 15), lbl);
+  const svg = solidPickerMod ? solidPickerMod.makeSolidSvg(solidState.solid, 15) : makeFlatSolidSvg(15);
+  shapeBtn.append(svg, lbl);
+  if (!solidPickerMod && solidState.solid !== 'flat') {
+    loadSolidPicker().then(() => syncShapeBtn()).catch(() => {});
+  }
   shapeBtn.classList.toggle('active', shapeOpen || solidState.solid !== 'flat');
   shapeBtn.setAttribute('aria-expanded', String(shapeOpen));
 }
@@ -65,20 +93,25 @@ function closeShapePop() {
   syncShapeBtn();
 }
 
-function renderShapePop() {
+async function renderShapePop() {
   if (!shapePop) return;
-  renderSolidPickerPanel(shapePop, {
+  const mod = await loadSolidPicker();
+  if (!shapeOpen) return;
+  mod.renderSolidPickerPanel(shapePop, {
     solid: solidState.solid,
     faceIndex: solidState.faceIndex,
     onSelectSolid(nextSolid) {
       closeShapePop();
-      if (solidCtrl) solidCtrl.selectSolid(nextSolid, 0);
+      ensureSolidController().then((c) => c.selectSolid(nextSolid, 0));
     },
     onSelectFace(nextFace) {
       closeShapePop();
-      if (solidCtrl) solidCtrl.snapToFace(nextFace);
+      ensureSolidController().then((c) => c.snapToFace(nextFace));
     },
-    onTurn: solidState.solid !== 'flat' ? () => { closeShapePop(); if (solidCtrl) solidCtrl.toggleLiftOrLand(); } : null,
+    onTurn: solidState.solid !== 'flat'
+      ? () => { closeShapePop(); ensureSolidController().then((c) => c.toggleLiftOrLand()); }
+      : null,
+    onFreeRoam: () => { closeShapePop(); ensureSolidController().then((c) => c.toggleFreeRoam()); },
   });
 }
 
@@ -86,10 +119,12 @@ function toggleShapePop() {
   if (!shapePop) return;
   if (shapeOpen) { closeShapePop(); return; }
   shapeOpen = true;
+  notifyPopoverOpen('viewer-shape');
   renderShapePop();
   shapePop.classList.remove('hidden');
   syncShapeBtn();
 }
+onOtherPopoverOpen('viewer-shape', () => { if (shapeOpen) closeShapePop(); });
 
 if (topNav) {
   shapeBtn = document.createElement('button');
@@ -186,18 +221,33 @@ function syncActiveFace(announce = false) {
   for (const fn of faceChangeListeners) fn(solidState.solid, solidState.faceIndex);
 }
 
-solidCtrl = createSolidController({
-  stageEl,
-  camera,
-  renderer,
-  solidState,
-  onLiftedChange() {
-    if (coordsHud) coordsHud.sync();
-  },
-  onLandFace(_fi, announce) {
-    syncActiveFace(announce);
-  },
-});
+let solidCtrlPromise = null;
+function ensureSolidController() {
+  if (solidCtrl) return Promise.resolve(solidCtrl);
+  if (!solidCtrlPromise) {
+    solidCtrlPromise = import('./solid-controller.js').then(({ createSolidController }) => {
+      solidCtrl = createSolidController({
+        stageEl,
+        camera,
+        renderer,
+        solidState,
+        onLiftedChange() {
+          if (coordsHud) coordsHud.sync();
+        },
+        onLandFace(_fi, announce) {
+          syncActiveFace(announce);
+        },
+      });
+      solidCtrl.setNsfwFilterEnabled(nsfwCtl.isEnabled());
+      solidCtrl.syncRootCanvas();
+      if (window.__canvasViewer) window.__canvasViewer.solidCtrl = solidCtrl;
+      updateContrast();
+      return solidCtrl;
+    });
+  }
+  return solidCtrlPromise;
+}
+if (initialSolid.solid !== 'flat') ensureSolidController();
 
 function updateContrast() {
   const { vw, vh } = renderer.size;
@@ -226,7 +276,10 @@ createInput(stageEl, camera, renderer, {
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
   onToggleTurn: () => {
     if (solidState.solid === 'flat') toggleShapePop();
-    else if (solidCtrl) solidCtrl.toggleLiftOrLand();
+    else ensureSolidController().then((c) => c.toggleLiftOrLand());
+  },
+  onToggleFreeRoam: () => {
+    ensureSolidController().then((c) => c.toggleFreeRoam());
   },
   onCameraChange() {
     if (coordsHud) coordsHud.sync();
@@ -238,8 +291,9 @@ let stream = null;
 async function jumpTo({ x, y, z, solid, face }) {
   const targetSolid = solid || 'flat';
   const targetFace = targetSolid === 'flat' ? 0 : (face || 0);
-  if (solidCtrl && (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace)) {
-    await solidCtrl.selectSolid(targetSolid, targetFace);
+  if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace) {
+    const c = await ensureSolidController();
+    await c.selectSolid(targetSolid, targetFace);
   }
   camera.setView(x, y, z);
   solidState.saveCamera(camera);
@@ -268,24 +322,40 @@ async function init() {
   renderer.setCanvasId(solidState.activeSheetId());
   if (timeBar) timeBar.setTimeRange(c.timeRange || null);
   if (contribBtn && contribDrawer && contribBody) {
-    contribPanel = createContributorsPanel(contribDrawer, contribBody, {
-      onJump(target) {
-        jumpTo(target);
-        if (window.innerWidth <= 720) {
-          contribPanel.close();
-          contribBtn.setAttribute('aria-pressed', 'false');
-          contribBtn.classList.remove('active');
-        }
-      },
-    });
-    contribPanel.setSafeMode(nsfwCtl.isEnabled());
-    contribPanel.setCanvas(c.id);
-    const setContribOpen = (open) => {
-      if (open) contribPanel.open();
-      else contribPanel.close();
+    let contribLoading = null;
+    const ensureContrib = () => {
+      if (contribPanel) return Promise.resolve(contribPanel);
+      if (!contribLoading) {
+        contribLoading = import('./contributors-panel.js').then(({ createContributorsPanel }) => {
+          contribPanel = createContributorsPanel(contribDrawer, contribBody, {
+            onJump(target) {
+              jumpTo(target);
+              if (window.innerWidth <= 720) setContribOpen(false);
+            },
+          });
+          contribPanel.setSafeMode(nsfwCtl.isEnabled());
+          contribPanel.setCanvas(c.id);
+          return contribPanel;
+        });
+      }
+      return contribLoading;
+    };
+    const setContribOpen = async (open) => {
+      if (open) {
+        notifyPopoverOpen('contributors');
+        const panel = await ensureContrib();
+        panel.open();
+      } else if (contribPanel) {
+        contribPanel.close();
+      } else {
+        contribDrawer.classList.add('hidden');
+      }
       contribBtn.setAttribute('aria-pressed', String(open));
       contribBtn.classList.toggle('active', open);
     };
+    onOtherPopoverOpen('contributors', () => {
+      if (!contribDrawer.classList.contains('hidden')) setContribOpen(false);
+    });
     contribBtn.addEventListener('click', () => setContribOpen(contribDrawer.classList.contains('hidden')));
     if (contribClose) contribClose.addEventListener('click', () => setContribOpen(false));
     if (new URLSearchParams(window.location.search).get('contributors') === '1') setContribOpen(true);

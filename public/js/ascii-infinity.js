@@ -73,6 +73,8 @@ function initAsciiInfinity() {
   let cellDist = new Float32Array(0);
   let cellArc = new Float32Array(0);
   let cellHash = new Uint8Array(0);
+  let activeCells = new Int32Array(0);
+  let activeCount = 0;
 
   function rebuildGrid() {
     dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -97,12 +99,13 @@ function initAsciiInfinity() {
     const scaleX = Math.min(vw * 0.44, vh * 0.72);
     const scaleY = scaleX * 1.08;
 
+    const haloRadius = 0.34;
+    const tmpActive = [];
     for (let r = 0; r < rows; r++) {
       const ny = ((r + 0.5) * cellH - cy) / Math.max(1, scaleY);
       const rowOff = r * cols;
       for (let c = 0; c < cols; c++) {
         const nx = ((c + 0.5) * cellW - cx) / Math.max(1, scaleX);
-        // Quick bounding reject for far corners
         let minD2 = 99;
         let bestS = 0;
         if (Math.abs(nx) < 1.38 && Math.abs(ny) < 0.78) {
@@ -114,11 +117,16 @@ function initAsciiInfinity() {
           }
         }
         const idx = rowOff + c;
-        cellDist[idx] = Math.sqrt(minD2);
+        const dist = Math.sqrt(minD2);
+        const h = ((c * 73 + r * 151 + c * r * 13) & 255);
+        cellDist[idx] = dist;
         cellArc[idx] = bestS;
-        cellHash[idx] = ((c * 73 + r * 151 + c * r * 13) & 255);
+        cellHash[idx] = h;
+        if (dist <= haloRadius || (h & 7) === 0) tmpActive.push(idx);
       }
     }
+    activeCells = Int32Array.from(tmpActive);
+    activeCount = activeCells.length;
   }
 
   function render(nowMs) {
@@ -137,64 +145,60 @@ function initAsciiInfinity() {
     const [br, bg, bb] = theme.glowB;
     const [cr, cg, cb] = theme.core;
 
-    for (let r = 0; r < rows; r++) {
+    for (let ai = 0; ai < activeCount; ai++) {
+      const idx = activeCells[ai];
+      const r = (idx / cols) | 0;
+      const c = idx - r * cols;
       const py = (r + 0.5) * cellH;
-      const rowOff = r * cols;
-      for (let c = 0; c < cols; c++) {
-        const idx = rowOff + c;
-        const d = cellDist[idx];
-        const px = (c + 0.5) * cellW;
+      const px = (c + 0.5) * cellW;
+      const d = cellDist[idx];
 
-        if (d > haloRadius) {
-          // Subtle sparse ambient ASCII field around the infinity symbol
-          const h = cellHash[idx];
-          if ((h & 7) === 0) {
-            const ch = AMBIENT_CHARS[(h + Math.floor(t * 2)) % AMBIENT_CHARS.length];
-            ctx.fillStyle = theme.ambient;
-            ctx.fillText(ch, px, py);
-          }
-          continue;
-        }
+      if (d > haloRadius) {
+        const h = cellHash[idx];
+        const ch = AMBIENT_CHARS[(h + Math.floor(t * 2)) % AMBIENT_CHARS.length];
+        ctx.fillStyle = theme.ambient;
+        ctx.fillText(ch, px, py);
+        continue;
+      }
 
-        const s = cellArc[idx];
-        // Continuous directional flow along the infinity curve + twin travelling neon pulses
-        const flow = (s * 24 - t * 3.6);
-        const wave = 0.5 + 0.5 * Math.sin(flow * Math.PI * 2);
-        const p1 = Math.exp(-(((s - (t * 0.24) % 1 + 1.5) % 1 - 0.5) * 9) ** 2);
-        const p2 = Math.exp(-(((s - ((t * 0.24 + 0.5) % 1) + 1.5) % 1 - 0.5) * 9) ** 2);
-        const pulse = Math.max(p1, p2);
+      const s = cellArc[idx];
+      const flow = (s * 24 - t * 3.6);
+      const wave = 0.5 + 0.5 * Math.sin(flow * Math.PI * 2);
+      const d1 = (((s - (t * 0.24) % 1 + 1.5) % 1) - 0.5) * 9;
+      const d2 = (((s - ((t * 0.24 + 0.5) % 1) + 1.5) % 1) - 0.5) * 9;
+      const p1 = Math.exp(-(d1 * d1));
+      const p2 = Math.exp(-(d2 * d2));
+      const pulse = Math.max(p1, p2);
 
-        if (d <= ribbonRadius) {
-          const coreFrac = 1 - d / ribbonRadius;
-          const intensity = Math.min(1, coreFrac * 0.82 + wave * 0.22 + pulse * 0.48);
-          const charIdx = Math.min(
-            RIBBON_CHARS.length - 1,
-            Math.max(0, Math.floor((intensity * 0.72 + ((Math.floor(s * 96 - t * 18) + cellHash[idx]) & 7) / 28) * RIBBON_CHARS.length)),
-          );
-          const ch = pulse > 0.58
-            ? STREAM_CHARS[(Math.floor(s * 120 - t * 24) + cellHash[idx] + 1000) % STREAM_CHARS.length]
-            : RIBBON_CHARS[charIdx];
+      if (d <= ribbonRadius) {
+        const coreFrac = 1 - d / ribbonRadius;
+        const intensity = Math.min(1, coreFrac * 0.82 + wave * 0.22 + pulse * 0.48);
+        const charIdx = Math.min(
+          RIBBON_CHARS.length - 1,
+          Math.max(0, Math.floor((intensity * 0.72 + ((Math.floor(s * 96 - t * 18) + cellHash[idx]) & 7) / 28) * RIBBON_CHARS.length)),
+        );
+        const ch = pulse > 0.58
+          ? STREAM_CHARS[(Math.floor(s * 120 - t * 24) + cellHash[idx] + 1000) % STREAM_CHARS.length]
+          : RIBBON_CHARS[charIdx];
 
-          const mix = 0.5 + 0.5 * Math.sin((s * 2 - t * 0.35) * Math.PI * 2);
-          let rr = ar * (1 - mix) + br * mix;
-          let gg = ag * (1 - mix) + bg * mix;
-          let bbv = ab * (1 - mix) + bb * mix;
-          const hot = Math.max(0, Math.min(1, coreFrac * 0.55 + pulse * 0.75 - 0.35));
-          rr = Math.round(rr * (1 - hot) + cr * hot);
-          gg = Math.round(gg * (1 - hot) + cg * hot);
-          bbv = Math.round(bbv * (1 - hot) + cb * hot);
-          const alpha = Math.min(1, 0.28 + intensity * 0.72);
-          ctx.fillStyle = `rgba(${rr},${gg},${bbv},${alpha.toFixed(2)})`;
+        const mix = 0.5 + 0.5 * Math.sin((s * 2 - t * 0.35) * Math.PI * 2);
+        let rr = ar * (1 - mix) + br * mix;
+        let gg = ag * (1 - mix) + bg * mix;
+        let bbv = ab * (1 - mix) + bb * mix;
+        const hot = Math.max(0, Math.min(1, coreFrac * 0.55 + pulse * 0.75 - 0.35));
+        rr = Math.round(rr * (1 - hot) + cr * hot);
+        gg = Math.round(gg * (1 - hot) + cg * hot);
+        bbv = Math.round(bbv * (1 - hot) + cb * hot);
+        const alpha = Math.min(1, 0.28 + intensity * 0.72);
+        ctx.fillStyle = `rgba(${rr},${gg},${bbv},${alpha.toFixed(2)})`;
+        ctx.fillText(ch, px, py);
+      } else {
+        const fall = 1 - (d - ribbonRadius) / (haloRadius - ribbonRadius);
+        const alpha = fall * fall * (0.28 + pulse * 0.25);
+        if (alpha > 0.04) {
+          const ch = RIBBON_CHARS[(cellHash[idx] + Math.floor(s * 40 - t * 8) + 1000) % 6];
+          ctx.fillStyle = `rgba(${ar},${ag},${ab},${alpha.toFixed(2)})`;
           ctx.fillText(ch, px, py);
-        } else {
-          // Outer soft ASCII aura hugging the infinity symbol
-          const fall = 1 - (d - ribbonRadius) / (haloRadius - ribbonRadius);
-          const alpha = fall * fall * (0.28 + pulse * 0.25);
-          if (alpha > 0.04) {
-            const ch = RIBBON_CHARS[(cellHash[idx] + Math.floor(s * 40 - t * 8) + 1000) % 6];
-            ctx.fillStyle = `rgba(${ar},${ag},${ab},${alpha.toFixed(2)})`;
-            ctx.fillText(ch, px, py);
-          }
         }
       }
     }
@@ -204,11 +208,12 @@ function initAsciiInfinity() {
   let lastDraw = 0;
   function loop(now) {
     raf = 0;
-    if (!document.hidden && now - lastDraw >= 30) {
+    if (document.hidden || reduceMotion) return;
+    if (now - lastDraw >= 30) {
       lastDraw = now;
       render(now);
     }
-    if (!reduceMotion) raf = requestAnimationFrame(loop);
+    raf = requestAnimationFrame(loop);
   }
 
   rebuildGrid();

@@ -23,6 +23,7 @@ import { createContributorsAnalyzer } from './contributors.js';
 import { listPublicPosts } from './posts.js';
 import { createSafetyManager } from './safety.js';
 import {
+  acceptsBrotli,
   acceptsGzip,
   parseIntParam,
   readJsonBody,
@@ -32,6 +33,37 @@ import {
   serveStaticFile,
   setBaseHeaders,
 } from './http-utils.js';
+
+function encodeCompactTile(tile) {
+  const brushes = [];
+  const brushIdx = new Map();
+  const colors = [];
+  const colorIdx = new Map();
+  const src = tile.strokes || [];
+  const rows = new Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const s = src[i];
+    let bi = brushIdx.get(s.brush);
+    if (bi === undefined) { bi = brushes.length; brushIdx.set(s.brush, bi); brushes.push(s.brush); }
+    let ci = colorIdx.get(s.color);
+    if (ci === undefined) { ci = colors.length; colorIdx.set(s.color, ci); colors.push(s.color); }
+    const row = [s.id, bi, ci, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts, s.t ?? 0];
+    if (s.f || s.cover) {
+      row.push(s.f || 0);
+      if (s.cover) row.push(s.cover);
+    }
+    rows[i] = row;
+  }
+  return JSON.stringify({
+    v: 2,
+    rev: tile.rev,
+    b: brushes,
+    c: colors,
+    s: rows,
+    e: tile.echoes,
+    k: tile.complete ? 1 : 0,
+  });
+}
 
 export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety, nowFn, rootDir }) {
   const publicDir = path.join(rootDir, 'public');
@@ -158,7 +190,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         maybeCheckSchedule();
         const safeParam = url.searchParams.get('safe');
         const safe = safeParam !== '0' && safeParam !== 'false';
-        const report = contributorsAnalyzer.analyzeCanvas(Number(m[1]), { safe });
+        const report = await contributorsAnalyzer.analyzeCanvas(Number(m[1]), { safe });
         sendJson(req, res, 200, report, { 'Cache-Control': 'no-store' });
         return;
       }
@@ -179,52 +211,88 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           sendJson(req, res, 404, { error: 'Canvas not found' });
           return;
         }
+        const compact = url.searchParams.get('fmt') === 'c';
         const isClosed = canvasRow.state === 'closed';
-        const etag = isClosed ? `W/"v2-c${cid}-r${canvasRow.rev}-z${z}-${x}-${y}"` : null;
+        const etag = isClosed ? `W/"v2${compact ? 'c' : ''}-c${cid}-r${canvasRow.rev}-z${z}-${x}-${y}"` : null;
         if (isClosed && req.headers['if-none-match'] === etag) {
           res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' });
           res.end();
           return;
         }
 
-        const wantGz = acceptsGzip(req);
-        let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, canvasRow.rev, z, x, y) : null;
+        const wantBr = acceptsBrotli(req);
+        const wantGz = !wantBr && acceptsGzip(req);
+        const cacheKeyRev = compact ? `c:${canvasRow.rev}` : canvasRow.rev;
+        let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, cacheKeyRev, z, x, y) : null;
         if (!cached) {
           const tile = queryTile(dbCtx, cid, z, x, y, limits);
-          const jsonStr = tile.payloadJsons
-            ? `{"rev":${tile.rev},"strokes":[${tile.payloadJsons.join(',')}],"echoes":${JSON.stringify(tile.echoes)},"complete":${tile.complete ? 'true' : 'false'}}`
-            : JSON.stringify({
-              rev: tile.rev,
-              strokes: tile.strokes,
-              echoes: tile.echoes,
-              complete: tile.complete,
-            });
+          const jsonStr = compact
+            ? encodeCompactTile(tile)
+            : (tile.payloadJsons
+              ? `{"rev":${tile.rev},"strokes":[${tile.payloadJsons.join(',')}],"echoes":${JSON.stringify(tile.echoes)},"complete":${tile.complete ? 'true' : 'false'}}`
+              : JSON.stringify({
+                rev: tile.rev,
+                strokes: tile.strokes,
+                echoes: tile.echoes,
+                complete: tile.complete,
+              }));
           const jsonBuf = Buffer.from(jsonStr, 'utf8');
-          const gzBuf = jsonBuf.length >= 512 ? zlib.gzipSync(jsonBuf, { level: 1 }) : null;
+          const brBuf = wantBr && jsonBuf.length >= 512
+            ? zlib.brotliCompressSync(jsonBuf, {
+              params: {
+                [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+                [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+              },
+            })
+            : null;
+          const gzBuf = !brBuf && jsonBuf.length >= 512 ? zlib.gzipSync(jsonBuf, { level: 1 }) : null;
           if (dbCtx.spatial) {
             const tileWorld = limits.TILE_PX / (2 ** z);
-            dbCtx.spatial.putCachedResponse(cid, tile.rev, z, x, y, {
+            dbCtx.spatial.putCachedResponse(cid, cacheKeyRev, z, x, y, {
               minx: x * tileWorld,
               maxx: (x + 1) * tileWorld,
               miny: y * tileWorld,
               maxy: (y + 1) * tileWorld,
-            }, jsonBuf, gzBuf);
+            }, jsonBuf, gzBuf, brBuf);
           }
-          cached = { jsonBuf, gzBuf };
+          cached = { jsonBuf, gzBuf, brBuf };
         }
 
         const hdrs = isClosed
           ? { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' }
           : { 'Cache-Control': 'no-store' };
-        if (wantGz && cached.gzBuf) {
-          sendBody(req, res, 200, 'application/json; charset=utf-8', cached.gzBuf, {
-            ...hdrs,
-            'Content-Encoding': 'gzip',
-            Vary: 'Accept-Encoding',
-          }, false);
-        } else {
-          sendBody(req, res, 200, 'application/json; charset=utf-8', cached.jsonBuf, hdrs, false);
+        if (wantBr) {
+          if (!cached.brBuf && cached.jsonBuf.length >= 512) {
+            cached.brBuf = zlib.brotliCompressSync(cached.jsonBuf, {
+              params: {
+                [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+                [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+              },
+            });
+          }
+          if (cached.brBuf) {
+            sendBody(req, res, 200, 'application/json; charset=utf-8', cached.brBuf, {
+              ...hdrs,
+              'Content-Encoding': 'br',
+              Vary: 'Accept-Encoding',
+            }, false);
+            return;
+          }
         }
+        if (wantGz) {
+          if (!cached.gzBuf && cached.jsonBuf.length >= 512) {
+            cached.gzBuf = zlib.gzipSync(cached.jsonBuf, { level: 1 });
+          }
+          if (cached.gzBuf) {
+            sendBody(req, res, 200, 'application/json; charset=utf-8', cached.gzBuf, {
+              ...hdrs,
+              'Content-Encoding': 'gzip',
+              Vary: 'Accept-Encoding',
+            }, false);
+            return;
+          }
+        }
+        sendBody(req, res, 200, 'application/json; charset=utf-8', cached.jsonBuf, hdrs, false);
         return;
       }
 
