@@ -871,6 +871,7 @@ body.free-roam-active .solid-handle {
   bottom: max(12px, env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 34;
+  width: max-content;
   max-width: calc(100vw - 16px);
   display: flex;
   flex-wrap: wrap;
@@ -884,6 +885,33 @@ body.free-roam-active .solid-handle {
 .roam-btn {
   min-height: 44px;
   min-width: 44px;
+}
+
+.roam-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+body.free-roam-active .coords-face,
+body.free-roam-active .coords-readout {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .roam-info {
+    flex-basis: 100%;
+    text-align: center;
+  }
+
+  .roam-bar,
+  .roam-group {
+    gap: 3px;
+  }
+
+  .roam-group .roam-btn {
+    padding: 0 8px;
+  }
 }
 
 .roam-btn.snap-active {

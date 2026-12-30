@@ -1,7 +1,7 @@
 // Per-canvas in-memory extent-tiered spatial index & pre-encoded tile response cache.
 
 import { flagCodeFromRow } from './safety.js';
-import { LOD_MAX_SCREEN_PX, reducePointBytes } from './stroke-lod.js';
+import { LOD_MAX_SCREEN_PX, VOLUME_TOLERANCE, reducePointBytes } from './stroke-lod.js';
 import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-grid.js';
 
 const MAX_INDEXED_STROKES = 500_000;
@@ -13,9 +13,9 @@ const PK_CHUNK_SIZE = 500;
 const GRID_MIN_STROKES = 2048;
 const PREWARM_CHUNK_SIZE = 2000;
 
-// Cached stroke payload; its reduced copy for tiny on-screen sizes is built on first use.
+// Cached stroke payload; its reduced copies are built on first use.
 function makePayloadEntry(raw, pub = null) {
-  return { raw, pub, json: null, tinyRaw: undefined, tinyPtsB64: undefined };
+  return { raw, pub, json: null, tinyRaw: undefined, tinyPtsB64: undefined, volumeRaw: undefined };
 }
 
 function tinyRawOf(entry) {
@@ -24,6 +24,14 @@ function tinyRawOf(entry) {
     entry.tinyRaw = ptsBytes ? { ...entry.raw, ptsBytes } : null;
   }
   return entry.tinyRaw;
+}
+
+function volumeRawOf(entry) {
+  if (entry.volumeRaw === undefined) {
+    const ptsBytes = reducePointBytes(entry.raw.ptsBytes, VOLUME_TOLERANCE);
+    entry.volumeRaw = ptsBytes ? { ...entry.raw, ptsBytes } : entry.raw;
+  }
+  return entry.volumeRaw;
 }
 
 function formatRowToRaw(row) {
@@ -707,8 +715,8 @@ export function createSpatialManager(db, stmts) {
 
     const payloads = new Array(visLen);
     const payloadJsons = (binary || compact) ? null : new Array(visLen);
-    // `fullShape` callers draw these strokes bigger than the queried scale, so they get every point.
-    const tinyThreshold = qOpts && qOpts.fullShape ? 0 : LOD_MAX_SCREEN_PX / scale;
+    // `fullShape` and `volume` callers draw strokes bigger than the queried scale.
+    const tinyThreshold = qOpts && (qOpts.fullShape || qOpts.volume) ? 0 : LOD_MAX_SCREEN_PX / scale;
     let reduced = false;
     let pLen = 0;
     for (let i = 0; i < visLen; i++) {
@@ -719,7 +727,7 @@ export function createSpatialManager(db, stmts) {
       if (binary) {
         const tiny = visExtents[i] < tinyThreshold ? tinyRawOf(entry) : null;
         if (tiny) reduced = true;
-        const baseObj = tiny || entry.raw;
+        const baseObj = tiny || (qOpts.volume ? volumeRawOf(entry) : entry.raw);
         payloads[pLen] = cov ? { ...baseObj, cover: cov } : baseObj;
       } else if (compact) {
         const pub = ensurePubEntry(entry);

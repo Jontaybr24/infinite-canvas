@@ -1,10 +1,12 @@
-// Shape-preserving point reduction for strokes that are only a few pixels big on screen.
+// Shape-preserving point reduction for strokes that are small on screen.
 //
-// A stroke is reduced once, to within 1/64 of its own size, so while it is under LOD_MAX_SCREEN_PX
-// wide the reduced path is never more than ~0.3 px from the real one: letters stay letters.
+// TINY: within 1/64 of the stroke's own size, so while it is under LOD_MAX_SCREEN_PX wide the
+// reduced path is never more than ~0.3 px from the real one: letters stay letters.
+// VOLUME: within 1/256, for the 3D fly view, which redraws every stroke on every frame.
 
 export const LOD_MAX_SCREEN_PX = 20;
-const SHAPE_TOLERANCE = 1 / 64;
+export const TINY_TOLERANCE = 1 / 64;
+export const VOLUME_TOLERANCE = 1 / 256;
 const MIN_POINTS_TO_REDUCE = 6;
 const CORNER_COS = Math.cos((38 * Math.PI) / 180);
 const MAX_POINTS = 2000; // same limit as the codec
@@ -91,7 +93,7 @@ function markKeptPoints(n, tolerance) {
  * already short (callers then use the original). Sharp corners are written twice, because the
  * painter rounds every single point and would otherwise bend an "L" into a "C".
  */
-export function reducePointBytes(ptsBytes) {
+export function reducePointBytes(ptsBytes, tolerance = TINY_TOLERANCE) {
   if (!ptsBytes || ptsBytes.length < MIN_POINTS_TO_REDUCE * 3) return null;
   const n = readLattice(ptsBytes);
   if (n < MIN_POINTS_TO_REDUCE) return null;
@@ -102,7 +104,7 @@ export function reducePointBytes(ptsBytes) {
     if (ys[i] < y0) y0 = ys[i];
     if (ys[i] > y1) y1 = ys[i];
   }
-  markKeptPoints(n, Math.max(x1 - x0, y1 - y0) * SHAPE_TOLERANCE);
+  markKeptPoints(n, Math.max(x1 - x0, y1 - y0) * tolerance);
 
   const out = [];
   let written = 0;

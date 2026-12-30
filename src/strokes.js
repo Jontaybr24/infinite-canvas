@@ -360,9 +360,10 @@ export function queryVolumeShell(dbCtx, canvasId, cx, cy, zCenter, maxStrokes = 
   const canvas = dbCtx.stmts.getCanvasById.get(canvasId);
   if (!canvas) return null;
   const zc = Math.max(-12, Math.min(12, Number.isFinite(zCenter) ? zCenter : 0));
-  // 3 concentric bands: outer enclosing shell (z - 3), active shell (z), inner core (z + 2.5)
+  // 3 concentric bands: the shell just outside, the active shell, and the inner core. Art drawn more
+  // than ~1.4 zoom levels further out is not fetched: the view has flown past it and hides it.
   const bands = [
-    { z: Math.max(-12, zc - 3.2), cap: Math.round(maxStrokes * 0.34), spanMult: 2.8, minPx: 6.0 },
+    { z: Math.max(-12, zc - 1.2), cap: Math.round(maxStrokes * 0.34), spanMult: 2.2, minPx: 6.0 },
     { z: zc, cap: Math.round(maxStrokes * 0.44), spanMult: 2.2, minPx: 3.5 },
     { z: Math.min(12, zc + 2.4), cap: Math.round(maxStrokes * 0.28), spanMult: 1.8, minPx: 2.8 },
   ];
@@ -381,7 +382,7 @@ export function queryVolumeShell(dbCtx, canvasId, cx, cy, zCenter, maxStrokes = 
     if (dbCtx.spatial) {
       const res = dbCtx.spatial.query(
         canvas, minx, maxx, miny, maxy, minExtent, b.cap, 0, Math.round(b.z),
-        { binary: true, skipEchoes: true, skipCover: true, fullShape: true },
+        { binary: true, skipEchoes: true, skipCover: true, volume: true },
       );
       batch = res.payloads;
     } else {

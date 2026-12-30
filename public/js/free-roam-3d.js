@@ -5,8 +5,6 @@
 // Includes full 6-DoF roam/zoom controls and a Snap Face tool that aligns perpendicular to a face
 // and isolates ONLY that face's drawings.
 
-import { decodeRelativeCompact, drawZoomFromQ } from '../shared/codec.js';
-import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
 import {
   VOLUME_WORLD_UNIT,
   clipSegmentNear3D,
@@ -15,102 +13,23 @@ import {
   getFreeRoamShape,
   getUnifiedMesh,
   shapeCenterDist,
-  strokePointTo3D,
   volume3DToFaceLocal,
 } from '../shared/free-roam-math.js';
 import { fetchVolumeBatch } from './net.js';
+import { decodeFaceStrokes, decodeVolumeStroke, paintVolume } from './volume-strokes.js';
 import { formatFaceLabel, solidDisplayName } from './solid-state.js';
 
 const SNAP_ANIM_MS = 280;
-const BRUSH_ALPHA = Object.freeze({
-  highlighter: 0.36,
-  watercolor: 0.56,
-  marker: 0.86,
-  charcoal: 0.78,
-  chalk: 0.72,
-  pencil: 0.8,
-  spray: 0.62,
-  stipple: 0.72,
-});
-
+const FETCH_RETRY_MS = 1500;
+// While the view moves on a device that cannot keep up, strokes are painted at a lower resolution
+// and specks are skipped. A still view is always repainted at full quality.
+const DETAIL_LEVELS = [{ scale: 1, minPx: 1.2 }, { scale: 0.66, minPx: 4 }, { scale: 0.45, minPx: 9 }];
+const SLOW_FRAME_MS = 24;
+const SLOW_FRAMES_TO_DROP = 2;
+const FAST_FRAMES_TO_RAISE = 90;
 function easeOutCubic(t) {
   const u = Math.max(0, Math.min(1, t));
   return 1 - (1 - u) ** 3;
-}
-
-function decodeVolumeStroke(raw, face, centerDist, endZ = null) {
-  const reach = BRUSH_META_MAP[raw.brush]?.reach ?? 0.8;
-  const dec = decodeRelativeCompact(raw.ptsBytes || raw.pts, raw.ox, raw.oy, raw.q, raw.width, reach);
-  const drawZ = Math.log2(drawZoomFromQ(raw.q));
-  const targetEndZ = endZ != null ? endZ : drawZ;
-  const rel = dec.relPts;
-  const n = dec.count;
-  // Subsample long polylines cleanly to <= 36 3D points for 60 fps perspective projection
-  const stride = n > 36 ? Math.ceil(n / 36) : 1;
-  const outCount = stride === 1 ? n : Math.ceil((n - 1) / stride) + 1;
-  const p3 = new Float32Array(outCount * 3);
-  const denom = Math.max(1, n - 1);
-  let cx = 0, cy = 0, cz = 0;
-  let k = 0;
-  for (let i = 0; i < n; i += stride) {
-    const j = i * 3;
-    const zAt = drawZ + (targetEndZ - drawZ) * (i / denom);
-    const pt = strokePointTo3D(face, raw.ox + rel[j], raw.oy + rel[j + 1], zAt, centerDist);
-    p3[k * 3] = pt[0]; p3[k * 3 + 1] = pt[1]; p3[k * 3 + 2] = pt[2];
-    cx += pt[0]; cy += pt[1]; cz += pt[2];
-    k++;
-  }
-  if (stride > 1 && (n - 1) % stride !== 0) {
-    const j = (n - 1) * 3;
-    const pt = strokePointTo3D(face, raw.ox + rel[j], raw.oy + rel[j + 1], targetEndZ, centerDist);
-    p3[k * 3] = pt[0]; p3[k * 3 + 1] = pt[1]; p3[k * 3 + 2] = pt[2];
-    cx += pt[0]; cy += pt[1]; cz += pt[2];
-    k++;
-  }
-  const endIdx = (n - 1) * 3;
-  const inv = k > 0 ? 1 / k : 1;
-  return {
-    id: raw.id,
-    faceIndex: face.index,
-    brush: raw.brush,
-    color: raw.color,
-    opacity: Math.max(0.05, Math.min(1, (raw.opacity ?? 1) * (BRUSH_ALPHA[raw.brush] ?? 1))),
-    width3D: Math.max(1e-5, raw.width / VOLUME_WORLD_UNIT),
-    worldWidth: raw.width,
-    ox: raw.ox,
-    oy: raw.oy,
-    ex: n > 0 ? raw.ox + rel[endIdx] : raw.ox,
-    ey: n > 0 ? raw.oy + rel[endIdx + 1] : raw.oy,
-    drawZ,
-    t: raw.t ?? null,
-    f: raw.f || 0,
-    p3: k === outCount ? p3 : p3.subarray(0, k * 3),
-    count: k,
-    cx: cx * inv,
-    cy: cy * inv,
-    cz: cz * inv,
-  };
-}
-
-// Smoothly connect consecutive Z-axis slices on a face into continuous tapering 3D radial curves
-function decodeVolumeStrokesForFace(rawStrokes, face, centerDist) {
-  const n = rawStrokes.length;
-  const decoded = new Array(n);
-  for (let i = 0; i < n; i++) {
-    decoded[i] = decodeVolumeStroke(rawStrokes[i], face, centerDist);
-  }
-  for (let i = 0; i + 1 < n; i++) {
-    const a = decoded[i];
-    const b = decoded[i + 1];
-    if (a.brush !== b.brush || a.color !== b.color) continue;
-    const dz = Math.abs(b.drawZ - a.drawZ);
-    if (dz < 0.06 || dz > 1.2) continue;
-    const tol = Math.max(a.worldWidth, b.worldWidth) * 3.0;
-    if (Math.hypot(b.ox - a.ex, b.oy - a.ey) > tol) continue;
-    // Re-project slice `a` ramping smoothly along the Z-axis right into slice `b`'s radial depth!
-    decoded[i] = decodeVolumeStroke(rawStrokes[i], face, centerDist, b.drawZ);
-  }
-  return decoded;
 }
 
 export function createFreeRoamView({ stageEl, camera, renderer, solidState, onExit, onLandAt }) {
@@ -133,6 +52,17 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
   let lastFetchKey = '';
   let volumeAbort = null;
   let showGuides = true;
+  let wholePlanes = false; // true: also show art lying beyond the outline of its own face
+  let lateEvents = [];     // live changes that arrive while strokes are still loading
+  let retryTimer = 0;
+  let settleTimer = 0;
+  let detailLevel = 0;
+  let slowFrames = 0;
+  let fastFrames = 0;
+  let coarseCanvas = null;
+  let backdrop = null;
+  let lastFrameAt = 0;
+  let lastView = null;
 
   // Non-overlapping bottom HUD bar while 3D Volume Roam is active
   let hudEl = null;
@@ -141,6 +71,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
   let snapBtn = null;
   let nextFaceBtn = null;
   let guidesBtn = null;
+  let planesBtn = null;
   let landBtn = null;
 
   function ensureHud() {
@@ -205,6 +136,13 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       renderer.scheduleDraw();
     });
 
+    planesBtn = document.createElement('button');
+    planesBtn.type = 'button';
+    planesBtn.className = 'tb-btn roam-btn';
+    planesBtn.textContent = 'Past Edges';
+    planesBtn.title = 'Also show art that lies past the edges of each face (P)';
+    planesBtn.addEventListener('click', () => toggleWholePlanes());
+
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'tb-btn roam-btn';
@@ -232,7 +170,19 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     exitBtn.title = 'Exit 3D Free Roam (Esc)';
     exitBtn.addEventListener('click', () => exit());
 
-    hudEl.append(infoEl, prevFaceBtn, snapBtn, nextFaceBtn, zoomOutBtn, zoomInBtn, guidesBtn, resetBtn, landBtn, exitBtn);
+    const group = (...els) => {
+      const g = document.createElement('span');
+      g.className = 'roam-group';
+      g.append(...els);
+      return g;
+    };
+    hudEl.append(
+      infoEl,
+      group(prevFaceBtn, snapBtn, nextFaceBtn),
+      group(zoomOutBtn, zoomInBtn),
+      group(guidesBtn, planesBtn, resetBtn),
+      group(landBtn, exitBtn),
+    );
     document.body.appendChild(hudEl);
   }
 
@@ -248,21 +198,31 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     nextFaceBtn.classList.toggle('hidden', !multiFace);
     if (snappedFace >= 0) {
       const fLbl = solidState.solid !== 'flat' ? formatFaceLabel(solidState.solid, snappedFace) : 'Origin';
-      infoEl.textContent = `Snapped · ${fLbl} Only · ${zTag}`;
-      snapBtn.textContent = 'All Faces (F)';
+      infoEl.textContent = `${fLbl} only · ${zTag}`;
+      snapBtn.textContent = 'All Faces';
       snapBtn.classList.add('active', 'snap-active');
       snapBtn.setAttribute('aria-pressed', 'true');
     } else {
-      const hoverLbl = hoveredFace >= 0 && solidState.solid !== 'flat'
-        ? ` · ${formatFaceLabel(solidState.solid, hoveredFace)}`
-        : '';
-      infoEl.textContent = `3D Volume · ${shapeLabel}${hoverLbl} · ${zTag}`;
-      snapBtn.textContent = 'Snap Face (F)';
+      const faceLbl = hoveredFace >= 0 && solidState.solid !== 'flat'
+        ? formatFaceLabel(solidState.solid, hoveredFace)
+        : shapeLabel;
+      infoEl.textContent = `${faceLbl} · ${zTag}`;
+      snapBtn.textContent = 'Snap Face';
       snapBtn.classList.remove('active', 'snap-active');
       snapBtn.setAttribute('aria-pressed', 'false');
     }
-    guidesBtn.textContent = showGuides ? 'Grid: On' : 'Grid: Off';
+    guidesBtn.textContent = 'Grid';
     guidesBtn.classList.toggle('active', showGuides);
+    guidesBtn.setAttribute('aria-pressed', String(showGuides));
+    planesBtn.classList.toggle('active', wholePlanes);
+    planesBtn.setAttribute('aria-pressed', String(wholePlanes));
+    planesBtn.disabled = snappedFace >= 0 || !multiFace;
+  }
+
+  function toggleWholePlanes() {
+    wholePlanes = !wholePlanes;
+    syncHud();
+    renderer.scheduleDraw(true);
   }
 
   function recomputeTransforms() {
@@ -337,7 +297,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     const qz = Math.round(zCam * 2) * 0.5;
     const piv = roamCam.state.pivot;
     const baseR = shapeCenterDist(shapeObj);
-    const step = Math.max(0.5, 180 / (2 ** qz));
+    const step = 180 / (2 ** qz);
 
     const items = [];
     const keyParts = [];
@@ -365,20 +325,35 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
 
     fetchVolumeBatch(items, volumeAbort.signal).then((res) => {
       volumeInflight = false;
-      if (!active || !shapeObj || shapeObj.name !== mySolid || !res || !res.ok || !Array.isArray(res.data)) return;
+      const late = lateEvents;
+      lateEvents = [];
+      if (!active || !shapeObj || shapeObj.name !== mySolid) return;
+      if (!res || !res.ok || !Array.isArray(res.data)) { retryFetchSoon(); return; }
       for (let i = 0; i < res.data.length; i++) {
         const entry = res.data[i];
         const fi = entry.key;
         const face = myFaces[fi];
         if (!face || !entry.tile) continue;
         const rawStrokes = entry.tile.strokes || [];
-        const decoded = decodeVolumeStrokesForFace(rawStrokes, face, myCenterDist);
+        const decoded = decodeFaceStrokes(rawStrokes, face, myCenterDist);
         faceVolumes.set(fi, { sheetId: solidState.sheetIdFor(mySolid, fi), strokes: decoded });
       }
+      for (const [type, sid, p] of late) applyLiveEvent(type, sid, p);
       renderer.scheduleDraw();
-    }).catch(() => {
+    }).catch((err) => {
+      if (err && err.name === 'AbortError') return;
       volumeInflight = false;
+      retryFetchSoon();
     });
+  }
+
+  function retryFetchSoon() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      if (!active) return;
+      lastFetchKey = '';
+      renderer.scheduleDraw();
+    }, FETCH_RETRY_MS);
   }
 
   function drawShellWireframe(ctx, scale, vw, vh, M, strokeStyle, lineWidth, onlyFace = -1) {
@@ -421,6 +396,93 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     }
     ctx.stroke();
     ctx.restore();
+  }
+
+  // One tinted sheet per face of a shell: the far walls are darker, so the solid reads as a solid.
+  function collectShellPanels(out, shell, solidity, view) {
+    const scale = 2 ** (-shell);
+    const { M, pos, near, fLen, halfW, halfH } = view;
+    for (let fi = 0; fi < shapeObj.faces.length; fi++) {
+      const pts = [];
+      let vzSum = 0;
+      for (const vi of meshObj.faceVerts[fi]) {
+        const v = meshObj.verts3D[vi];
+        const p = roamCam.worldToView([v[0] * scale, v[1] * scale, v[2] * scale], M);
+        if (p[2] < near) { pts.length = 0; break; }
+        vzSum += p[2];
+        pts.push([halfW + (p[0] / p[2]) * fLen, halfH + (p[1] / p[2]) * fLen]);
+      }
+      if (pts.length < 3) continue;
+      const { n, c } = shapeObj.faces[fi];
+      const away = n[0] * (c[0] * scale - pos[0]) + n[1] * (c[1] * scale - pos[1]) + n[2] * (c[2] * scale - pos[2]) > 0;
+      const light = 0.5 + 0.5 * (-0.35 * n[0] - 0.8 * n[1] - 0.45 * n[2]);
+      const alpha = solidity * (away ? 0.2 - 0.12 * light : 0.05);
+      const fill = away ? `rgba(51, 65, 120, ${alpha.toFixed(3)})` : `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+      out.push({
+        vz: vzSum / pts.length,
+        paint(ctx) {
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = fill;
+          ctx.beginPath();
+          for (const [x, y] of pts) ctx.lineTo(x, y);
+          ctx.closePath();
+          ctx.fill();
+        },
+      });
+    }
+  }
+
+  function chooseDetail(now, M, camDist) {
+    const pos = roamCam.state.pos;
+    const moving = Boolean(lastView) && (lastView.camDist !== camDist
+      || lastView.M.some((v, i) => v !== M[i]) || lastView.pos.some((v, i) => v !== pos[i]));
+    const gap = now - lastFrameAt;
+    lastFrameAt = now;
+    lastView = { M: [...M], pos: [...pos], camDist };
+    if (!moving) { slowFrames = 0; return DETAIL_LEVELS[0]; }
+    if (gap > SLOW_FRAME_MS && gap < 400) { slowFrames++; fastFrames = 0; } else { slowFrames = 0; fastFrames++; }
+    if (slowFrames >= SLOW_FRAMES_TO_DROP && detailLevel < DETAIL_LEVELS.length - 1) {
+      detailLevel++;
+      slowFrames = 0;
+    } else if (fastFrames >= FAST_FRAMES_TO_RAISE && detailLevel > 0) {
+      detailLevel--;
+      fastFrames = 0;
+    }
+    return DETAIL_LEVELS[detailLevel];
+  }
+
+  // The backdrop never changes, so its gradient is painted once per window size.
+  function paintBackdrop(ctx, vw, vh) {
+    if (!backdrop || backdrop.width !== Math.ceil(vw) || backdrop.height !== Math.ceil(vh)) {
+      backdrop = document.createElement('canvas');
+      backdrop.width = Math.ceil(vw);
+      backdrop.height = Math.ceil(vh);
+      const bctx = backdrop.getContext('2d');
+      const grad = bctx.createRadialGradient(vw * 0.5, vh * 0.5, 20, vw * 0.5, vh * 0.5, Math.max(vw, vh) * 0.78);
+      grad.addColorStop(0, '#f8fafc');
+      grad.addColorStop(0.62, '#eef3fa');
+      grad.addColorStop(1, '#dce5f4');
+      bctx.fillStyle = grad;
+      bctx.fillRect(0, 0, backdrop.width, backdrop.height);
+    }
+    ctx.drawImage(backdrop, 0, 0, vw, vh);
+  }
+
+  function beginCoarseLayer(vw, vh, scale) {
+    if (!coarseCanvas) coarseCanvas = document.createElement('canvas');
+    const w = Math.ceil(vw * scale);
+    const h = Math.ceil(vh * scale);
+    if (coarseCanvas.width !== w || coarseCanvas.height !== h) { coarseCanvas.width = w; coarseCanvas.height = h; }
+    const lctx = coarseCanvas.getContext('2d');
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.clearRect(0, 0, w, h);
+    lctx.setTransform(w / vw, 0, 0, h / vh, 0, 0);
+    return lctx;
+  }
+
+  function scheduleSettle() {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => { if (active) renderer.scheduleDraw(true); }, 140);
   }
 
   function draw(ctx, vw, vh, _dpr, now) {
@@ -476,13 +538,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     // Stream multi-scale volume strokes around the camera's current 3D shell
     maybeFetchVolumeStrokes();
 
-    // Clean luminous studio backdrop so BOTH black ink and bright neon strokes read crisply in 3D space
-    const grad = ctx.createRadialGradient(vw * 0.5, vh * 0.5, 20, vw * 0.5, vh * 0.5, Math.max(vw, vh) * 0.78);
-    grad.addColorStop(0, '#f8fafc');
-    grad.addColorStop(0.62, '#eef3fa');
-    grad.addColorStop(1, '#dce5f4');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, vw, vh);
+    // Light backdrop, so both black ink and bright neon read clearly.
+    paintBackdrop(ctx, vw, vh);
 
     const M = roamCam.viewMatrix();
     const near = roamCam.getNear();
@@ -491,135 +548,44 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     const fLen = (Math.min(vw, vh) * 0.5) / Math.tan((roamCam.state.fovDeg * Math.PI) / 360);
     const halfW = vw * 0.5;
     const halfH = vh * 0.5;
-    const camPos = roamCam.state.pos;
 
-    // 1. Draw concentric nested polyhedral shell wireframes & Origin plane guide
+    const view = { M, pos: roamCam.state.pos, near, fLen, halfW, halfH, vw, vh, camDist, zCam };
+
+    // 1. Outlines of the nested shells. They cross-fade as you zoom, so the cage never jumps.
+    const panels = [];
     if (showGuides) {
-      const zInt = Math.round(zCam);
       if (snappedFace >= 0) {
-        // When snapped, highlight ONLY the snapped face frame cleanly
-        drawShellWireframe(ctx, 2 ** (-zInt), vw, vh, M, 'rgba(14, 165, 233, 0.52)', 1.6, snappedFace);
+        drawShellWireframe(ctx, 2 ** (-Math.round(zCam)), vw, vh, M, 'rgba(14, 165, 233, 0.52)', 1.6, snappedFace);
       } else {
-        // Nested concentric polyhedra: outer shell -> active shell -> inner core toward center (0,0,0)
-        drawShellWireframe(ctx, 2 ** (-(zInt - 2)), vw, vh, M, 'rgba(100, 116, 139, 0.14)', 1.0);
-        drawShellWireframe(ctx, 2 ** (-(zInt - 1)), vw, vh, M, 'rgba(59, 130, 246, 0.22)', 1.1);
-        drawShellWireframe(ctx, 2 ** (-zInt), vw, vh, M, 'rgba(59, 130, 246, 0.36)', 1.35);
-        drawShellWireframe(ctx, 2 ** (-(zInt + 1)), vw, vh, M, 'rgba(139, 92, 246, 0.26)', 1.0);
-        drawShellWireframe(ctx, 2 ** (-(zInt + 2)), vw, vh, M, 'rgba(139, 92, 246, 0.16)', 0.85);
-        // Subtle Origin plane highlight so users can always spot the shared Origin plane from any shape
-        drawShellWireframe(ctx, 2 ** (-zInt), vw, vh, M, 'rgba(124, 58, 237, 0.52)', 1.8, 0);
-        // Bright core dot at (0, 0, 0) marking the tiny-drawing center of the 3D volume
-        const core = roamCam.projectPoint([0, 0, 0], vw, vh, M);
-        if (core) {
-          ctx.save();
-          ctx.fillStyle = 'rgba(124, 58, 237, 0.48)';
-          ctx.beginPath();
-          ctx.arc(core.sx, core.sy, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+        for (let shell = Math.floor(zCam) - 1; shell <= Math.floor(zCam) + 3; shell++) {
+          const weight = Math.max(0, 1 - Math.abs(shell - zCam) / 2);
+          if (weight <= 0.02) continue;
+          const inner = shell > zCam;
+          drawShellWireframe(ctx, 2 ** (-shell), vw, vh, M,
+            `rgba(${inner ? '124, 58, 237' : '37, 99, 235'}, ${(0.5 * weight * weight).toFixed(3)})`, 1.2);
+          const solidity = Math.max(0, 1 - Math.abs(shell - zCam));
+          if (solidity > 0.02) collectShellPanels(panels, shell, solidity, view);
         }
       }
     }
 
-    // 2. Collect & depth-sort all visible 3D strokes across all intersecting angled planes
-    //    (When snapped to a face, render ONLY that face's drawings!)
-    const drawItems = [];
-    const maxVz = camDist * 14;
-    const minVz = near * 0.25;
-    const m0 = M[0], m1 = M[1], m2 = M[2];
-    const m3 = M[3], m4 = M[4], m5 = M[5];
-    const m6 = M[6], m7 = M[7], m8 = M[8];
-    const cpx = camPos[0], cpy = camPos[1], cpz = camPos[2];
-
-    for (const [fi, vol] of faceVolumes) {
-      const isSnapped = fi === snappedFace;
-      if (snappedFace >= 0 && !isSnapped && otherAlpha <= 0.01) continue;
-      const faceAlpha = snappedFace >= 0 ? (isSnapped ? 1 : otherAlpha) : 1;
-      const list = vol.strokes;
-      for (let i = 0; i < list.length; i++) {
-        const s = list[i];
-        if (nsfwEnabled && s.f > 0) continue;
-        if (maxTimeMs != null && s.t != null && s.t > maxTimeMs) continue;
-        const rx = s.cx - cpx, ry = s.cy - cpy, rz = s.cz - cpz;
-        const vz = m6 * rx + m7 * ry + m8 * rz;
-        if (vz > maxVz || vz < -camDist * 2.5) continue;
-        drawItems.push({ s, vz, faceAlpha });
-      }
+    // 2. Every visible stroke and glass panel, far to near.
+    const detail = chooseDetail(now, M, camDist);
+    const layer = detail.scale < 1 ? beginCoarseLayer(vw, vh, detail.scale) : ctx;
+    paintVolume(layer, faceVolumes, view, {
+      snappedFace,
+      otherAlpha,
+      hideFlagged: nsfwEnabled,
+      maxTimeMs,
+      wholePlanes: wholePlanes || shapeObj.faces.length === 1,
+      singleFace: shapeObj.faces.length === 1,
+      minPx: detail.minPx,
+      panels,
+    });
+    if (layer !== ctx) {
+      ctx.drawImage(coarseCanvas, 0, 0, vw, vh);
+      scheduleSettle();
     }
-
-    drawItems.sort((a, b) => b.vz - a.vz);
-
-    // 3. Project & stroke every 3D polyline with exact near-plane clipping & perspective thickness
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    const margin = 120;
-    for (let i = 0; i < drawItems.length; i++) {
-      const { s, vz, faceAlpha } = drawItems[i];
-      const p3 = s.p3;
-      const cnt = s.count;
-      if (cnt <= 0) continue;
-
-      // Gentle atmospheric fade only for very distant background shells so foreground art stays vivid
-      const depthFade = vz > camDist * 3.5
-        ? Math.max(0.18, 1 - (vz - camDist * 3.5) / (camDist * 10.5))
-        : 1;
-      const alpha = s.opacity * faceAlpha * depthFade;
-      if (alpha <= 0.015) continue;
-
-      const refVz = Math.max(near, vz > minVz ? vz : camDist * 0.5);
-      const lw = Math.max(0.75, Math.min(44, (s.width3D * fLen) / refVz));
-
-      if (cnt === 1) {
-        const rx = p3[0] - cpx, ry = p3[1] - cpy, rz = p3[2] - cpz;
-        const z0 = m6 * rx + m7 * ry + m8 * rz;
-        if (z0 <= near) continue;
-        const sx = halfW + ((m0 * rx + m1 * ry + m2 * rz) / z0) * fLen;
-        const sy = halfH + ((m3 * rx + m4 * ry + m5 * rz) / z0) * fLen;
-        if (sx < -margin || sx > vw + margin || sy < -margin || sy > vh + margin) continue;
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = s.color;
-        ctx.beginPath();
-        ctx.arc(sx, sy, lw * 0.5, 0, Math.PI * 2);
-        ctx.fill();
-        continue;
-      }
-
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = s.color;
-      ctx.lineWidth = lw;
-      ctx.beginPath();
-      let anySeg = false;
-      let ax = p3[0] - cpx, ay = p3[1] - cpy, az = p3[2] - cpz;
-      let va = [m0 * ax + m1 * ay + m2 * az, m3 * ax + m4 * ay + m5 * az, m6 * ax + m7 * ay + m8 * az];
-      let prevDrawn = false;
-      for (let k = 1; k < cnt; k++) {
-        const j = k * 3;
-        const bx = p3[j] - cpx, by = p3[j + 1] - cpy, bz = p3[j + 2] - cpz;
-        const vb = [m0 * bx + m1 * by + m2 * bz, m3 * bx + m4 * by + m5 * bz, m6 * bx + m7 * by + m8 * bz];
-        const cl = clipSegmentNear3D(va, vb, near);
-        if (cl) {
-          const sx0 = halfW + (cl[0][0] / cl[0][2]) * fLen;
-          const sy0 = halfH + (cl[0][1] / cl[0][2]) * fLen;
-          const sx1 = halfW + (cl[1][0] / cl[1][2]) * fLen;
-          const sy1 = halfH + (cl[1][1] / cl[1][2]) * fLen;
-          if (!((sx0 < -margin && sx1 < -margin) || (sx0 > vw + margin && sx1 > vw + margin)
-            || (sy0 < -margin && sy1 < -margin) || (sy0 > vh + margin && sy1 > vh + margin))) {
-            if (!prevDrawn || cl[0] !== va) ctx.moveTo(sx0, sy0);
-            ctx.lineTo(sx1, sy1);
-            anySeg = true;
-            prevDrawn = cl[1] === vb;
-          } else {
-            prevDrawn = false;
-          }
-        } else {
-          prevDrawn = false;
-        }
-        va = vb;
-      }
-      if (anySeg) ctx.stroke();
-    }
-    ctx.restore();
 
     // Subtle center reticle
     ctx.save();
@@ -784,6 +750,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     if (k === '[') { e.preventDefault(); stepSnapFace(-1); return; }
     if (k === ']') { e.preventDefault(); stepSnapFace(1); return; }
     if (k === 'g') { e.preventDefault(); showGuides = !showGuides; syncHud(); renderer.scheduleDraw(); return; }
+    if (k === 'p') { e.preventDefault(); toggleWholePlanes(); return; }
     if (k === 'enter') { e.preventDefault(); landAtCenter(); return; }
     if (['w', 'a', 's', 'd', 'q', 'e', 'c', ' ', '+', '=', '-', '_', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
       e.preventDefault();
@@ -834,10 +801,49 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     dragMode = null;
   }
 
+  function applyLiveEvent(type, sid, p) {
+    let changed = false;
+    for (const [fi, vol] of faceVolumes) {
+      if (vol.sheetId !== sid) continue;
+      const face = shapeObj.faces[fi];
+      if (type === 'stroke' && p && p.stroke && face) {
+        if (vol.strokes.some((s) => s.id === p.stroke.id)) continue; // already in the loaded batch
+        try {
+          vol.strokes.push(decodeVolumeStroke(p.stroke, face, shapeCenterDist(shapeObj)));
+          changed = true;
+        } catch { /* ignore */ }
+      } else if (type === 'remove' && p && Array.isArray(p.ids)) {
+        const drop = new Set(p.ids);
+        vol.strokes = vol.strokes.filter((s) => !drop.has(s.id));
+        changed = true;
+      } else if (type === 'restore' && p && Array.isArray(p.strokes) && face) {
+        const seen = new Set(vol.strokes.map((s) => s.id));
+        for (const raw of p.strokes) {
+          if (!seen.has(raw.id)) {
+            try { vol.strokes.push(decodeVolumeStroke(raw, face, shapeCenterDist(shapeObj))); changed = true; } catch { /* ignore */ }
+          }
+        }
+      } else if (type === 'flags' && p && Array.isArray(p.updates)) {
+        const fm = new Map(p.updates.map((u) => [u.id, u.f || 0]));
+        for (let i = 0; i < vol.strokes.length; i++) {
+          const nf = fm.get(vol.strokes[i].id);
+          if (nf !== undefined) { vol.strokes[i].f = nf; changed = true; }
+        }
+      }
+    }
+    if (changed) renderer.scheduleDraw();
+  }
+
   function clearVolumeCache() {
     if (volumeAbort) { volumeAbort.abort(); volumeAbort = null; }
     volumeInflight = false;
     lastFetchKey = '';
+    lateEvents = [];
+    clearTimeout(retryTimer);
+    clearTimeout(settleTimer);
+    lastView = null;
+    coarseCanvas = null;
+    backdrop = null;
     faceVolumes.clear();
   }
 
@@ -893,35 +899,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     },
     onLiveEvent(type, sid, p) {
       if (!active || !shapeObj) return;
-      let changed = false;
-      for (const [fi, vol] of faceVolumes) {
-        if (vol.sheetId !== sid) continue;
-        const face = shapeObj.faces[fi];
-        if (type === 'stroke' && p && p.stroke && face) {
-          try {
-            vol.strokes.push(decodeVolumeStroke(p.stroke, face, shapeCenterDist(shapeObj)));
-            changed = true;
-          } catch { /* ignore */ }
-        } else if (type === 'remove' && p && Array.isArray(p.ids)) {
-          const drop = new Set(p.ids);
-          vol.strokes = vol.strokes.filter((s) => !drop.has(s.id));
-          changed = true;
-        } else if (type === 'restore' && p && Array.isArray(p.strokes) && face) {
-          const seen = new Set(vol.strokes.map((s) => s.id));
-          for (const raw of p.strokes) {
-            if (!seen.has(raw.id)) {
-              try { vol.strokes.push(decodeVolumeStroke(raw, face, shapeCenterDist(shapeObj))); changed = true; } catch { /* ignore */ }
-            }
-          }
-        } else if (type === 'flags' && p && Array.isArray(p.updates)) {
-          const fm = new Map(p.updates.map((u) => [u.id, u.f || 0]));
-          for (let i = 0; i < vol.strokes.length; i++) {
-            const nf = fm.get(vol.strokes[i].id);
-            if (nf !== undefined) { vol.strokes[i].f = nf; changed = true; }
-          }
-        }
-      }
-      if (changed) renderer.scheduleDraw();
+      if (volumeInflight) lateEvents.push([type, sid, p]);
+      applyLiveEvent(type, sid, p);
     },
     syncSolid() {
       if (!active) return;

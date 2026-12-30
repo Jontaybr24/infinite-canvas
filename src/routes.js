@@ -411,7 +411,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           if (!canvasRow) continue;
           const zc = Math.max(-12, Math.min(12, z));
           const qz = Math.round(zc * 2); // 0.5-zoom cache bucket
-          const step = Math.max(0.5, 180 / (2 ** zc));
+          const step = 180 / (2 ** zc); // same grid as the browser, or deep zooms share a wrong answer
           const rx = Math.round(x / step);
           const ry = Math.round(y / step);
           const revKey = `vb3d${isOrigin ? 'o' : ''}:${canvasRow.rev}`;

@@ -58,6 +58,8 @@
 
 - v0.1.2.4 (Small drawings keep their shape, by Claude Opus 5.6): the zoomed-out shortcut squeezed every stroke under 20 px into 3 points, so letters, flowers and faces turned into dashes, and the stroke store then kept that broken copy after zooming in. New `src/stroke-lod.js` reduces a stroke to within 1/64 of its own size and keeps sharp corners; tiles holding reduced shapes are never marked `complete`; the stroke store swaps in the full stroke when a closer tile brings it; free roam and face snap get full shapes. Brush texture is back from 1.5 px (it had been cut below 6 px, against BLUEPRINT.md). Home view 444 -> 544 KB, no new freezes. Shape button now names every solid. Tests: `test/stroke-lod.test.js`.
 
+- v0.1.2.5 (Readable, faster 3D Free Roam, by Claude Opus 5.6): new `public/js/volume-strokes.js` holds the decoding and painting that was inside `free-roam-3d.js`. The solid now reads as a solid: tinted face panels, paler far side, art past a face's edges hidden (new **Past Edges** button, `P`; the Origin plane always stays visible), and surfaces you have zoomed past dissolve. Curves are smooth instead of cut into 36 straight pieces. Slow devices paint at a lower resolution only while moving. Turning a full dodecahedron in headless Chrome without a GPU: median 50 -> 17 ms (33 ms zoomed out). Fixed: failed loads were never retried; live removals or flags arriving during a load were lost; zoomed in past about 8, different places shared one cached answer. The bar fits one row (three short rows on a phone). Tests: `test/volume-strokes.test.js`.
+
 ## Remaining
 - All blueprint milestones (`BLUEPRINT.md` 1–7, `BLUEPRINT-3D.md` 1–6) and owner features are complete.
 
