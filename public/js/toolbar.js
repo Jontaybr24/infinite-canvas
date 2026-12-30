@@ -1,9 +1,9 @@
 // Slim bottom-center toolbar: 22-brush picker with rendered samples, color/opacity, size, ink level, undo, hand.
 
+import { solidDisplayName } from './solid-state.js';
 import { BRUSHES, BRUSH_FAMILIES, getBrush, makeRng } from '../shared/brushes/index.js';
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 
-const SOLID_NAMES = { flat: 'Flat', cube: 'Cube', oct: 'Octahedron', dodec: 'Dodecahedron', ico: 'Icosahedron' };
 let solidPickerMod = null;
 let colorModsPromise = null;
 let solidModPromise = null;
@@ -262,7 +262,7 @@ export function createToolbar(containerEl, opts) {
     shapeBtn.textContent = '';
     const shapeLbl = document.createElement('span');
     shapeLbl.className = 'shape-btn-lbl';
-    shapeLbl.textContent = SOLID_NAMES[currentSolid] || 'Flat';
+    shapeLbl.textContent = solidDisplayName(currentSolid);
     const svgEl = solidPickerMod ? solidPickerMod.makeSolidSvg(currentSolid, 16) : makeFlatSolidSvg(16);
     shapeBtn.append(svgEl, shapeLbl);
     if (!solidPickerMod && currentSolid !== 'flat') {

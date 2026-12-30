@@ -12,6 +12,8 @@ import { drawStrokeToCtx } from '../shared/brushes/index.js';
 import { traceSmoothPath } from '../shared/brushes/rng.js';
 
 const RECORD_OVERHEAD_BYTES = 160;
+const PLAIN_MAX_EXTENT_PX = 7;
+const PLAIN_MAX_WIDTH_PX = 1.5; // the size BLUEPRINT.md gives for plain lines
 const TINY_BRUSH_ALPHA = Object.freeze({
   highlighter: 0.34,
   watercolor: 0.48,
@@ -251,11 +253,9 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
     opacity *= Math.max(0.05, t * t * (3 - 2 * t));
   }
 
-  // Zoomed-out or hairline strokes: clean curved fast path (zero sub-pixel stipple overhead;
-  // full rich brush texture engages automatically as soon as strokes reach >= 6 px width on screen)
+  // Brush texture cannot be seen at this size: draw a plain curve.
   const useFastPath = clipBounds && (
-    screenExtent < 20.0
-    || (screenWidth < 6.0 && stroke.brush !== 'dotted' && stroke.brush !== 'dashed' && stroke.brush !== 'neon')
+    screenExtent < PLAIN_MAX_EXTENT_PX || screenWidth < PLAIN_MAX_WIDTH_PX
   );
   if (useFastPath) {
     ctx.save();
@@ -279,6 +279,14 @@ export function drawStrokeIntoRect(ctx, stroke, originX, originY, scale, clipBou
     clipBounds,
   );
   return true;
+}
+
+// Size of the point list as the server packed it; 0 when the stroke did not come from the server.
+function packedPointBytes(raw) {
+  if (raw.ptsBytes) return raw.ptsBytes.length;
+  if (typeof raw.pts !== 'string') return 0;
+  const pad = raw.pts.endsWith('==') ? 2 : raw.pts.endsWith('=') ? 1 : 0;
+  return (raw.pts.length * 3) / 4 - pad;
 }
 
 function makeRecord(raw) {
@@ -317,6 +325,7 @@ function makeRecord(raw) {
     cover: raw.cover || null,
     _relPts: relPts,
     _ptCount: ptCount,
+    _packedBytes: raw._relPts || raw._pts ? Infinity : packedPointBytes(raw),
     _bbox: {
       minx: bbox.minx,
       maxx: bbox.maxx,
@@ -342,6 +351,17 @@ export function createStrokeStore() {
       approxBytes += rec._bytes;
       version++;
     } else {
+      // Zoomed-out tiles carry reduced shapes. When a closer tile brings the full one, take it.
+      if (packedPointBytes(rawStroke) > rec._packedBytes) {
+        const full = makeRecord(rawStroke);
+        approxBytes += full._bytes - rec._bytes;
+        rec._relPts = full._relPts;
+        rec._ptCount = full._ptCount;
+        rec._packedBytes = full._packedBytes;
+        rec._bbox = full._bbox;
+        rec._bytes = full._bytes;
+        version++;
+      }
       if (rawStroke.f !== undefined) rec.f = rawStroke.f || 0;
       if (rawStroke.cover && (!rec.cover || rawStroke.cover.fineZ > rec.cover.fineZ)) {
         rec.cover = rawStroke.cover;

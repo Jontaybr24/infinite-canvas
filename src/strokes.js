@@ -335,7 +335,7 @@ export function queryFaceSnap(dbCtx, canvasId, cx, cy, spanW, maxStrokes = 220) 
   if (dbCtx.spatial) {
     const res = dbCtx.spatial.query(
       canvas, minx, maxx, miny, maxy, minExtent, maxStrokes, 0, tileZ,
-      { binary: true, skipEchoes: true, skipCover: true },
+      { binary: true, skipEchoes: true, skipCover: true, fullShape: true },
     );
     return {
       rev: canvas.rev,
@@ -381,7 +381,7 @@ export function queryVolumeShell(dbCtx, canvasId, cx, cy, zCenter, maxStrokes = 
     if (dbCtx.spatial) {
       const res = dbCtx.spatial.query(
         canvas, minx, maxx, miny, maxy, minExtent, b.cap, 0, Math.round(b.z),
-        { binary: true, skipEchoes: true, skipCover: true },
+        { binary: true, skipEchoes: true, skipCover: true, fullShape: true },
       );
       batch = res.payloads;
     } else {

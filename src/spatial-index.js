@@ -1,6 +1,7 @@
 // Per-canvas in-memory extent-tiered spatial index & pre-encoded tile response cache.
 
 import { flagCodeFromRow } from './safety.js';
+import { LOD_MAX_SCREEN_PX, reducePointBytes } from './stroke-lod.js';
 import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-grid.js';
 
 const MAX_INDEXED_STROKES = 500_000;
@@ -12,73 +13,17 @@ const PK_CHUNK_SIZE = 500;
 const GRID_MIN_STROKES = 2048;
 const PREWARM_CHUNK_SIZE = 2000;
 
-// Fast 3-point LOD simplification for sub-8px zoomed-out strokes (preserves curves, shrinks bytes 6-10x).
-function writeZigZagVarint(out, n) {
-  let u = n >= 0 ? n * 2 : (-n) * 2 - 1;
-  while (u >= 0x80) {
-    out.push((u & 0x7f) | 0x80);
-    u = Math.floor(u / 128);
-  }
-  out.push(u & 0x7f);
+// Cached stroke payload; its reduced copy for tiny on-screen sizes is built on first use.
+function makePayloadEntry(raw, pub = null) {
+  return { raw, pub, json: null, tinyRaw: undefined, tinyPtsB64: undefined };
 }
 
-function buildTinyPtsBuf(ptsBuf) {
-  if (!ptsBuf || ptsBuf.length <= 14) return null;
-  const len = ptsBuf.length;
-  let off = 0;
-  let ix = 0, iy = 0, ip = 0;
-  let x0 = 0, y0 = 0, p0 = 128;
-  let xm = 0, ym = 0, pm = 128;
-  let count = 0;
-  const midTarget = Math.max(1, (len / 6) | 0);
-  let capturedMid = false;
-  const readZigZag = () => {
-    if (off >= len) return null;
-    const b0 = ptsBuf[off];
-    if (b0 < 0x80) {
-      off++;
-      return (b0 >>> 1) ^ -(b0 & 1);
-    }
-    let u = 0, shift = 0;
-    while (off < len) {
-      const b = ptsBuf[off++];
-      u += (b & 0x7f) * (2 ** shift);
-      if ((b & 0x80) === 0) return (u % 2 === 0) ? (u / 2) : -((u + 1) / 2);
-      shift += 7;
-      if (shift > 49) return null;
-    }
-    return null;
-  };
-  while (off < len) {
-    const dx = readZigZag();
-    const dy = readZigZag();
-    const dp = readZigZag();
-    if (dx === null || dy === null || dp === null) return null;
-    ix += dx;
-    iy += dy;
-    ip += dp;
-    if (count === 0) { x0 = ix; y0 = iy; p0 = ip; }
-    else if (!capturedMid && count >= midTarget) { xm = ix; ym = iy; pm = ip; capturedMid = true; }
-    count++;
+function tinyRawOf(entry) {
+  if (entry.tinyRaw === undefined) {
+    const ptsBytes = reducePointBytes(entry.raw.ptsBytes);
+    entry.tinyRaw = ptsBytes ? { ...entry.raw, ptsBytes } : null;
   }
-  if (count <= 3 || p0 < 0 || p0 > 255 || ip < 0 || ip > 255) return null;
-  const out = [];
-  writeZigZagVarint(out, x0);
-  writeZigZagVarint(out, y0);
-  writeZigZagVarint(out, p0);
-  if (capturedMid && (xm !== ix || ym !== iy) && (xm !== x0 || ym !== y0)) {
-    writeZigZagVarint(out, xm - x0);
-    writeZigZagVarint(out, ym - y0);
-    writeZigZagVarint(out, pm - p0);
-    writeZigZagVarint(out, ix - xm);
-    writeZigZagVarint(out, iy - ym);
-    writeZigZagVarint(out, ip - pm);
-  } else {
-    writeZigZagVarint(out, ix - x0);
-    writeZigZagVarint(out, iy - y0);
-    writeZigZagVarint(out, ip - p0);
-  }
-  return new Uint8Array(out);
+  return entry.tinyRaw;
 }
 
 function formatRowToRaw(row) {
@@ -122,9 +67,8 @@ function ensurePubEntry(entry) {
 
 function ensureTinyB64(entry) {
   if (entry.tinyPtsB64 === undefined) {
-    entry.tinyPtsB64 = entry.tinyPtsBytes
-      ? Buffer.from(entry.tinyPtsBytes.buffer, entry.tinyPtsBytes.byteOffset, entry.tinyPtsBytes.byteLength).toString('base64')
-      : null;
+    const tiny = tinyRawOf(entry);
+    entry.tinyPtsB64 = tiny ? Buffer.from(tiny.ptsBytes).toString('base64') : null;
   }
   return entry.tinyPtsB64;
 }
@@ -177,15 +121,7 @@ export function createSpatialManager(db, stmts) {
       : (typeof pub.pts === 'string' ? Buffer.from(pub.pts, 'base64') : new Uint8Array(0));
     const raw = { ...pub, ptsBytes };
     delete raw.pts;
-    const tinyPtsBytes = buildTinyPtsBuf(ptsBytes);
-    payloadCache.set(pub.id, {
-      raw,
-      tinyRaw: tinyPtsBytes ? { ...raw, ptsBytes: tinyPtsBytes } : null,
-      pub,
-      json: null,
-      tinyPtsBytes,
-      tinyPtsB64: undefined,
-    });
+    payloadCache.set(pub.id, makePayloadEntry(raw, pub));
     while (payloadCache.size > MAX_PAYLOAD_CACHE) {
       const oldest = payloadCache.keys().next().value;
       payloadCache.delete(oldest);
@@ -759,15 +695,7 @@ export function createSpatialManager(db, stmts) {
       for (let j = 0; j < rows.length; j++) {
         const r = rows[j];
         const raw = formatRowToRaw(r);
-        const tinyPtsBytes = buildTinyPtsBuf(raw.ptsBytes);
-        const entry = {
-          raw,
-          tinyRaw: tinyPtsBytes ? { ...raw, ptsBytes: tinyPtsBytes } : null,
-          pub: null,
-          json: null,
-          tinyPtsBytes,
-          tinyPtsB64: undefined,
-        };
+        const entry = makePayloadEntry(raw);
         if (payloadCache.has(raw.id)) payloadCache.delete(raw.id);
         payloadCache.set(raw.id, entry);
         while (payloadCache.size > MAX_PAYLOAD_CACHE) {
@@ -779,7 +707,9 @@ export function createSpatialManager(db, stmts) {
 
     const payloads = new Array(visLen);
     const payloadJsons = (binary || compact) ? null : new Array(visLen);
-    const tinyThreshold = 20.0 / scale;
+    // `fullShape` callers draw these strokes bigger than the queried scale, so they get every point.
+    const tinyThreshold = qOpts && qOpts.fullShape ? 0 : LOD_MAX_SCREEN_PX / scale;
+    let reduced = false;
     let pLen = 0;
     for (let i = 0; i < visLen; i++) {
       const id = visibleIds[i];
@@ -787,11 +717,14 @@ export function createSpatialManager(db, stmts) {
       if (!entry) continue;
       const cov = coverById.get(id);
       if (binary) {
-        const baseObj = (entry.tinyRaw !== null && visExtents[i] < tinyThreshold) ? entry.tinyRaw : entry.raw;
+        const tiny = visExtents[i] < tinyThreshold ? tinyRawOf(entry) : null;
+        if (tiny) reduced = true;
+        const baseObj = tiny || entry.raw;
         payloads[pLen] = cov ? { ...baseObj, cover: cov } : baseObj;
       } else if (compact) {
         const pub = ensurePubEntry(entry);
-        const tinyB64 = entry.tinyPtsBytes !== null && visExtents[i] < tinyThreshold ? ensureTinyB64(entry) : null;
+        const tinyB64 = visExtents[i] < tinyThreshold ? ensureTinyB64(entry) : null;
+        if (tinyB64) reduced = true;
         if (cov || tinyB64) {
           payloads[pLen] = {
             ...pub,
@@ -823,7 +756,7 @@ export function createSpatialManager(db, stmts) {
       payloads,
       payloadJsons,
       hiddenRows,
-      incomplete: hasMoreHidden || visibleIds.length >= maxStrokes || hiddenRows.length > 0,
+      incomplete: reduced || hasMoreHidden || visibleIds.length >= maxStrokes || hiddenRows.length > 0,
       preformatted: true,
     };
   }
@@ -1159,12 +1092,7 @@ export function createSpatialManager(db, stmts) {
       for (let j = 0; j < rows.length; j++) {
         const r = rows[j];
         const raw = formatRowToRaw(r);
-        const tinyPtsBytes = buildTinyPtsBuf(raw.ptsBytes);
-        const entry = {
-          raw,
-          tinyRaw: tinyPtsBytes ? { ...raw, ptsBytes: tinyPtsBytes } : null,
-          pub: null, json: null, tinyPtsBytes, tinyPtsB64: undefined,
-        };
+        const entry = makePayloadEntry(raw);
         if (payloadCache.has(raw.id)) payloadCache.delete(raw.id);
         payloadCache.set(raw.id, entry);
         while (payloadCache.size > MAX_PAYLOAD_CACHE) payloadCache.delete(payloadCache.keys().next().value);
@@ -1172,10 +1100,11 @@ export function createSpatialManager(db, stmts) {
       }
     }
 
-    const tinyThreshold = 20.0 / scale;
+    const tinyThreshold = LOD_MAX_SCREEN_PX / scale;
     const sharedStrokes = [];
     const sharedMeta = [];
     const sharedIdxById = new Map();
+    const reducedIdx = new Set();
     let macroChecked = 0;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
@@ -1191,8 +1120,10 @@ export function createSpatialManager(db, stmts) {
           cov = getMacroCoverMeta(idx, it);
         }
       }
-      const baseObj = (entry.tinyRaw !== null && it.extent < tinyThreshold) ? entry.tinyRaw : entry.raw;
+      const tiny = it.extent < tinyThreshold ? tinyRawOf(entry) : null;
+      const baseObj = tiny || entry.raw;
       const sIdx = sharedStrokes.length;
+      if (tiny) reducedIdx.add(sIdx);
       sharedStrokes.push(cov ? { ...baseObj, cover: cov } : baseObj);
       sharedMeta.push(it);
       sharedIdxById.set(it.id, sIdx);
@@ -1203,7 +1134,10 @@ export function createSpatialManager(db, stmts) {
       const idList = tileItemIds[t];
       for (let j = 0; j < idList.length; j++) {
         const sIdx = sharedIdxById.get(idList[j]);
-        if (sIdx !== undefined) tb.vis.push(sIdx);
+        if (sIdx === undefined) continue;
+        tb.vis.push(sIdx);
+        // A tile holding reduced shapes must not be reused to build closer-up tiles.
+        if (reducedIdx.has(sIdx)) tb.complete = false;
       }
     }
 
