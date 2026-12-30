@@ -764,3 +764,28 @@ body.mod-theme {
     flex: 1;
   }
 }
+
+/* Anonymous Drawing Stats & Live Unique Painters */
+.stats-panel { display: flex; flex-direction: column; gap: 14px; }
+.stats-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.live-painters-pill {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(52, 211, 153, 0.42);
+}
+.live-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: #34d399;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.9);
+}
+.ink-chart-wrap {
+  background: rgba(4, 8, 22, 0.55); border: 1px solid rgba(125, 211, 252, 0.18);
+  border-radius: 14px; padding: 12px 14px 10px;
+}
+.ink-chart-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 8px; }
+.ink-chart-canvas { width: 100%; height: 156px; display: block; }
+.stats-meta-strip { display: flex; flex-direction: column; gap: 8px; }
+.stats-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.stats-chip {
+  font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.25); color: #bae6fd;
+}

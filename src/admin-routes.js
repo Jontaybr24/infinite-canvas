@@ -14,6 +14,7 @@ import {
   removeStrokes,
   restoreStrokes,
 } from './strokes.js';
+import { computeDrawingStats } from './stats.js';
 import {
   readJsonBody,
   readRawBody,
@@ -175,6 +176,16 @@ export function createAdminHandler({
       const canvases = listAllCanvases(dbCtx, nowMs, limits);
       const openCanvas = canvases.find((c) => c.state === 'open') || null;
       sendJson(req, res, 200, { openCanvas, canvases, strokesToday, serverNow: nowMs });
+      return;
+    }
+
+    if (sub === '/api/stats' && method === 'GET') {
+      const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+      const rawCid = u.searchParams.get('canvasId');
+      const cid = rawCid && /^\d+$/.test(rawCid) ? Number(rawCid) : null;
+      const range = u.searchParams.get('range') || '24h';
+      const stats = computeDrawingStats(dbCtx, events, { canvasId: cid, range, nowMs: nowFn() });
+      sendJson(req, res, 200, stats);
       return;
     }
 

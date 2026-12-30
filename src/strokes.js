@@ -41,7 +41,7 @@ export function formatPublicStroke(row) {
 }
 
 export function addStroke(dbCtx, opts) {
-  const { canvasId, sessionId, ipKey, isMaster, payload, nowMs, config, rateLimiter } = opts;
+  const { canvasId, sessionId, ipKey, painterKey = null, isMaster, payload, nowMs, config, rateLimiter } = opts;
   const limits = config.limits;
 
   if (!isMaster && rateLimiter) {
@@ -175,10 +175,11 @@ export function addStroke(dbCtx, opts) {
 
     if (budgetPlan) commitBudget(dbCtx, budgetPlan);
 
-    const ins = dbCtx.stmts.insertStroke.run(
+    const ins = dbCtx.stmts.insertStrokeWithPainter.run(
       sheet.id,
       sessionId,
       ipKey,
+      painterKey || sessionId,
       parsed.brush,
       parsed.color,
       parsed.opacity,

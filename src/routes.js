@@ -18,6 +18,7 @@ import {
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createFlaggedScanner } from './flagged.js';
+import { createContributorsAnalyzer } from './contributors.js';
 import { createSafetyManager } from './safety.js';
 import {
   acceptsGzip,
@@ -43,6 +44,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
   }
 
   const flaggedScanner = createFlaggedScanner(dbCtx, limits);
+  const contributorsAnalyzer = createContributorsAnalyzer(dbCtx, limits);
 
   const handleAdmin = createAdminHandler({
     dbCtx,
@@ -101,6 +103,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         maybeCheckSchedule();
         const nowMs = nowFn();
         const sessionId = auth.getOrCreateVisitorSession(req, res);
+        auth.getOrCreatePainterKey(req, res);
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
         const row = getLatestCanvas(dbCtx);
@@ -128,6 +131,16 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           ? { minAt: bounds.minAt, maxAt: bounds.maxAt }
           : null;
         sendJson(req, res, 200, { canvas }, { 'Cache-Control': 'no-store' });
+        return;
+      }
+
+      m = pathname.match(/^\/api\/canvases\/(\d+)\/contributors$/);
+      if (m && method === 'GET') {
+        maybeCheckSchedule();
+        const safeParam = url.searchParams.get('safe');
+        const safe = safeParam !== '0' && safeParam !== 'false';
+        const report = contributorsAnalyzer.analyzeCanvas(Number(m[1]), { safe });
+        sendJson(req, res, 200, report, { 'Cache-Control': 'no-store' });
         return;
       }
 
@@ -201,11 +214,13 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         const cid = Number(m[1]);
         const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
         const sessionId = auth.getOrCreateVisitorSession(req, res);
+        const painterKey = auth.getOrCreatePainterKey(req, res);
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
         const result = addStroke(dbCtx, {
           canvasId: cid,
           sessionId,
+          painterKey,
           ipKey,
           isMaster,
           payload: body,
@@ -317,7 +332,8 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         const rawCid = url.searchParams.get('canvas');
         const cid = rawCid && /^\d+$/.test(rawCid) ? Number(rawCid) : null;
         const ipKey = auth.getIpKey(req);
-        const sub = events.subscribe(req, res, cid, ipKey);
+        const painterKey = auth.getOrCreatePainterKey(req, null);
+        const sub = events.subscribe(req, res, cid, ipKey, painterKey);
         if (!sub.ok) {
           sendJson(req, res, sub.status, { error: sub.error });
         }

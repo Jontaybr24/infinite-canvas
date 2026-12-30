@@ -180,9 +180,14 @@ export function openDb(dataDir) {
   if (!strokeCols.has('flag_reason')) db.exec('ALTER TABLE strokes ADD COLUMN flag_reason TEXT');
   if (!strokeCols.has('flag_score')) db.exec('ALTER TABLE strokes ADD COLUMN flag_score REAL');
   if (!strokeCols.has('flag_override')) db.exec('ALTER TABLE strokes ADD COLUMN flag_override TEXT');
+  if (!strokeCols.has('painter_key')) db.exec('ALTER TABLE strokes ADD COLUMN painter_key TEXT');
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_flag
       ON strokes(canvas_id, flag) WHERE removed_at IS NULL AND flag IS NOT NULL
+  `);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_strokes_canvas_painter
+      ON strokes(canvas_id, painter_key) WHERE removed_at IS NULL
   `);
 
   const stmts = {
@@ -267,6 +272,12 @@ export function openDb(dataDir) {
         canvas_id, session_id, ip_key, brush, color, opacity, width, seed,
         ox, oy, q, pts, extent, bytes, ink, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    insertStrokeWithPainter: db.prepare(`
+      INSERT INTO strokes (
+        canvas_id, session_id, ip_key, painter_key, brush, color, opacity, width, seed,
+        ox, oy, q, pts, extent, bytes, ink, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     insertStrokeRt: db.prepare(`
       INSERT INTO strokes_rt (id, minx, maxx, miny, maxy, canvas_id)
@@ -358,6 +369,45 @@ export function openDb(dataDir) {
         AND s.q >= ? AND s.q <= ?
       ORDER BY s.id DESC
       LIMIT 320
+    `),
+    loadCanvasActiveForContributors: db.prepare(`
+      SELECT s.id, s.canvas_id, s.session_id, s.painter_key,
+             s.brush, s.color, s.opacity, s.width, s.seed,
+             s.ox, s.oy, s.q, s.pts, s.ink, s.created_at,
+             s.flag, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ? AND s.removed_at IS NULL
+      ORDER BY s.id ASC
+    `),
+    countTreeUniquePainters: db.prepare(`
+      SELECT COUNT(DISTINCT COALESCE(s.painter_key, s.session_id)) AS cnt
+      FROM strokes s
+      JOIN canvases c ON c.id = s.canvas_id
+      WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
+    `),
+    listRecentActivePainters: db.prepare(`
+      SELECT DISTINCT COALESCE(painter_key, session_id) AS pk
+      FROM strokes
+      WHERE created_at >= ? AND removed_at IS NULL
+    `),
+    loadCanvasStatsRows: db.prepare(`
+      SELECT s.id, s.canvas_id, c.face, s.session_id,
+             COALESCE(s.painter_key, s.session_id) AS pk,
+             s.brush, s.ink, s.created_at
+      FROM strokes s
+      JOIN canvases c ON c.id = s.canvas_id
+      WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
+      ORDER BY s.created_at ASC
+    `),
+    loadWindowStatsRows: db.prepare(`
+      SELECT s.canvas_id, s.session_id,
+             COALESCE(s.painter_key, s.session_id) AS pk,
+             s.ink, s.created_at
+      FROM strokes s
+      WHERE s.created_at >= ? AND s.removed_at IS NULL
+      ORDER BY s.created_at ASC
     `),
     loadFlaggedStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,

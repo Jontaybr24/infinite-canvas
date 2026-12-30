@@ -139,9 +139,16 @@ async function loadGallery() {
     title.textContent = c.title;
     const sub = document.createElement('p');
     sub.className = 'gallery-sub';
-    sub.textContent = `${formatDateRange(c)} \u00b7 ${formatMarks(c.strokeCount)}`;
+    const artistsTxt = c.artistCount > 0 ? ` \u00b7 ${c.artistCount} ${c.artistCount === 1 ? 'artist' : 'artists'}` : '';
+    sub.textContent = `${formatDateRange(c)} \u00b7 ${formatMarks(c.strokeCount)}${artistsTxt}`;
 
-    meta.append(title, sub);
+    const contribLink = document.createElement('a');
+    contribLink.className = 'gallery-contrib-link';
+    contribLink.href = `/gallery/${c.id}?contributors=1`;
+    contribLink.textContent = 'View Contributors \u2192';
+    contribLink.addEventListener('click', (e) => e.stopPropagation());
+
+    meta.append(title, sub, contribLink);
     link.append(preview, meta);
     listEl.appendChild(link);
 

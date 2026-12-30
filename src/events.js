@@ -33,7 +33,7 @@ export function createEventHub(limits, resolveRootId = null) {
     else byIp.set(client.ipKey, count);
   }
 
-  function subscribe(req, res, canvasId, ipKey) {
+  function subscribe(req, res, canvasId, ipKey, painterKey = null) {
     if (clients.size >= limits.SSE_MAX_TOTAL) {
       return { ok: false, status: 503, error: 'Too many connections' };
     }
@@ -53,7 +53,7 @@ export function createEventHub(limits, resolveRootId = null) {
     res.write(': connected\n\n');
 
     const rootId = toRootId(canvasId);
-    const client = { res, canvasId: rootId, ipKey };
+    const client = { res, canvasId: rootId, ipKey, painterKey: painterKey || ipKey };
     clients.add(client);
     byIp.set(ipKey, ipCount + 1);
     if (rootId != null) {
@@ -105,11 +105,22 @@ export function createEventHub(limits, resolveRootId = null) {
     }
   }
 
+  function getConnectedPainterKeys(rootCanvasId = null) {
+    const keys = new Set();
+    const src = rootCanvasId != null ? byCanvas.get(toRootId(rootCanvasId)) : clients;
+    if (!src) return keys;
+    for (const c of src) {
+      if (c.painterKey) keys.add(c.painterKey);
+    }
+    return keys;
+  }
+
   return {
     subscribe,
     emit,
     broadcast,
     closeAll,
+    getConnectedPainterKeys,
     get size() { return clients.size; },
   };
 }

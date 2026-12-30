@@ -1,6 +1,7 @@
 // Moderator Dashboard (/mod) — read-only canvas overview, Flagged/Hate review panel, and moderation links.
 
 import { createFlaggedPanel } from './flagged-panel.js';
+import { createStatsPanel } from './stats-panel.js';
 
 const identityEl = document.getElementById('mod-identity');
 const statusBanner = document.getElementById('status-banner');
@@ -9,6 +10,7 @@ const rowsEl = document.getElementById('canvas-rows');
 const canvasCountEl = document.getElementById('canvas-count');
 const canvasSelect = document.getElementById('flagged-canvas-select');
 const flaggedMount = document.getElementById('mod-flagged-panel');
+const statsMount = document.getElementById('mod-stats-panel');
 const logoutBtn = document.getElementById('mod-logout-btn');
 
 async function api(url, method = 'GET', body) {
@@ -39,6 +41,7 @@ const flaggedPanel = createFlaggedPanel(flaggedMount, {
   portalBase: '/mod',
   canDelete: false,
 });
+const statsPanel = statsMount ? createStatsPanel(statsMount, { portalBase: '/mod' }) : null;
 
 let allCanvases = [];
 
@@ -68,6 +71,9 @@ async function refresh() {
   const targetCanvas = allCanvases.find((c) => c.id === Number(canvasSelect.value)) || allCanvases[0];
   if (targetCanvas) {
     flaggedPanel.setCanvas(targetCanvas.id, targetCanvas.title);
+    if (statsPanel) statsPanel.setCanvas(targetCanvas.id);
+  } else if (statsPanel) {
+    statsPanel.setCanvas(null);
   }
 
   rowsEl.textContent = '';
@@ -107,7 +113,10 @@ async function refresh() {
 
 canvasSelect.addEventListener('change', () => {
   const c = allCanvases.find((x) => x.id === Number(canvasSelect.value));
-  if (c) flaggedPanel.setCanvas(c.id, c.title);
+  if (c) {
+    flaggedPanel.setCanvas(c.id, c.title);
+    if (statsPanel) statsPanel.setCanvas(c.id);
+  }
 });
 
 logoutBtn.addEventListener('click', async () => {

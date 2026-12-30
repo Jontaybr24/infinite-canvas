@@ -213,6 +213,26 @@ export function createAuth(config, nowFn) {
     return id;
   }
 
+  function getOrCreatePainterKey(req, res) {
+    const cookies = parseCookies(req);
+    let pid = verifySignedSession(cookies.pid, secret);
+    if (!pid && res) {
+      pid = crypto.randomBytes(16).toString('hex');
+      const sig = signSessionId(pid, secret);
+      const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
+      appendSetCookie(
+        res,
+        `pid=${pid}.${sig}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000${secure}`,
+      );
+    }
+    if (!pid) {
+      const sid = verifySignedSession(cookies.sid, secret);
+      if (sid) return crypto.createHmac('sha256', secret).update(`sess:${sid}`).digest('hex').slice(0, 32);
+      return null;
+    }
+    return crypto.createHmac('sha256', secret).update(`painter:${pid}`).digest('hex').slice(0, 32);
+  }
+
   function isMaster(req) {
     if (!masterEnabled) return false;
     const cookies = parseCookies(req);
@@ -404,6 +424,7 @@ export function createAuth(config, nowFn) {
       return hashIp(getClientIp(req, config.trustProxy), secret);
     },
     getOrCreateVisitorSession,
+    getOrCreatePainterKey,
     isMaster,
     attemptMasterLogin,
     logoutMaster,

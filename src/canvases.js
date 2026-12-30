@@ -72,7 +72,12 @@ export function getRootCanvasById(dbCtx, id) {
 }
 
 export function listClosedCanvases(dbCtx, nowMs, limits) {
-  return dbCtx.stmts.listClosedCanvases.all().map((r) => formatRootCanvas(dbCtx, r, nowMs, limits));
+  return dbCtx.stmts.listClosedCanvases.all().map((r) => {
+    const out = formatRootCanvas(dbCtx, r, nowMs, limits);
+    const cnt = dbCtx.stmts.countTreeUniquePainters.get(r.id, r.id);
+    out.artistCount = cnt ? Number(cnt.cnt) : 0;
+    return out;
+  });
 }
 
 export function listAllCanvases(dbCtx, nowMs, limits) {

@@ -10,6 +10,7 @@ import { createTimeBar } from './time-bar.js';
 import { createSolidState, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
 import { makeSolidSvg, renderSolidPickerPanel } from './solid-picker.js';
 import { createSolidController } from './solid-controller.js';
+import { createContributorsPanel } from './contributors-panel.js';
 import { connectEvents, fetchCanvas } from './net.js';
 
 const stageEl = document.getElementById('stage');
@@ -21,6 +22,10 @@ const galleryLink = document.getElementById('gallery-link');
 const liveLink = document.getElementById('live-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
 const timeBarWrap = document.getElementById('time-bar-wrap');
+const contribBtn = document.getElementById('contributors-toggle');
+const contribDrawer = document.getElementById('contributors-drawer');
+const contribClose = document.getElementById('contributors-close');
+const contribBody = document.getElementById('contributors-body');
 
 const match = window.location.pathname.match(/\/(\d+)$/);
 const canvasId = match ? Number(match[1]) : null;
@@ -33,6 +38,7 @@ if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoord
 const renderer = createRenderer(stageEl, camera);
 
 let solidCtrl = null;
+let contribPanel = null;
 let shapeBtn = null;
 let shapePop = null;
 let shapeOpen = false;
@@ -102,6 +108,7 @@ if (topNav) {
 const nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
   if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
+  if (contribPanel) contribPanel.setSafeMode(enabled);
 });
 
 const coordsHud = coordsWrap
@@ -172,6 +179,8 @@ function updateContrast() {
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkRight);
   if (liveLink) liveLink.classList.toggle('on-dark', darkRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkRight);
+  if (contribBtn) contribBtn.classList.toggle('on-dark', darkRight);
+  if (contribDrawer) contribDrawer.classList.toggle('on-dark', darkRight);
 }
 
 renderer.setContrastHandler(updateContrast);
@@ -222,6 +231,29 @@ async function init() {
   if (solidCtrl) solidCtrl.syncRootCanvas();
   renderer.setCanvasId(solidState.activeSheetId());
   if (timeBar) timeBar.setTimeRange(c.timeRange || null);
+  if (contribBtn && contribDrawer && contribBody) {
+    contribPanel = createContributorsPanel(contribDrawer, contribBody, {
+      onJump(target) {
+        jumpTo(target);
+        if (window.innerWidth <= 720) {
+          contribPanel.close();
+          contribBtn.setAttribute('aria-pressed', 'false');
+          contribBtn.classList.remove('active');
+        }
+      },
+    });
+    contribPanel.setSafeMode(nsfwCtl.isEnabled());
+    contribPanel.setCanvas(c.id);
+    const setContribOpen = (open) => {
+      if (open) contribPanel.open();
+      else contribPanel.close();
+      contribBtn.setAttribute('aria-pressed', String(open));
+      contribBtn.classList.toggle('active', open);
+    };
+    contribBtn.addEventListener('click', () => setContribOpen(contribDrawer.classList.contains('hidden')));
+    if (contribClose) contribClose.addEventListener('click', () => setContribOpen(false));
+    if (new URLSearchParams(window.location.search).get('contributors') === '1') setContribOpen(true);
+  }
   syncShapeBtn();
   if (coordsHud) coordsHud.sync();
   updateContrast();

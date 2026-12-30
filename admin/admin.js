@@ -1,6 +1,7 @@
 // Master Mission Control logic (served only to authenticated master at /master or /admin).
 
 import { createFlaggedPanel } from './flagged-panel.js';
+import { createStatsPanel } from './stats-panel.js';
 
 const PORTAL_BASE = window.location.pathname.startsWith('/master') ? '/master' : '/admin';
 
@@ -32,6 +33,7 @@ const canvasCountEl = document.getElementById('canvas-count');
 const logoutBtn = document.getElementById('logout-btn');
 const flaggedCanvasSelect = document.getElementById('flagged-canvas-select');
 const flaggedMount = document.getElementById('master-flagged-panel');
+const statsMount = document.getElementById('master-stats-panel');
 const modInviteForm = document.getElementById('mod-invite-form');
 const modInviteLabel = document.getElementById('mod-invite-label');
 const modInviteOutput = document.getElementById('mod-invite-output');
@@ -56,6 +58,7 @@ const flaggedPanel = flaggedMount
     },
   })
   : null;
+const statsPanel = statsMount ? createStatsPanel(statsMount, { portalBase: PORTAL_BASE }) : null;
 
 async function api(url, method = 'GET', body) {
   const headers = {};
@@ -248,7 +251,12 @@ async function refresh() {
       flaggedCanvasSelect.appendChild(opt);
     }
     const sel = canvases.find((c) => c.id === Number(flaggedCanvasSelect.value)) || canvases[0];
-    if (sel) flaggedPanel.setCanvas(sel.id, sel.title);
+    if (sel) {
+      flaggedPanel.setCanvas(sel.id, sel.title);
+      if (statsPanel) statsPanel.setCanvas(sel.id);
+    } else if (statsPanel) {
+      statsPanel.setCanvas(null);
+    }
   }
 
   if (openCanvas) {
@@ -412,7 +420,10 @@ closeNowBtn.addEventListener('click', async () => {
 if (flaggedCanvasSelect && flaggedPanel) {
   flaggedCanvasSelect.addEventListener('change', () => {
     const c = allCanvases.find((x) => x.id === Number(flaggedCanvasSelect.value));
-    if (c) flaggedPanel.setCanvas(c.id, c.title);
+    if (c) {
+      flaggedPanel.setCanvas(c.id, c.title);
+      if (statsPanel) statsPanel.setCanvas(c.id);
+    }
   });
 }
 
