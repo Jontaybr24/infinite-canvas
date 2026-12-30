@@ -1,92 +1,58 @@
 // Direct binary face-overview texture cache shared by solid-view and free-roam-3d.
-// Batches all newly visible faces into ONE binary /api/face-batch request, decodes zero-copy
-// relative strokes once per face, and paints onto fixed per-solid mip canvases (256-384 px)
-// with a fast polyline renderer (40x+ faster than spawning 46 full tileStores).
+// Asks for all newly visible faces in ONE binary /api/face-batch request, decodes each stroke once,
+// and paints every face onto its own small canvas. The hero face (the one the person came from) gets
+// a big canvas and many more strokes, so lifting shows the same picture as the flat view.
 import { backgroundAt } from '../shared/background.js';
 import { decodeRelativeCompact } from '../shared/codec.js';
 import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
 import { fetchFaceBatch } from './net.js';
+import { drawStrokeIntoRect } from './stroke-store.js';
 
 const MAX_BYTES = 38 * 1024 * 1024;
 const MAX_CACHED_SHEETS = 56;
+const HERO_SIDE_PX = 1024;
+const PAINT_BUDGET_MS = 7;
+const STROKES_PER_CLOCK_CHECK = 12;
 const FREE_MS = 30_000;
 const BG_N = 8;
-const FACE_ALPHA = Object.freeze({
-  highlighter: 0.36,
-  watercolor: 0.52,
-  marker: 0.84,
-  charcoal: 0.74,
-  chalk: 0.68,
-  pencil: 0.76,
-  spray: 0.58,
-  stipple: 0.68,
-});
-
-function pickFaceSide(solidObj) {
+function pickFaceSide(solidObj, hero) {
+  if (hero) return HERO_SIDE_PX;
   const cnt = solidObj && solidObj.faces ? solidObj.faces.length : 1;
-  if (cnt >= 16) return 256;
-  if (cnt >= 8) return 320;
-  return 384;
+  if (cnt >= 16) return 320;
+  if (cnt >= 8) return 384;
+  return 512;
 }
 
+// Same record shape as the flat view's stroke store, so both use one painter and one set of brushes.
 function decodeFaceStroke(raw) {
   const reach = BRUSH_META_MAP[raw.brush]?.reach ?? 0.8;
   const dec = decodeRelativeCompact(raw.ptsBytes || raw.pts, raw.ox, raw.oy, raw.q, raw.width, reach);
+  const { minx, maxx, miny, maxy } = dec.bbox;
   return {
     id: raw.id,
     brush: raw.brush,
     color: raw.color,
     opacity: raw.opacity,
     width: raw.width,
+    seed: raw.seed,
     ox: raw.ox,
     oy: raw.oy,
+    q: raw.q,
     t: raw.t ?? null,
     f: raw.f || 0,
-    relPts: dec.relPts,
-    count: dec.count,
+    _relPts: dec.relPts,
+    _ptCount: dec.count,
+    _bbox: { minx, maxx, miny, maxy, extent: Math.max(maxx - minx, maxy - miny) },
   };
-}
-
-function paintFaceStrokes(ctx, side, cx, cy, effZ, strokes, nsfwEnabled, maxTimeMs) {
-  if (!strokes || strokes.length === 0) return;
-  const originX = cx - (side * 0.5) / effZ;
-  const originY = cy - (side * 0.5) / effZ;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (let i = 0; i < strokes.length; i++) {
-    const s = strokes[i];
-    if (nsfwEnabled && s.f > 0) continue;
-    if (maxTimeMs != null && s.t != null && s.t > maxTimeMs) continue;
-    const n = s.count;
-    if (n <= 0) continue;
-    const rel = s.relPts;
-    const baseDx = s.ox - originX;
-    const baseDy = s.oy - originY;
-    const lw = Math.max(0.75, s.width * effZ);
-    ctx.globalAlpha = Math.max(0.05, Math.min(1, s.opacity * (FACE_ALPHA[s.brush] ?? 1)));
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = lw;
-    ctx.beginPath();
-    const x0 = (baseDx + rel[0]) * effZ;
-    const y0 = (baseDy + rel[1]) * effZ;
-    ctx.moveTo(x0, y0);
-    if (n === 1) {
-      ctx.lineTo(x0 + 0.1, y0 + 0.1);
-    } else {
-      for (let k = 1; k < n; k++) {
-        const j = k * 3;
-        ctx.lineTo((baseDx + rel[j]) * effZ, (baseDy + rel[j + 1]) * effZ);
-      }
-    }
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
 }
 
 export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchFaceBatchFn, makeCanvas }) {
   const faces = new Map();       // `${solidName}:${fi}` -> texture entry
   const snapCache = new Map();   // `${sid}|${snapKey}` -> { sid, strokes, rev, lastUsed }
   const inflightKeys = new Set();
+  let lateEvents = [];           // live changes that arrive while face strokes are loading
+  let job = null;                // the face being painted: { e, canvas, ctx, strokes, next, ... }
+  let workCanvas = null;
   let totalBytes = 0;
   let freeTimer = 0;
   let epoch = 1;
@@ -132,9 +98,47 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     ctx.drawImage(sharedBgCanvas, 0, 0, side, side);
   }
 
-  function snapKeyFor(sid, cx, cy, spanW) {
-    const qStep = Math.max(0.25, spanW * 0.02);
-    return `${sid}|${Math.round(cx / qStep)},${Math.round(cy / qStep)},${Math.round(Math.log2(Math.max(1e-4, spanW)) * 8)}`;
+  function snapKeyFor(sid, cx, cy, spanW, hero) {
+    const qStep = spanW * 0.02;
+    return `${sid}|${hero ? 'h' : 's'}|${Math.round(cx / qStep)},${Math.round(cy / qStep)},${Math.round(Math.log2(Math.max(1e-4, spanW)) * 8)}`;
+  }
+
+  // Faces are painted off screen a few milliseconds at a time and shown only when finished.
+  function startJob(e, cam, zoom, spanW, strokes) {
+    if (!workCanvas) workCanvas = createCanvas(e.side, e.side);
+    if (workCanvas.width !== e.side) { workCanvas.width = e.side; workCanvas.height = e.side; }
+    const ctx = workCanvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    paintFaceBg(ctx, e.side, cam.x, cam.y, zoom, spanW);
+    e.dirty = false;
+    job = {
+      e, ctx, strokes, next: 0, maxTime: maxTimeVal, scale: e.side / spanW, ox: cam.x - spanW / 2, oy: cam.y - spanW / 2,
+      clip: { minx: 0, miny: 0, maxx: e.side, maxy: e.side },
+    };
+  }
+
+  // Returns true when the job is finished (or was thrown away because its face changed).
+  function stepJob(deadline, clock) {
+    const { e, ctx, strokes, scale, ox, oy, clip, maxTime } = job;
+    if (e.dirty || e.side !== workCanvas.width) { e.dirty = true; job = null; return true; }
+    while (job.next < strokes.length) {
+      const end = Math.min(strokes.length, job.next + STROKES_PER_CLOCK_CHECK);
+      for (; job.next < end; job.next++) {
+        const s = strokes[job.next];
+        if (nsfwFlag && s.f > 0) continue;
+        if (maxTime != null && s.t != null && s.t > maxTime) continue;
+        drawStrokeIntoRect(ctx, s, ox, oy, scale, clip);
+      }
+      if (clock() >= deadline && job.next < strokes.length) return false;
+    }
+    e.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    e.ctx.globalAlpha = 1;
+    e.ctx.drawImage(workCanvas, 0, 0);
+    e.painted = true;
+    if (e.redo) { e.redo = false; e.dirty = true; }
+    job = null;
+    return true;
   }
 
   function putSnapCache(sk, sid, strokes, rev, now) {
@@ -151,11 +155,12 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
 
   function prepareVisible(solidObj, vis, solidState, activeCam, rPx, _k, _dpr, now, camOverrides = null) {
     cancelScheduledFree();
-    const side = pickFaceSide(solidObj);
     const keep = new Set(vis);
     const batchItems = [];
     const batchMeta = new Map();
-    let painted = 0;
+    const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const deadline = clock() + PAINT_BUDGET_MS;
+    const waiting = [];
     let more = false;
 
     for (let i = 0; i < vis.length; i++) {
@@ -168,12 +173,23 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
         if (d > polyMaxR) polyMaxR = d;
       }
       const fKey = `${solidObj.name}:${fi}`;
+      const hero = fi === solidState.faceIndex;
+      const side = pickFaceSide(solidObj, hero);
       let e = faces.get(fKey);
+      if (e && e.side !== side) {
+        totalBytes += (side * side - e.side * e.side) * 4;
+        e.canvas.width = side;
+        e.canvas.height = side;
+        e.side = side;
+        e.bytes = side * side * 4;
+        e.painted = false;
+        e.dirty = true;
+      }
       if (!e) {
         const c = createCanvas(side, side);
         e = {
           canvas: c, ctx: c.getContext('2d'), side, bytes: side * side * 4,
-          dirty: true, sheetId: sid, polyMaxR, camKey: '', snapKey: '', epoch: 0, lastUsed: now,
+          dirty: true, painted: false, sheetId: sid, polyMaxR, camKey: '', snapKey: '', epoch: 0, lastUsed: now,
         };
         totalBytes += e.bytes;
         faces.set(fKey, e);
@@ -187,7 +203,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
         || (fi === solidState.faceIndex ? activeCam.getCoords() : solidState.getSavedCamera(solidObj.name, fi));
       const fz = 2 ** camSrc.z;
       const spanW = (2 * polyMaxR * rPx) / fz;
-      const sk = sid != null ? snapKeyFor(sid, camSrc.x, camSrc.y, spanW) : '';
+      const sk = sid != null ? snapKeyFor(sid, camSrc.x, camSrc.y, spanW, hero) : '';
       const ck = `${sk}|${e.side}`;
       if (e.camKey !== ck || e.epoch !== epoch) {
         e.camKey = ck;
@@ -200,22 +216,29 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       if (sk && !cachedSnap && !inflightKeys.has(sk)) {
         inflightKeys.add(sk);
         const key = (nextReqKey++) >>> 0;
-        batchItems.push({ cid: sid, x: camSrc.x, y: camSrc.y, span: spanW, key });
+        batchItems.push({ cid: sid, x: camSrc.x, y: camSrc.y, span: spanW, key, hero });
         batchMeta.set(key, { sk, sid });
       }
 
-      if (e.dirty) {
-        if (painted >= 6) { more = true; continue; }
-        painted++;
-        const effZ = e.side / spanW;
-        e.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (!e.painted) {
         paintFaceBg(e.ctx, e.side, camSrc.x, camSrc.y, fz, spanW);
-        if (cachedSnap) {
-          paintFaceStrokes(e.ctx, e.side, camSrc.x, camSrc.y, effZ, cachedSnap.strokes, nsfwFlag, maxTimeVal);
-        }
-        e.dirty = false;
+        e.painted = true;
+        if (!cachedSnap) e.dirty = false; // marked dirty again when its strokes arrive
       }
+      if (e.dirty) waiting.push({ e, camSrc, fz, spanW, strokes: cachedSnap ? cachedSnap.strokes : [], hero });
     }
+
+    waiting.sort((a, b) => Number(b.hero) - Number(a.hero));
+    if (job && !Array.from(faces.values()).includes(job.e)) job = null;
+    while (job || waiting.length > 0) {
+      if (!job) {
+        const w = waiting.shift();
+        if (!w.e.dirty) continue;
+        startJob(w.e, w.camSrc, w.fz, w.spanW, w.strokes);
+      }
+      if (!stepJob(deadline, clock) || clock() >= deadline) break;
+    }
+    more = Boolean(job) || waiting.some((w) => w.e.dirty);
 
     if (batchItems.length > 0) {
       batchFetcher(batchItems).then((res) => {
@@ -236,6 +259,9 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
             updatedSnaps.add(meta.sk);
           }
           for (const meta of batchMeta.values()) inflightKeys.delete(meta.sk);
+          const late = lateEvents;
+          if (inflightKeys.size === 0) lateEvents = [];
+          for (const [type, sid, p] of late) applyToCache(type, sid, p);
           let anyDirty = false;
           for (const f of faces.values()) {
             if (updatedSnaps.has(f.snapKey)) { f.dirty = true; anyDirty = true; }
@@ -264,6 +290,47 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     return more || inflightKeys.size > 0;
   }
 
+  function applyToCache(type, sid, p) {
+    let touched = false;
+    for (const entry of snapCache.values()) {
+      if (entry.sid !== sid) continue;
+      touched = true;
+      if (type === 'stroke' && p && p.stroke) {
+        if (entry.strokes.some((s) => s.id === p.stroke.id)) continue; // already in the loaded batch
+        try {
+          entry.strokes.push(decodeFaceStroke(p.stroke));
+        } catch {
+          // ignore malformed live stroke
+        }
+      } else if (type === 'remove' && p && Array.isArray(p.ids)) {
+        const drop = new Set(p.ids);
+        entry.strokes = entry.strokes.filter((s) => !drop.has(s.id));
+      } else if (type === 'restore' && p && Array.isArray(p.strokes)) {
+        const seen = new Set(entry.strokes.map((s) => s.id));
+        for (const raw of p.strokes) {
+          if (!seen.has(raw.id)) {
+            try { entry.strokes.push(decodeFaceStroke(raw)); } catch { /* ignore */ }
+          }
+        }
+      } else if (type === 'flags' && p && Array.isArray(p.updates)) {
+        const fm = new Map(p.updates.map((u) => [u.id, u.f || 0]));
+        for (let i = 0; i < entry.strokes.length; i++) {
+          const nf = fm.get(entry.strokes[i].id);
+          if (nf !== undefined) entry.strokes[i].f = nf;
+        }
+      }
+    }
+    if (type === 'remove' || (type === 'flags' && nsfwFlag)) hideUntilRepainted(sid);
+    if (touched) {
+      for (const f of faces.values()) if (f.sheetId === sid) f.dirty = true;
+    }
+  }
+
+  // The finished picture may hold art that must not be seen any more: show plain paper instead.
+  function hideUntilRepainted(sid = null) {
+    for (const f of faces.values()) if (sid == null || f.sheetId === sid) f.painted = false;
+  }
+
   function markAllDirty() {
     epoch++;
     for (const f of faces.values()) f.dirty = true;
@@ -275,6 +342,9 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     faces.clear();
     snapCache.clear();
     inflightKeys.clear();
+    lateEvents = [];
+    job = null;
+    workCanvas = null;
     totalBytes = 0;
   }
 
@@ -288,44 +358,17 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     markAllDirty,
     setNsfwFilterEnabled(en) {
       nsfwFlag = Boolean(en);
+      if (nsfwFlag) hideUntilRepainted();
       markAllDirty();
     },
     setMaxTime(ts) {
       maxTimeVal = ts == null || !Number.isFinite(ts) ? null : Number(ts);
-      markAllDirty();
+      // Let a half-painted face finish first, or dragging the time bar would never show anything.
+      for (const f of faces.values()) if (job && job.e === f) f.redo = true; else f.dirty = true;
     },
     applyLiveEvent(type, sid, p) {
-      let touched = false;
-      for (const entry of snapCache.values()) {
-        if (entry.sid !== sid) continue;
-        touched = true;
-        if (type === 'stroke' && p && p.stroke) {
-          try {
-            entry.strokes.push(decodeFaceStroke(p.stroke));
-          } catch {
-            // ignore malformed live stroke
-          }
-        } else if (type === 'remove' && p && Array.isArray(p.ids)) {
-          const drop = new Set(p.ids);
-          entry.strokes = entry.strokes.filter((s) => !drop.has(s.id));
-        } else if (type === 'restore' && p && Array.isArray(p.strokes)) {
-          const seen = new Set(entry.strokes.map((s) => s.id));
-          for (const raw of p.strokes) {
-            if (!seen.has(raw.id)) {
-              try { entry.strokes.push(decodeFaceStroke(raw)); } catch { /* ignore */ }
-            }
-          }
-        } else if (type === 'flags' && p && Array.isArray(p.updates)) {
-          const fm = new Map(p.updates.map((u) => [u.id, u.f || 0]));
-          for (let i = 0; i < entry.strokes.length; i++) {
-            const nf = fm.get(entry.strokes[i].id);
-            if (nf !== undefined) entry.strokes[i].f = nf;
-          }
-        }
-      }
-      if (touched) {
-        for (const f of faces.values()) if (f.sheetId === sid) f.dirty = true;
-      }
+      if (inflightKeys.size > 0) lateEvents.push([type, sid, p]);
+      applyToCache(type, sid, p);
     },
     hasInflight: () => inflightKeys.size > 0,
     freeAll,

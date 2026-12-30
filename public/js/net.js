@@ -93,7 +93,7 @@ export function fetchFaceSnap(canvasId, x, y, span, signal) {
 
 export async function fetchFaceBatch(items, signal) {
   if (!items || items.length === 0) return { ok: true, status: 200, data: [] };
-  const q = items.map((it, idx) => `${it.cid}:${it.x.toFixed(2)}:${it.y.toFixed(2)}:${it.span.toFixed(2)}:${it.key ?? idx}`).join(',');
+  const q = items.map((it, idx) => `${it.cid}:${it.x.toFixed(6)}:${it.y.toFixed(6)}:${it.span.toFixed(6)}:${it.key ?? idx}:${it.hero ? 1 : 0}`).join(',');
   const res = await fetch(`/api/face-batch?q=${encodeURIComponent(q)}`, { signal, credentials: 'same-origin' });
   if (!res.ok) return { ok: false, status: res.status, data: null };
   const buf = await res.arrayBuffer();

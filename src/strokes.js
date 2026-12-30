@@ -320,7 +320,15 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits, opts = null) {
   };
 }
 
-export function queryFaceSnap(dbCtx, canvasId, cx, cy, spanW, maxStrokes = 220) {
+// Strokes for one face of the turning solid. The hero face is the one the person came from or is about
+// to land on: it is painted large, so it gets enough strokes to match the flat view.
+export const FACE_SNAP_SIZES = Object.freeze({
+  hero: Object.freeze({ px: 1024, maxStrokes: 3000, minPx: 1.2 }),
+  side: Object.freeze({ px: 448, maxStrokes: 700, minPx: 2 }),
+});
+
+export function queryFaceSnap(dbCtx, canvasId, cx, cy, spanW, size = FACE_SNAP_SIZES.side) {
+  const { px, maxStrokes, minPx } = size;
   const canvas = dbCtx.stmts.getCanvasById.get(canvasId);
   if (!canvas) return null;
   const safeSpan = Math.max(1e-4, Math.min(2 ** 28, Number(spanW) || 1024));
@@ -329,13 +337,13 @@ export function queryFaceSnap(dbCtx, canvasId, cx, cy, spanW, maxStrokes = 220) 
   const maxx = cx + half;
   const miny = cy - half;
   const maxy = cy + half;
-  const effZoom = 320 / safeSpan;
-  const minExtent = 2.6 / effZoom;
+  const effZoom = px / safeSpan;
+  const minExtent = minPx / effZoom;
   const tileZ = Math.max(-12, Math.min(12, Math.round(Math.log2(effZoom))));
   if (dbCtx.spatial) {
     const res = dbCtx.spatial.query(
       canvas, minx, maxx, miny, maxy, minExtent, maxStrokes, 0, tileZ,
-      { binary: true, skipEchoes: true, skipCover: true, fullShape: true },
+      { binary: true, skipEchoes: true, skipCover: true, lodScale: effZoom * 1.5 },
     );
     return {
       rev: canvas.rev,
@@ -382,7 +390,7 @@ export function queryVolumeShell(dbCtx, canvasId, cx, cy, zCenter, maxStrokes = 
     if (dbCtx.spatial) {
       const res = dbCtx.spatial.query(
         canvas, minx, maxx, miny, maxy, minExtent, b.cap, 0, Math.round(b.z),
-        { binary: true, skipEchoes: true, skipCover: true, volume: true },
+        { binary: true, skipEchoes: true, skipCover: true, lodScale: 0 },
       );
       batch = res.payloads;
     } else {

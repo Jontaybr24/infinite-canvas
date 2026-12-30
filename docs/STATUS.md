@@ -60,6 +60,8 @@
 
 - v0.1.2.5 (Readable, faster 3D Free Roam, by Claude Opus 5.6): new `public/js/volume-strokes.js` holds the decoding and painting that was inside `free-roam-3d.js`. The solid now reads as a solid: tinted face panels, paler far side, art past a face's edges hidden (new **Past Edges** button, `P`; the Origin plane always stays visible), and surfaces you have zoomed past dissolve. Curves are smooth instead of cut into 36 straight pieces. Slow devices paint at a lower resolution only while moving. Turning a full dodecahedron in headless Chrome without a GPU: median 50 -> 17 ms (33 ms zoomed out). Fixed: failed loads were never retried; live removals or flags arriving during a load were lost; zoomed in past about 8, different places shared one cached answer. The bar fits one row (three short rows on a phone). Tests: `test/volume-strokes.test.js`.
 
+- v0.1.2.6 (Lifted faces match the flat view, by Claude Opus 5.6): a lifted face used to get only its 220 biggest strokes as plain lines on a 384 px picture, so words, buildings and faces vanished on lifting. The face you came from now gets up to 3,000 strokes on a 1024 px picture and the others up to 700 on 320-512 px, with the same brushes as the flat view (`face-textures.js`, `FACE_SNAP_SIZES` in `strokes.js`). Faces are painted off screen in 7 ms slices: lifting and turning cube and icosahedron run at median 17 ms, worst 33 ms, no freezes (headless, no GPU). Art flagged or removed while a face is loading no longer slips through, and is hidden in the next frame. Faces zoomed in past about 7 no longer reuse a neighbor's answer. Tests: `test/face-textures.test.js`.
+
 ## Remaining
 - All blueprint milestones (`BLUEPRINT.md` 1–7, `BLUEPRINT-3D.md` 1–6) and owner features are complete.
 

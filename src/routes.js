@@ -13,6 +13,7 @@ import {
 import {
   addStroke,
   extractTileEchoes,
+  FACE_SNAP_SIZES,
   queryFaceSnap,
   queryTile,
   queryVolumeShell,
@@ -327,18 +328,18 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         return;
       }
 
-      const getFaceSnapBuf = (cid, x, y, span) => {
+      const getFaceSnapBuf = (cid, x, y, span, hero = false) => {
         const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
         if (!canvasRow) return null;
         const safeSpan = Math.max(1e-4, Math.min(2 ** 28, span));
-        const qStep = Math.max(0.25, safeSpan * 0.02);
+        const qStep = safeSpan * 0.02; // same grid as the browser's own cache
         const rx = Math.round(x / qStep);
         const ry = Math.round(y / qStep);
         const rs = Math.round(Math.log2(safeSpan) * 8);
-        const revKey = `fsb:${canvasRow.rev}`;
+        const revKey = `${hero ? 'fsh' : 'fss'}:${canvasRow.rev}`;
         let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, revKey, rs, rx, ry) : null;
         if (!cached) {
-          const snap = queryFaceSnap(dbCtx, cid, x, y, safeSpan, 220);
+          const snap = queryFaceSnap(dbCtx, cid, x, y, safeSpan, FACE_SNAP_SIZES[hero ? 'hero' : 'side']);
           if (!snap) return null;
           const u8 = encodeBinaryTile(snap);
           const rawBuf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -383,7 +384,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           const key = segs.length >= 5 ? Number(segs[4]) : i;
           if (!Number.isInteger(cid) || cid <= 0 || !Number.isFinite(x) || !Number.isFinite(y)
             || !Number.isFinite(span) || span <= 0 || !Number.isFinite(key)) continue;
-          const buf = getFaceSnapBuf(cid, x, y, span);
+          const buf = getFaceSnapBuf(cid, x, y, span, segs[5] === '1');
           if (buf) entries.push({ key: key >>> 0, buf });
         }
         const packed = encodeBinaryBatch(entries);

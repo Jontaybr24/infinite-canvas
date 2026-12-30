@@ -715,8 +715,10 @@ export function createSpatialManager(db, stmts) {
 
     const payloads = new Array(visLen);
     const payloadJsons = (binary || compact) ? null : new Array(visLen);
-    // `fullShape` and `volume` callers draw strokes bigger than the queried scale.
-    const tinyThreshold = qOpts && (qOpts.fullShape || qOpts.volume) ? 0 : LOD_MAX_SCREEN_PX / scale;
+    // `lodScale` is the real drawing scale of callers that do not paint at a tile zoom (0: any size).
+    const is3d = Boolean(qOpts && qOpts.lodScale !== undefined);
+    const lodScale = is3d ? qOpts.lodScale : scale;
+    const tinyThreshold = lodScale > 0 ? LOD_MAX_SCREEN_PX / lodScale : 0;
     let reduced = false;
     let pLen = 0;
     for (let i = 0; i < visLen; i++) {
@@ -727,7 +729,7 @@ export function createSpatialManager(db, stmts) {
       if (binary) {
         const tiny = visExtents[i] < tinyThreshold ? tinyRawOf(entry) : null;
         if (tiny) reduced = true;
-        const baseObj = tiny || (qOpts.volume ? volumeRawOf(entry) : entry.raw);
+        const baseObj = tiny || (is3d ? volumeRawOf(entry) : entry.raw);
         payloads[pLen] = cov ? { ...baseObj, cover: cov } : baseObj;
       } else if (compact) {
         const pub = ensurePubEntry(entry);
