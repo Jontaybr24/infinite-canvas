@@ -163,6 +163,7 @@ export function createSpaceControls({ stageEl, view, renderer, solidState, getBr
 
   function onKey(e) {
     if (!view.isOn || e.altKey || (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
+    if (view.turning && e.target.className === 'volume-spinner') return; // it remembers the next face itself
     const k = e.key.toLowerCase();
     if (e.ctrlKey || e.metaKey) return; // undo is the same everywhere: input.js does it
     const brush = getBrush();

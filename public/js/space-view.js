@@ -31,7 +31,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   let focus = null; // the shape in front, or null with all shapes in sight
   let layout = null;
   let cam = null;
-  let flight = null; // { a, b, qa, qb, name, start, ms, landing, dip }
+  let flight = null; // { a, b, qa, qb, name, start, ms, landing, dip, turning, next }
   let settle = null; // { name, qa, qb, start }
   let inertia = null; // { name, axis, speed, at }
   let zoomGoal = null; // { s, sx, sy }
@@ -43,6 +43,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   let seenAt = 0; // last touch or key
   let bobTimer = 0;
   let paintAt = 0;
+  let after = null; // the face to turn to after landing
   let extra = null; // 3D brush: { paint({cx, cy, px, M, ...}) -> { behind, front }, glass }
   let fading = null;
   const turn = new Map(SHAPES.map((n) => [n, n === 'flat' ? facing(n, 0) : tilted(n, 0)]));
@@ -55,8 +56,9 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     const px = (v) => parseFloat(css.getPropertyValue(v)) || 0;
     return { top: px('--hud-top-h') || 64, bottom: Math.max(76, px('--space-bar-h'), px('--hud-bottom-h')) };
   };
-  const relayout = () => { const { vw, vh } = size(); layout = layoutSpace(vw, vh, insets()); };
-  const focusCam = (name) => { const { vw, vh } = size(); return focusCamera(layout, name, vw, vh, insets()); };
+  let bars = null; // the room the bars took when the shapes were laid out
+  const relayout = () => { const { vw, vh } = size(); bars = insets(); layout = layoutSpace(vw, vh, bars); };
+  const focusCam = (name) => { const { vw, vh } = size(); return focusCamera(layout, name, vw, vh, bars); };
   const restCam = () => (focus ? focusCam(focus) : layout.home);
   const fullPx = () => { const { vw, vh } = size(); return faceInradiusPx(vw, vh); };
   // 0..1: how far the other shapes have sunk into the dark. Close to one shape nothing else is in sight.
@@ -66,11 +68,11 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   const touch = () => { seenAt = performance.now(); redraw(); };
   const aimFrom = (name) => aim.set(name, frontFace(name, quatToMat(turn.get(name))));
 
-  function fly(to, { name = null, q = null, ms = FLY_MS, landing = false, dip = 0 } = {}) {
+  function fly(to, { name = null, q = null, ms = FLY_MS, landing = false, dip = 0, turning = false } = {}) {
     settle = null;
     inertia = null;
     zoomGoal = null;
-    flight = { a: { ...cam }, b: to, name, qa: name && turn.get(name), qb: q, start: performance.now(), ms: calm() ? 1 : ms, landing, dip };
+    flight = { a: { ...cam }, b: to, name, qa: name && turn.get(name), qb: q, start: performance.now(), ms: calm() ? 1 : ms, landing, dip, turning, next: null };
     touch();
   }
 
@@ -136,12 +138,13 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     hovered = null;
     const goal = back && cover ? faceCamera(layout, name, cover.unitPx) : landingCamera(layout, name, home.view);
     // A turn from face to face steps back far enough to show the shape turning.
-    fly(goal, { name, q: facing(name, face), ms: turning ? TURN_MS : ENTER_MS, landing: true, dip: turning ? focusCam(name).s * 1.1 : 0 });
+    fly(goal, { name, q: facing(name, face), ms: turning ? TURN_MS : ENTER_MS, landing: true, dip: turning ? focusCam(name).s * 1.1 : 0, turning });
     onChange();
   }
 
-  // From the canvas on screen straight to another face of the shape.
+  // From the canvas on screen straight to another face of the shape. A face picked on the way comes next.
   function turnTo(face) {
+    if (flight && flight.turning) { flight.next = face; return; }
     if (on || face === solidState.faceIndex || !getShape(solidState.solid).faces[face]) return;
     leave(solidState.solid);
     enter(solidState.solid, face, true);
@@ -154,7 +157,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   }
 
   // The flat canvas takes over; the last picture of the space melts into it once its tiles are there.
-  function land() {
+  function land(next) {
     const melt = document.createElement('canvas');
     melt.className = 'space-melt';
     melt.width = stageEl.width;
@@ -164,6 +167,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     fading = { el: melt, timer: setTimeout(() => { melt.classList.add('gone'); fading.timer = setTimeout(dropFade, FADE_MS); }, 90) };
     close();
     if (onLand) onLand();
+    if (next != null) turnTo(next);
   }
 
   function dropFade() {
@@ -195,6 +199,8 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   }
 
   function snapTo(name, face) {
+    if (flight && flight.landing) return;
+    if (flight && flight.name === name) flight.qb = null;
     inertia = null;
     aim.set(name, face);
     const q = focus === name || name === 'flat' ? facing(name, face) : tilted(name, face);
@@ -224,10 +230,10 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       if (flight.qb) turn.set(flight.name, quatNorm(quatSlerp(flight.qa, flight.qb, flight.landing ? ease(Math.min(1, t * 1.25)) : k)));
       moving = true;
       if (t >= 1) {
-        const { landing } = flight;
+        const { landing, next } = flight;
         cam = { ...flight.b };
         flight = null;
-        if (landing) return 'land';
+        if (landing) { after = next; return 'land'; }
         if (focus) dives.want(focus); else SHAPES.forEach(dives.want);
         onChange();
       }
@@ -335,7 +341,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     const shown = (1 - dim) * clamp(2.6 - cam.s / layout.home.s, 0, 1);
     for (const name of SHAPES) scene.paintName(ctx, name, quatToMat(turn.get(name)), view, vw, vh, shown, name === solidState.solid);
     if (front) paint(front);
-    if (moving === 'land') { land(); return false; }
+    if (moving === 'land') { land(after); return on; }
     if (floats && !more && !bobTimer) bobTimer = setTimeout(() => { bobTimer = 0; redraw(); }, BOB_FRAME_MS);
     return more;
   }
@@ -347,7 +353,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     dives,
     get focus() { return focus; },
     get flying() { return Boolean(flight); },
-    get turning() { return Boolean(flight && flight.dip); }, // on the way from face to face
+    get turning() { return Boolean(flight && flight.turning); }, // on the way from face to face
     get landing() { return Boolean(flight && flight.landing); },
     get camera() { return cam; },
     get layout() { return layout; },
@@ -357,6 +363,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     faceAt(name, sx, sy) { const { vw, vh } = size(); return scene.faceAt(name, quatToMat(turn.get(name)), { ...cam, at: layout.centers }, vw, vh, sx, sy); },
     setHover(name) { if (hovered !== name) { hovered = name; redraw(); } },
     setExtra(e) { extra = e; },
+    hold() { settle = inertia = null; }, // stands still while somebody paints
     pan(dx, dy) {
       if (flight) return;
       zoomGoal = null;
@@ -411,7 +418,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       if (!on) return;
       relayout();
       forget();
-      if (flight && flight.landing) { flight.b = landingCamera(layout, focus, home.view); flight.dip = 0; return; }
+      if (flight && flight.landing) { flight.b = landingCamera(layout, focus, home.view); if (flight.dip) flight.dip = focusCam(focus).s * 1.1; return; }
       flight = zoomGoal = null;
       cam = { ...restCam() };
       redraw();

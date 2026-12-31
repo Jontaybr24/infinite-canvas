@@ -24,12 +24,26 @@ export function createSizeLoupe({ anchor, getStage = () => document.getElementBy
   let timer = 0;
   let waiting = 0;
   let style = null;
+  let still = null;
+  let stillScale = 1;
+  let fresh = false;
+
+  // The middle of the drawing, copied once per look: reading the big canvas on every step would be slow.
+  function copyStage() {
+    const stage = getStage();
+    if (!stage || !stage.width) { still = null; return; }
+    stillScale = stage.width / Math.max(1, stage.clientWidth);
+    still ||= document.createElement('canvas');
+    still.width = still.height = Math.ceil(MAX_LENS * stillScale);
+    still.getContext('2d').drawImage(stage, (still.width - stage.width) / 2, (still.height - stage.height) / 2);
+  }
 
   function paint() {
     waiting = 0;
+    if (!fresh) { copyStage(); fresh = true; }
     const { size, brush, color, opacity } = style;
     const zoom = loupeZoom(size);
-    const ring = brushCursorDiameter(size, brush) * zoom;
+    const ring = brushCursorDiameter(size, brush, 0) * zoom;
     const lens = Math.round(Math.max(LENS, Math.min(MAX_LENS, window.innerHeight * 0.4, size * zoom + 44)));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = canvas.height = lens * dpr;
@@ -37,12 +51,10 @@ export function createSizeLoupe({ anchor, getStage = () => document.getElementBy
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, lens, lens);
-    const stage = getStage();
-    if (stage && stage.width > 0) {
-      const k = stage.width / Math.max(1, stage.clientWidth);
-      const part = (lens / zoom) * k;
+    if (still) {
+      const part = (lens / zoom) * stillScale;
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(stage, stage.width / 2 - part / 2, stage.height / 2 - part / 2, part, part, 0, 0, lens, lens);
+      ctx.drawImage(still, still.width / 2 - part / 2, still.height / 2 - part / 2, part, part, 0, 0, lens, lens);
     }
     // The drawing steps back a little, so that the brush stands out
     const n = parseInt(color.slice(1), 16);
@@ -82,6 +94,7 @@ export function createSizeLoupe({ anchor, getStage = () => document.getElementBy
   function hide() {
     clearTimeout(timer);
     timer = 0;
+    fresh = false;
     el.classList.remove('open');
   }
 

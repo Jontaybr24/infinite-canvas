@@ -89,6 +89,7 @@
 - v1.0.0: a second reviewer checked everything since v0.1.6; fixed: a removed or hidden artist name stayed in the contributors list, a hidden stroke brought back on a closed canvas was shown in Safe Mode, 3D marks of the last face stayed on undrawn faces, face pictures that never finished in All Shapes, half-written backup files after a full disk.
 - v1.0.1: contributor lists of a full canvas are made one at a time (several removals in a row ran the worker out of memory); shapes share the painting time fairly.
 - v1.1.0 (owner's wishes, by Claude Opus 5.6): Spin and Snap / Unlocked are gone. `public/js/volume-spinner.js` sits in the corner on every canvas with a Free | Face switch (key T): Free turns the shape live, Face lights up the face it will snap to and turns there on release, at the same X, Y, Z. `public/shared/shape-bounds.js` keeps 3D drawings inside their shape: the brush stops at the walls, older marks are cut there when painted (nothing is deleted), and on Flat they are seen through the square like through a window. `public/js/size-loupe.js` magnifies the brush while its size is chosen.
+- v1.1.2: fixes after a second review of v1.1.0: a face picked during a turn is forgotten when the turn is cut short, the shape stands still while somebody paints in the air, a line cut at the walls is undone in one go, very fast lines through a shape are painted, the magnifier shows the true width of thin brushes.
 - v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining

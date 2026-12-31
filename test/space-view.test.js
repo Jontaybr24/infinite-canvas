@@ -234,8 +234,27 @@ test('space view: leave a canvas, turn a shape freely, bring faces to the front,
     for (let i = 0; i < 200 && painter; i++) { now += 16; farthest = Math.min(farthest, view.facePx('icosahedron')); painter(fakeCtx(), 1280, 800, 1, now); }
     assert.ok(farthest < view.restPx('icosahedron') * 1.6, 'steps back far enough to show the turn');
     assert.deepEqual([solidState.activeFaceKey(), camera.x, camera.y, camera.z], ['icosahedron-3', 400, 300, 2]);
-    view.focusOn('icosahedron');
+    // The last face picked on the way comes next; one picked before the turn was cut short is forgotten.
+    view.turnTo(5);
+    view.turnTo(9);
+    view.turnTo(8);
+    now = performance.now();
+    for (let i = 0; i < 400 && painter; i++) { now += 16; painter(fakeCtx(), 1280, 800, 1, now); }
+    assert.equal(solidState.activeFaceKey(), 'icosahedron-8');
+    view.turnTo(5);
+    view.turnTo(9);
+    view.leaveNow();
+    view.showAll();
     settle();
+    view.goBack();
+    settle();
+    assert.equal(view.isOn, false);
+    assert.equal(solidState.activeFaceKey(), 'icosahedron-5');
+    // A face picked while the shape still flies out stays in front.
+    view.focusOn('icosahedron');
+    view.snapTo('icosahedron', 2);
+    settle();
+    assert.ok(upright('icosahedron', 2));
     view.snapTo('icosahedron', 11);
     settle();
     view.enter('icosahedron');
@@ -319,9 +338,10 @@ test('3D brush: lines end at the wall of the shape and start again when the poin
   for (const name of ['cube', 'flat']) {
     const frame = { name, cx: 500, cy: 400, px: 200, M: quatToMat([0, 0, 0, 1]), q: [0, 0, 0, 1], camera: { camDist: 1, near: 1 } };
     const sent = [];
+    const lines = [];
     const brush = createSpaceBrush({
       getFrame: () => frame, getMarks: () => [], onChange() {},
-      host: { toast() {}, zAxis: () => 'off', getToolState: () => ({ brush: 'pen', color: '#112233', opacity: 1, size: 5 }), onStroke: (s) => sent.push(s) },
+      host: { toast() {}, zAxis: () => 'off', getToolState: () => ({ brush: 'pen', color: '#112233', opacity: 1, size: 5 }), onStroke: (s, line) => { sent.push(s); lines.push(line); } },
     });
     const at = (sx, sy) => brush.move({ pointerId: 1, pressure: 0.5 }, () => ({ sx, sy }));
     assert.equal(brush.begin({ pointerId: 1, pressure: 0.5 }, 500, 400), true);
@@ -341,6 +361,14 @@ test('3D brush: lines end at the wall of the shape and start again when the poin
     brush.begin({ pointerId: 1, pressure: 0.5 }, 900, 400);
     brush.finish();
     assert.equal(sent.length, 2, 'nothing is painted beside the shape');
+    assert.equal(lines[0], lines[1], 'both pieces are undone together');
+    brush.begin({ pointerId: 1, pressure: 0.5 }, 100, 400);
+    at(900, 400);
+    brush.finish();
+    assert.equal(sent.length, 3, 'a flick right through the shape is painted');
+    const flick = decodePoints(fromBase64(sent[2].pts), sent[2].ox, sent[2].oy, sent[2].q);
+    assert.ok(Math.abs(flick[0].x + FACE_UNIT) < 4 && Math.abs(flick.at(-1).x - FACE_UNIT) < 4, 'from wall to wall');
+    assert.notEqual(lines[2], lines[0]);
   }
 });
 

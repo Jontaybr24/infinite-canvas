@@ -102,6 +102,7 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
   let pts = null; // { x, y, p, z } on the plane of `meta.view`
   let meta = null;
   let before = null; // where the tip was at the last point, inside the shape or not
+  let line = 0; // the pieces of one line, cut where it left the shape, are undone together
   let owed = 0; // depth from scrolling that still has to be given to the line
   let tickAt = 0;
 
@@ -150,9 +151,23 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
       put(at, p, minPx);
     } else if (was && pts.length > 0) {
       put(edge(was, at), p, 0);
-      if (pts.length > 1) host.onStroke(packStroke(meta, pts, meta.name));
+      if (pts.length > 1) host.onStroke(packStroke(meta, pts, meta.name), line);
       pts = [];
+    } else if (was) { // so fast that it went in and out between two looks at the pointer
+      const mid = through(was, at);
+      if (!mid) return;
+      before = was;
+      const { d } = tip;
+      for (const s of [mid, at]) { tip = { ...s, d }; push(p, 0); }
     }
+  }
+
+  function through(a, b) {
+    for (let i = 1; i < 16; i++) {
+      const s = { sx: a.sx + ((b.sx - a.sx) * i) / 16, sy: a.sy + ((b.sy - a.sy) * i) / 16 };
+      if (room(s.sx, s.sy)) return s;
+    }
+    return null;
   }
 
   // The last spot inside the shape on the way from one inside to one outside
@@ -204,6 +219,7 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
     pressure.reset();
     pts = [];
     before = null;
+    line = `air-${meta.seed}`;
     owed = 0;
     tickAt = performance.now();
     push(pressure.read(e, sx, sy, tickAt), 0);
@@ -238,7 +254,7 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
     const done = pts;
     const m = meta;
     cancel();
-    if (done && done.length > 0) host.onStroke(packStroke(m, done, m.name));
+    if (done && done.length > 0) host.onStroke(packStroke(m, done, m.name), line);
   }
 
   function cancel() {

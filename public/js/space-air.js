@@ -137,6 +137,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     marks: layer, // takes own marks that are still being saved, like the flat renderer does
     setBrush,
     get on() { return on; },
+    get painting() { return Boolean(brush && brush.painting); },
     get plane() { return brush ? brush.plane : 'xy'; },
     get depth() { return brush ? brush.depth / FACE_UNIT : 0; },
     setPlane: (p) => brush.setPlane(p),
@@ -148,6 +149,8 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
       if (tool === 'pick') { host.pick('preview', sx, sy, e.pointerType === 'touch'); return true; }
       if (!host.canDraw()) return false;
       if (tool === 'erase') { eraseAt(sx, sy, e.pointerType === 'touch'); return true; }
+      if (view.flying) return true; // the shape is still on its way
+      view.hold();
       return brush.begin(e, sx, sy);
     },
     move(e, toLocal) {

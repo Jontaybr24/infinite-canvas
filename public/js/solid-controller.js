@@ -18,7 +18,6 @@ export function createSolidController({
   let lastSpot = '';
   let tapHandler = null;
   let darkCorner = false;
-  let nextFace = null;
 
   function sync() {
     const { view, air, hud, spinner } = parts;
@@ -61,12 +60,7 @@ export function createSolidController({
         };
         const view = sv.createSpaceView({
           stageEl, camera, renderer, solidState, textures, onChange: later, onLeave: onBeforeLift,
-          onLand() {
-            if (onLandFace) onLandFace(solidState.faceIndex, true);
-            const next = nextFace;
-            nextFace = null;
-            if (next != null) queueMicrotask(() => { if (parts && !view.isOn) view.turnTo(next); });
-          },
+          onLand() { if (onLandFace) onLandFace(solidState.faceIndex, true); },
           onTurn: (q) => { if (parts) parts.spinner.follow(q); },
         });
         const air = sa.createSpaceAir({ view, renderer, solidState, host: spaceHost, onChange: later });
@@ -82,12 +76,11 @@ export function createSolidController({
           enter: () => view.enter(view.focus), toggleBrush, setPlane: air.setPlane, resetDepth: air.resetDepth,
         });
         const spinner = vs.createVolumeSpinner({
-          onTurn: (axis, angle) => { if (view.focus) view.rotate(view.focus, axis, angle); },
-          onRelease: () => { if (view.focus) view.release(view.focus); },
+          onTurn: (axis, angle) => { if (view.focus && !air.painting) view.rotate(view.focus, axis, angle); },
+          onRelease: () => { if (view.focus && !air.painting) view.release(view.focus); },
           onFace: (face) => {
-            if (view.turning) nextFace = face; // picked while the last turn is still running
-            else if (!view.isOn) view.turnTo(face);
-            else if (view.focus && !view.landing) view.snapTo(view.focus, face);
+            if (!view.isOn || view.turning) view.turnTo(face);
+            else if (view.focus && !air.painting) view.snapTo(view.focus, face);
           },
           onFree: setFree,
         });

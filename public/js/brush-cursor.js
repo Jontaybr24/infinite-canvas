@@ -25,10 +25,10 @@ const BRUSH_FOOTPRINT = Object.freeze({
   stars: 2.6,
 });
 
-export function brushCursorDiameter(sizePx, brushId = 'pen') {
+export function brushCursorDiameter(sizePx, brushId = 'pen', least = 4) {
   const mult = BRUSH_FOOTPRINT[brushId] ?? 1.2;
   const raw = (Number(sizePx) || 6) * mult;
-  return Math.max(4, Math.min(800, raw));
+  return Math.max(least, Math.min(800, raw));
 }
 
 export function createBrushCursor() {

@@ -44,7 +44,7 @@ const spaceHost = {
   tool: () => (input.handMode ? 'hand' : input.eraserMode ? 'erase' : input.pickerMode ? 'pick' : 'draw'),
   zAxis: () => input.zAxisMode,
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
-  onStroke: (payload) => handleStrokeComplete(payload),
+  onStroke: (payload, line) => handleStrokeComplete(payload, line),
   erase(id) { if (ownStrokeIds.has(id)) eraseOwnStrokeById(id); },
   hover(sx, sy) {
     const s = toolbar.getState();
@@ -167,7 +167,7 @@ let currentCanvas = null;
 let eventStream = null;
 let localSeq = 1;
 const outbox = createStrokeOutbox({ post: postStroke, remove: deleteStroke });
-const ownStrokes = []; // { id (null until saved), at, sheetId, face, dive, localId, sending }
+const ownStrokes = []; // { id (null until saved), at, sheetId, face, dive, localId, sending }; one `dive` is undone in one go
 const ownStrokeIds = new Set();
 const erasingInFlight = new Set();
 let eraserCursor = null; // { sx, sy, r } | null
@@ -379,7 +379,7 @@ function applyCanvas(canvas) {
   if (coordsHud) coordsHud.sync();
 }
 
-async function handleStrokeComplete(payload) {
+async function handleStrokeComplete(payload, line = 0) {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   const rootId = currentCanvas.id;
   const inSpace = Boolean(payload.view); // painted in the air by the 3D brush
@@ -390,7 +390,7 @@ async function handleStrokeComplete(payload) {
   marks.addOptimistic(localId, { id: -localSeq, ...payload });
   if (hiddenNotice) hiddenNotice.postpone();
 
-  const own = { id: null, at: Date.now(), sheetId: null, face, dive: payload.dive || 0, localId, marks };
+  const own = { id: null, at: Date.now(), sheetId: null, face, dive: payload.dive || line, localId, marks };
   own.sending = outbox.submit(rootId, body);
   ownStrokes.push(own);
   if (ownStrokes.length > 100) ownStrokeIds.delete(ownStrokes.shift().id);
@@ -618,7 +618,7 @@ input = createInput(stageEl, camera, renderer, {
   },
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   getToolState: () => toolbar.getState(),
-  onStrokeComplete: handleStrokeComplete,
+  onStrokeComplete: (payload) => handleStrokeComplete(payload),
   onUndo: handleUndo,
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onFree: goFree,

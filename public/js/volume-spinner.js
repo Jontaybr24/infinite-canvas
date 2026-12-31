@@ -137,7 +137,7 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree }) {
   }
 
   function pick(face) {
-    if (face >= 0 && face !== state.face) onFace(face); // the answer comes through sync()
+    if (face >= 0) onFace(face); // the answer comes through sync()
     if (!state.free) glide();
   }
 
