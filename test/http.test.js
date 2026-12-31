@@ -210,6 +210,8 @@ test('admin auth, lockout, origin check, security headers, path traversal, no ad
     assert.equal(state.headers['x-content-type-options'], 'nosniff');
     assert.match(state.headers['content-security-policy'], /default-src 'self'/);
     assert.match(state.headers['content-security-policy'], /frame-ancestors 'none'/);
+    assert.match(state.headers['content-security-policy'], /base-uri 'none'/);
+    assert.equal(state.headers['cross-origin-resource-policy'], 'same-origin');
     assert.equal(/admin/i.test(state.text), false);
 
     const robots = await reqJson(port, 'GET', '/robots.txt');

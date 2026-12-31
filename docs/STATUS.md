@@ -78,6 +78,7 @@
 - v0.1.7.1: `/master/init`, where the owner chooses a username once (`src/master-init.js`, `scripts/forget-master-name.js`).
 - v0.1.8.0: 3D marks show on every flat face of their shape (`src/face-cast.js`, `public/js/face-cast.js`, `test/face-cast.test.js`).
 - v0.1.8.1: Ctrl+Z in space took back two strokes, now one; 3D marks on the faces of past canvases and in moderation.
+- v0.1.8.2: stricter security headers on every page (`setBaseHeaders`). First visit to a crowded canvas: 138 KB in all, 61 requests, drawings included.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.
