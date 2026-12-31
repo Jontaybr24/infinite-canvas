@@ -103,6 +103,14 @@ Backups are never deleted automatically; remove old ones when you no longer need
 
 Keep `data/secret.key` alongside backups if you want existing visitor sessions and IP rate-limit hashes to stay consistent across restores.
 
+## One canvas as a file
+
+In `/master`, under All Canvases, **Export** saves a canvas (also the live one) as a `.canvas.gz` file: every face, the 3D marks, what Safe Mode and the moderators said about each mark, and which drawings were reported. Artists are only numbered in it. Names, accounts, visitor and network keys, notes of reports and erased marks stay out. A full canvas is about 50 MB.
+
+**Import Canvas** adds such a file as a finished canvas to the Gallery, where everybody can see it. It never changes another canvas, and a damaged file leaves nothing behind. Behind nginx the import needs `client_max_body_size 200m;`, other proxies have similar limits.
+
+The file is gzipped text with one JSON object per line; `src/canvas-file.js` describes it. It is no backup of the site: accounts and settings are not in it.
+
 ## Controls
 
 - **Mouse**: drag to draw, wheel to zoom at cursor, Space / middle / right drag to pan

@@ -105,6 +105,12 @@
   - Reports: an answer of a signed-out moderator stays open, unseen marks cannot be answered, a deleted drawing brought back within an hour keeps its report.
 - v1.2.2 (by Claude Opus 5.6): the small shape snaps after the same drag in every direction (its tilt made right and down twice as long). `scripts/e2e.mjs`: all 68 checks pass on a copy of the full canvas (634,000 strokes).
   - Measured there, without a graphics card: own lines on screen in the next frame; saving a line 8 ms (median) and 14 ms (95%) on the most crowded spot, undo 2 ms, tiles 3 to 10 ms, pictures of the faces 9 ms. Painting work per frame: drawing and panning under 1 ms, zooming 5 ms, turning and opening Free 11 to 15 ms (95% of frames).
+- v1.3.0 (by Claude Opus 5.6, on the owner's wish): one canvas as a file. Export and Import Canvas in `/master` (`src/canvas-file.js`, `admin/canvas-files.js`, `test/canvas-file.test.js`), meant for tuning Safe Mode with a canvas of the public site.
+  - The file has the verdicts, the decisions of moderators (`override`) and the reported drawings, so it shows where Safe Mode was wrong. Nothing in it tells who drew or reported.
+  - An import is saved in small steps while people draw. Until it is finished the canvas has no `closed_at` and is in no list; after a failure or a restart it is taken out again (`unfinished_import` in `app_meta`).
+  - A file judged by another `CURRENT_SAFETY_VERSION` is checked again in the background after the import.
+  - Measured on a copy of the full canvas (351,230 strokes): 49 MB, export 4 s (longest pause 7 ms), import about 20 s; totals are the same afterwards.
+  - Also fixed: a stroke with the brush name `__proto__` got a server error instead of a refusal.
 - v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining

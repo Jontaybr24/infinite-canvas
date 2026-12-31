@@ -152,9 +152,11 @@
 
       <section class="admin-card">
         <div class="card-head">
-          <h2>All Canvases</h2>
-          <span id="canvas-count" class="card-hint mono">0 total</span>
+          <h2>All Canvases <span id="canvas-count" class="card-hint mono">0 total</span></h2>
+          <button id="import-btn" class="admin-btn secondary sm" type="button">Import Canvas</button>
+          <input id="import-file" class="hidden" type="file" accept=".gz,application/gzip" aria-label="Canvas file to import">
         </div>
+        <p class="card-hint">Export saves a canvas as one file, without anything about its visitors. An imported canvas is added to the Gallery, where everybody can see it. The live canvas stays as it is.</p>
         <div class="table-wrap">
           <table class="admin-table">
             <thead>

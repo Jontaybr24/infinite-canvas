@@ -11,7 +11,8 @@ import { createAuth } from './src/auth.js';
 import { createEventHub } from './src/events.js';
 import { findOldDives } from './src/dives.js';
 import { createSafetyManager } from './src/safety.js';
-import { startSafetyScan } from './src/safety-scan.js';
+import { createCanvasImporter } from './src/canvas-file.js';
+import { scanSheets, startSafetyScan } from './src/safety-scan.js';
 import { publishReleaseNotes, seedInitialPostsIfNeeded } from './src/posts.js';
 import { createReports } from './src/reports.js';
 import { createRouter } from './src/routes.js';
@@ -33,11 +34,30 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
 
   // Close any canvas whose scheduled time passed while the server was down.
   checkScheduledClose(dbCtx, nowFn(), config.limits);
+  const importer = createCanvasImporter(dbCtx, config.limits);
+  importer.clearLeftover();
   // Check all saved strokes again when the Safe Mode rules changed (in the background on a big site).
-  const safetyScan = startSafetyScan(dbCtx, safety, {
+  const scanOptions = {
     onFlags: (sheetId, res) => events.emit(sheetId, 'flags', { updates: res.updates, bboxes: res.bboxes, rev: res.rev }),
     log: (msg) => { if (config.nodeEnv !== 'test') console.log(msg); },
-  });
+  };
+  const safetyScan = startSafetyScan(dbCtx, safety, scanOptions);
+  // An imported canvas that was judged by other rules. One check at a time: a big one takes 800 MB.
+  let lastScan = safetyScan;
+  const checkSheets = (ids) => {
+    const before = lastScan;
+    let scan = null;
+    let stopped = false;
+    lastScan = {
+      done: before.done.then(() => {
+        if (stopped) return false;
+        scan = scanSheets(dbCtx, safety, ids.map((id) => dbCtx.stmts.getCanvasById.get(id)), scanOptions);
+        return scan.done;
+      }),
+      stop() { stopped = true; before.stop(); return scan?.stop(); },
+    };
+    lastScan.done.catch((err) => scanOptions.log(`Safe Mode check failed: ${err.message}`));
+  };
   findOldDives(dbCtx);
   // One-time seed of initial user-facing What's New patch notes.
   seedInitialPostsIfNeeded(dbCtx, nowFn());
@@ -53,6 +73,8 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     rateLimiter,
     safety,
     reports,
+    importer,
+    checkSheets,
     nowFn,
     rootDir: ROOT_DIR,
   });
@@ -72,7 +94,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     if (closed) return Promise.resolve();
     closed = true;
     clearInterval(scheduler);
-    safetyScan.stop();
+    lastScan.stop();
     reports.stop();
     events.closeAll();
     return new Promise((resolve) => {
