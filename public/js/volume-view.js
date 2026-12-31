@@ -46,6 +46,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   let inertia = null;
   let zoomGoal = null; // { z, sx, sy }
   let cover = null; // the canvas as it was on the screen, until its own pictures are ready
+  let seen = null; // the view of the canvas as this file left it
   let extra = null; // 3D brush: { paint(frame) -> { behind, front, over }, ready, warm(mid, zoom) }
   let melting = null;
   let movedAt = 0;
@@ -57,6 +58,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   const redraw = () => renderer.scheduleDraw();
   const zoom = () => camera.zoom;
   const moved = () => { movedAt = performance.now(); redraw(); };
+  const dropCover = () => { if (cover && cover.canvas) cover.canvas.width = 0; cover = null; };
   const pivotOf = (view = camera) => ({ x: view.x + off[0] / 2 ** view.z, y: view.y + off[1] / 2 ** view.z });
   const insets = () => {
     const css = getComputedStyle(document.documentElement);
@@ -116,12 +118,14 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     open = 0;
     bars = null;
     lit = -1;
-    const strokes = renderer.getStrokesInSight() || [];
+    const { vw, vh } = renderer.size;
+    camera.setView(camera.x, camera.y, camera.z); // a zoom that still glides would pull the walls away from the middle
+    cover = { face, canvas: renderer.takeInk(), x: camera.x, y: camera.y, zoom: zoom(), vw, vh };
+    const strokes = renderer.getStrokesInSight() || []; // of what was painted last, so after the line above
     off = findMiddle(strokes);
     const p = pivotOf();
     mid = middleOf(name, face, p.x, p.y);
-    const { vw, vh } = renderer.size;
-    cover = { face, canvas: renderer.takeInk(), x: camera.x, y: camera.y, zoom: zoom(), vw, vh };
+    seen = camera.getCoords();
     if (strokes.length > 0) layers.give(name, face, windowAt(camera.getCoords(), 0), strokes);
     solidState.saveCamera(camera);
     dives.want(name);
@@ -144,7 +148,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function setFree() {
     const fresh = !on;
     lift();
-    if (flight && flight.landing) return;
+    if (flight && flight.landing) { flight.next = 'free'; return; }
     if (fresh || open < 1) fly({ q: tilted(name, face), open: 1 }, OPEN_MS, { needs: [face] });
   }
 
@@ -194,7 +198,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     melting = { el, timer: setTimeout(() => { el.classList.add('gone'); melting.timer = setTimeout(dropMelt, MELT_MS); }, 60) };
     close();
     if (onLand) onLand();
-    if (next != null) turnTo(next);
+    if (next === 'free') setFree(); else if (next != null) turnTo(next);
   }
   function dropMelt() {
     if (!melting) return;
@@ -205,7 +209,8 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   }
   function close() {
     on = false;
-    flight = inertia = zoomGoal = cover = null;
+    flight = inertia = zoomGoal = null;
+    dropCover();
     renderer.setLiftedRenderer(null);
     keepAWhile();
     onChange();
@@ -248,7 +253,16 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function changedView() {
     renderer.scheduleDraw(true);
     movedAt = performance.now();
+    seen = camera.getCoords();
     if (onMove) onMove();
+  }
+  // Somebody else moved the canvas (X, Y, Z typed in, a new canvas): the marks in the air come along.
+  function followView() {
+    const v = camera.getCoords();
+    if (v.x === seen.x && v.y === seen.y && v.z === seen.z) return;
+    const p = pivotOf();
+    mid = middleOf(name, face, p.x, p.y);
+    movedAt = performance.now();
   }
 
   function zoomTo(z, sx, sy) {
@@ -273,7 +287,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         const at = windowAt(from.view, 0);
         const ready = (!extra || extra.ready !== false) && needs.every((f) => layers.ready(name, f, at));
         if (!ready && now - flight.asked < WAIT_MS && !calm()) return true;
-        if (cover && layers.ready(name, cover.face, at)) { layers.get(name, cover.face).since = 0; cover = null; } // looks the same, so no fading
+        if (cover && layers.ready(name, cover.face, at)) { layers.get(name, cover.face).since = 0; dropCover(); } // looks the same, so no fading
         flight.start = now;
       }
       const t = Math.min(1, (now - flight.start) / flight.ms);
@@ -295,7 +309,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         const { next } = flight;
         flight = null;
         movedAt = now;
-        cover = null;
+        dropCover();
         if (landing) return { next };
         aim();
         onChange();
@@ -342,8 +356,10 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   }
 
   function draw(ctx, vw, vh, dpr, now) {
+    if (!flight) followView();
     const step = advance(now);
     if (!on) return false;
+    seen = camera.getCoords();
     if (onTurn) onTurn(q);
     const l = look();
     let more = Boolean(step);
@@ -405,7 +421,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
       q = quatNorm(turn);
       open = 1;
       off = [0, 0];
-      cover = null;
+      dropCover();
       mid = planeToSpace(quatToMat(q), x, y, d);
       face = home = frontFace(name, quatToMat(q));
       const { U, V } = getShape(name).faces[face];
@@ -435,13 +451,20 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
       step();
       keepAWhile();
     },
-    resize() { bars = null; if (on) { cover = null; moved(); } },
+    resize() { bars = null; if (on) { dropCover(); moved(); } },
     refit() { bars = null; if (on) redraw(); },
-    leaveNow() { dropMelt(); if (on) { solidState.setSolid(name, null, face); solidState.saveCamera(camera); close(); } },
+    leaveNow() {
+      dropMelt();
+      if (!on) return;
+      solidState.setSolid(name, null, face);
+      solidState.saveCamera(camera);
+      renderer.setCanvasId(solidState.activeSheetId()); // or drawings of this face would end up on the one from before
+      close();
+    },
     markStale() { layers.markStale(); },
-    filterChanged(hide) { cover = null; if (hide) dropMelt(); layers.refresh(hide); if (on) moved(); },
+    filterChanged(hide) { dropCover(); if (hide) dropMelt(); layers.refresh(hide); if (on) moved(); },
     onLiveEvent(type, sid, p) {
-      if (type === 'remove' || type === 'flags') { cover = null; dropMelt(); }
+      if (type === 'remove' || type === 'flags') { dropCover(); dropMelt(); }
       layers.onLiveEvent(type, sid, p);
       if (on) redraw();
     },

@@ -342,6 +342,46 @@ test('the volume: faces snap inside it at the same X, Y and Z, nothing zooms out
   });
 });
 
+test('the volume in between: Free picked while it turns, the canvas moved by somebody else, and leaving sideways', async () => {
+  await inBrowser(async ({ stageEl }) => {
+    const page = fakePage([{ face: 'cube-front', id: 90 }, { face: 'cube-3', id: 93 }]);
+    const { camera, solidState, settle } = page;
+    const calls = [];
+    const layers = { prepare: () => false, ready: () => true, get: () => ({ sheets: [], z: camera.z }), give: (_n, _f, _at, list) => calls.push(`give ${list.length}`), clear() {}, refresh() {}, onLiveEvent() {} };
+    // What is in sight is known from the last painting, so the canvas has to be painted first
+    let painted = 0;
+    page.renderer.takeInk = () => { painted++; return { width: 9 }; };
+    page.renderer.getStrokesInSight = () => (painted > 0 ? [{ id: 1, q: 0.125 }] : null);
+    const view = createVolumeView({ ...page.host, stageEl, layers });
+    solidState.setSolid('cube', null, 0);
+    view.turnTo(3);
+    assert.deepEqual(calls, ['give 1']);
+    page.frame();
+    view.setFree();
+    assert.equal(view.isFree, false, 'it lands first');
+    settle();
+    assert.equal(solidState.faceIndex, 3);
+    assert.equal(view.isFree, true, 'and opens then');
+
+    // X, Y and Z typed in: the marks in the air come along with the walls
+    camera.setView(700, -200, 1);
+    page.frame();
+    const { at } = view.frame();
+    const { U, V } = getShape('cube').faces[3];
+    const M = quatToMat(view.turn);
+    const p = [0, 1, 2].map((k) => U[k] * 700 - V[k] * 200);
+    assert.ok(Math.hypot(...matMulVec(M, p).map((v, i) => v - [at.x, at.y, at.d][i])) < 1e-6);
+
+    // Out of the volume with another face in front: the flat canvas has to know
+    view.show(0);
+    settle();
+    view.leaveNow();
+    assert.equal(solidState.faceIndex, 0);
+    assert.equal(page.canvasIds.at(-1), 90);
+    view.destroy();
+  });
+});
+
 test('leaving a canvas takes a second try, and moving around at the outermost layer never leaves', () => {
   let now = 0;
   const seen = [];

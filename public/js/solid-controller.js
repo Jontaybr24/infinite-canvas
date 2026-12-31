@@ -114,8 +114,9 @@ export function createSolidController({
 
   // Free: the walls come into sight and turn any way. Face: the wall in front fills the screen.
   async function setFree(on) {
-    const { volume } = await load();
-    if (on) volume.setFree(); else if (volume.isFree) volume.land();
+    const { volume, space } = await load();
+    if (space.isOn) return;
+    if (on) volume.setFree(); else if (volume.isFree) volume.land(); else volume.turnTo(solidState.faceIndex); // takes back a Free picked on the way
   }
   async function showAll() {
     const { volume, space, guard } = await load();
