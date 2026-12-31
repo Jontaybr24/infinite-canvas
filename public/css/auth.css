@@ -1,0 +1,166 @@
+/* Sign-in, invite and notice pages. They load only this file. */
+:root { color-scheme: dark; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* the same color as the track canvas */
+html { background: #04050d; }
+
+.auth-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  color: #eef2ff;
+  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+/* Room for the whole track above the card. It gives way first when the card needs the space. */
+.auth-page::before {
+  content: "";
+  flex: 0 1 clamp(0px, calc(100vh - 560px), 240px);
+  flex-basis: clamp(0px, calc(100dvh - 560px), 240px);
+  margin-top: auto;
+}
+/* bottom space that stays there when a small screen has to scroll */
+.auth-page::after {
+  content: "";
+  flex: 0 0 max(12px, env(safe-area-inset-bottom));
+}
+/* the script places and sizes it around the sign */
+.infinity-track { position: fixed; top: 0; left: 0; pointer-events: none; }
+
+.auth-card {
+  position: relative;
+  flex: none;
+  width: 100%;
+  max-width: 384px;
+  margin-bottom: auto;
+  padding: 20px;
+  border: 1px solid #343a6b;
+  border-radius: 18px;
+  background: rgba(9, 11, 26, 0.86);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6), 0 0 44px rgba(99, 102, 241, 0.2);
+}
+.auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+h1 { margin: 0; font-size: 20px; line-height: 1.25; }
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin-bottom: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #11142b;
+}
+button { font: inherit; font-weight: 600; cursor: pointer; }
+.auth-tabs button {
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #b4bde0;
+}
+.auth-tabs button[aria-selected="true"] {
+  background: linear-gradient(100deg, #1d4ed8, #6d28d9);
+  color: #fff;
+}
+
+label { display: block; margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: #cdd5f5; }
+input[type="text"], input[type="password"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid #5c669c;
+  border-radius: 10px;
+  background: #070916;
+  color: #f5f7ff;
+  font: inherit;
+  /* 16px stops phones from zooming in on a tapped field */
+  font-size: 16px;
+}
+:focus-visible { outline: 3px solid #a5b4fc; outline-offset: 2px; }
+
+.auth-pw { display: flex; gap: 8px; }
+.auth-pw input { flex: 1; min-width: 0; }
+.auth-pw button {
+  flex: none;
+  min-width: 68px;
+  border: 1px solid #5c669c;
+  border-radius: 10px;
+  background: #11142b;
+  color: #dbe2ff;
+}
+.auth-hint { margin: 5px 0 0; font-size: 13px; color: #9aa4cc; }
+.auth-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin-bottom: 0;
+  font-weight: 400;
+  cursor: pointer;
+}
+.auth-check input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: #7c3aed; }
+
+.auth-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 16px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(100deg, #2563eb, #7c3aed);
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+.auth-btn:hover { filter: brightness(1.12); }
+.auth-btn:disabled { opacity: 0.6; cursor: progress; }
+
+.auth-error {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border: 1px solid #fb7185;
+  border-radius: 10px;
+  background: #3a0d1e;
+  color: #ffe0e6;
+  font-size: 14px;
+}
+/* empty, it takes no room but stays ready to be read out */
+.auth-error:empty { margin: 0; padding: 0; border: 0; }
+.auth-note { margin: 14px 0 0; font-size: 13px; color: #aab4d8; text-align: center; }
+.auth-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 4px;
+  color: #a5c8ff;
+  font-weight: 600;
+  text-align: center;
+}
+
+@media (max-width: 380px) {
+  .auth-card { padding: 16px; }
+  .auth-tabs button { font-size: 14px; }
+}
+@media (max-height: 500px) {
+  .auth-card { padding: 14px 18px; }
+  .auth-head { margin-bottom: 8px; }
+  label { margin-top: 8px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .auth-btn { transition: filter 150ms ease; }
+}

@@ -1,232 +1,257 @@
-// Continuous flowing infinity symbol made entirely out of ASCII characters for all sign-in screens.
-// Respects prefers-reduced-motion by rendering a crisp static ASCII infinity frame.
+// The infinity sign behind the sign-in card: a race track made of ASCII characters.
+// The color runs around the loop from blue to purple and back, and bright runners race along it.
+// Characters are painted once into a sprite sheet, a frame only redraws the cells that changed, and the
+// canvas covers just the sign, so little of the screen is repainted. With reduced motion it shows one still frame.
 
-const THEMES = {
-  cyan: {
-    bg: '#03050d',
-    glowA: [56, 189, 248],
-    glowB: [167, 139, 250],
-    core: [224, 242, 254],
-    ambient: 'rgba(56, 189, 248, 0.10)',
-  },
-  purple: {
-    bg: '#05020d',
-    glowA: [192, 132, 252],
-    glowB: [232, 121, 249],
-    core: [250, 232, 255],
-    ambient: 'rgba(192, 132, 252, 0.10)',
-  },
-  blue: {
-    bg: '#020612',
-    glowA: [56, 189, 248],
-    glowB: [96, 165, 250],
-    core: [219, 234, 254],
-    ambient: 'rgba(96, 165, 250, 0.10)',
-  },
-};
+const BG = [4, 5, 13]; // the page color in auth.css
+const BLUE = [56, 132, 255];
+const PURPLE = [176, 84, 255];
+const WHITE = [255, 255, 255];
+const SHADES = 16; // steps between blue and purple
+// Brightness of halo, road, rail, trail and runner head: below 0 fades into the page, above 0 lights up
+const TIERS = [-0.6, -0.3, 0.08, 0.4, 0.85];
+const HALO = 0;
+const ROAD = 1;
+const RAIL = 2;
 
-// Pure printable ASCII glyphs ordered from faint edge to dense luminous core
-const RIBBON_CHARS = '.:~-=+*oO08&%#@';
-const STREAM_CHARS = '018oO+*=@#%&$~:-';
-const AMBIENT_CHARS = '.,:;~-`';
+const GLYPHS = ' .:-=+*#@|/\\';
+const CHEVRON = [0, 0, 0, 1, 2, 3]; // " .:-", thickest in front
+const TRAIL = [8, 8, 7, 6, 6, 5, 5, 4, 3, 2, 1]; // a runner from head to tail
+const RAIL_GLYPH = [4, 11, 9, 10]; // = \ | / by the direction of the track
+const HALF_WIDTH = 0.135; // half the track, in curve units
+const TALL = 0.354 * 1.08 + HALF_WIDTH; // half the height of the whole sign
+const RUNNERS = [0.21, 0.235, 0.265]; // laps a second
+const COLOR_LAPS = 0.11;
+const ROAD_LAPS = 0.12;
 
-// Pre-sample Lemniscate of Bernoulli curve with uniform-ish arc-length progression
-const CURVE_N = 280;
-const curveX = new Float32Array(CURVE_N);
-const curveY = new Float32Array(CURVE_N);
-const curveS = new Float32Array(CURVE_N);
-{
-  let acc = 0;
-  let px = 1, py = 0;
-  for (let i = 0; i < CURVE_N; i++) {
-    const t = (i / CURVE_N) * Math.PI * 2;
-    const s = Math.sin(t);
-    const c = Math.cos(t);
-    const den = 1 + s * s;
-    const x = c / den;
-    const y = (s * c) / den;
-    curveX[i] = x;
-    curveY[i] = y;
-    if (i > 0) acc += Math.hypot(x - px, y - py);
-    curveS[i] = acc;
-    px = x; py = y;
-  }
-  const totalLen = acc + Math.hypot(curveX[0] - px, curveY[0] - py);
-  for (let i = 0; i < CURVE_N; i++) curveS[i] /= totalLen;
+// 0 is blue and 1 is purple. One lap goes blue, purple, blue with no jump anywhere.
+export const purpleAt = (lap) => 0.5 - 0.5 * Math.cos(lap * Math.PI * 2);
+const SHADE_AT = Uint8Array.from({ length: 256 }, (_, i) => Math.round(purpleAt(i / 256) * (SHADES - 1)));
+
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+const rgb = (c) => `rgb(${c})`;
+
+// Lemniscate of Bernoulli, and for each point how far round the loop it is. It crosses in the middle:
+// the first half of the points is one pass through the crossing, the second half is the other.
+const N = 360;
+const CURVE_X = new Float32Array(N);
+const CURVE_Y = new Float32Array(N);
+const CURVE_S = new Float32Array(N);
+let curveLength = 0;
+for (let i = 0; i < N; i++) {
+  const t = (i / N) * Math.PI * 2;
+  const d = 1 + Math.sin(t) ** 2;
+  CURVE_X[i] = Math.cos(t) / d;
+  CURVE_Y[i] = (Math.sin(t) * Math.cos(t)) / d;
+  if (i) curveLength += Math.hypot(CURVE_X[i] - CURVE_X[i - 1], CURVE_Y[i] - CURVE_Y[i - 1]);
+  CURVE_S[i] = curveLength;
 }
+curveLength += Math.hypot(CURVE_X[0] - CURVE_X[N - 1], CURVE_Y[0] - CURVE_Y[N - 1]);
+for (let i = 0; i < N; i++) CURVE_S[i] /= curveLength;
 
-function initAsciiInfinity() {
-  const canvas = document.getElementById('infinity-bg') || document.getElementById('matrix-bg');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
+function start(canvas) {
+  const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) return;
+  const sheet = document.createElement('canvas');
+  const card = document.querySelector('.auth-card');
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const heads = new Float32Array(RUNNERS.length);
+  let cw = 0; // one character cell, in device pixels
+  let ch = 0;
+  let sheetKey = '';
+  // one entry per cell of the sign
+  let count = 0;
+  let cellX, cellY, arc, side, kind, glyph, shown;
+  let roadSteps = 0; // chevron steps in one lap
+  let lane = 0; // how far from the middle a runner reaches, in cells
 
-  const themeName = canvas.dataset.theme || 'cyan';
-  const theme = THEMES[themeName] || THEMES.cyan;
-  const reduceMotion = typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  let vw = 0, vh = 0, dpr = 1;
-  let cols = 0, rows = 0, cellW = 11, cellH = 17, fontSize = 14;
-  // Precomputed grid distance & curve arc position per ASCII cell
-  let cellDist = new Float32Array(0);
-  let cellArc = new Float32Array(0);
-  let cellHash = new Uint8Array(0);
-  let activeCells = new Int32Array(0);
-  let activeCount = 0;
-
-  function rebuildGrid() {
-    dpr = Math.min(2, window.devicePixelRatio || 1);
-    vw = window.innerWidth;
-    vh = window.innerHeight;
-    canvas.width = Math.max(1, Math.round(vw * dpr));
-    canvas.height = Math.max(1, Math.round(vh * dpr));
-
-    fontSize = vw < 520 ? 12 : 15;
-    cellW = Math.round(fontSize * 0.64);
-    cellH = Math.round(fontSize * 1.12);
-    cols = Math.ceil(vw / cellW) + 1;
-    rows = Math.ceil(vh / cellH) + 1;
-
-    const total = cols * rows;
-    cellDist = new Float32Array(total);
-    cellArc = new Float32Array(total);
-    cellHash = new Uint8Array(total);
-
-    const cx = vw * 0.5;
-    const cy = vh * 0.5;
-    const scaleX = Math.min(vw * 0.44, vh * 0.72);
-    const scaleY = scaleX * 1.08;
-
-    const haloRadius = 0.34;
-    const tmpActive = [];
-    for (let r = 0; r < rows; r++) {
-      const ny = ((r + 0.5) * cellH - cy) / Math.max(1, scaleY);
-      const rowOff = r * cols;
-      for (let c = 0; c < cols; c++) {
-        const nx = ((c + 0.5) * cellW - cx) / Math.max(1, scaleX);
-        let minD2 = 99;
-        let bestS = 0;
-        if (Math.abs(nx) < 1.38 && Math.abs(ny) < 0.78) {
-          for (let i = 0; i < CURVE_N; i++) {
-            const dx = nx - curveX[i];
-            const dy = ny - curveY[i];
-            const d2 = dx * dx + dy * dy;
-            if (d2 < minD2) { minD2 = d2; bestS = curveS[i]; }
-          }
-        }
-        const idx = rowOff + c;
-        const dist = Math.sqrt(minD2);
-        const h = ((c * 73 + r * 151 + c * r * 13) & 255);
-        cellDist[idx] = dist;
-        cellArc[idx] = bestS;
-        cellHash[idx] = h;
-        if (dist <= haloRadius || (h & 7) === 0) tmpActive.push(idx);
-      }
+  function paintSheet(fontPx) {
+    const key = `${cw} ${ch} ${fontPx}`;
+    if (key === sheetKey) return;
+    sheetKey = key;
+    sheet.width = cw * GLYPHS.length;
+    sheet.height = ch * SHADES * TIERS.length;
+    const s = sheet.getContext('2d', { alpha: false });
+    s.fillStyle = rgb(BG);
+    s.fillRect(0, 0, sheet.width, sheet.height);
+    s.font = `700 ${fontPx}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+    s.textAlign = 'center';
+    s.textBaseline = 'middle';
+    for (let row = 0; row < SHADES * TIERS.length; row++) {
+      const base = mix(BLUE, PURPLE, Math.floor(row / TIERS.length) / (SHADES - 1));
+      const light = TIERS[row % TIERS.length];
+      s.fillStyle = rgb(light < 0 ? mix(base, BG, -light) : mix(base, WHITE, light));
+      for (let g = 1; g < GLYPHS.length; g++) s.fillText(GLYPHS[g], (g + 0.5) * cw, (row + 0.5) * ch, cw);
     }
-    activeCells = Int32Array.from(tmpActive);
-    activeCount = activeCells.length;
   }
 
-  function render(nowMs) {
-    const t = reduceMotion ? 0 : nowMs * 0.001;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = theme.bg;
-    ctx.fillRect(0, 0, vw, vh);
+  // Sprite number: a row for each shade and brightness, a column for each character
+  function stamp(x, y, id) {
+    const col = id % GLYPHS.length;
+    ctx.drawImage(sheet, col * cw, ((id - col) / GLYPHS.length) * ch, cw, ch, x, y, cw, ch);
+  }
 
-    ctx.font = `700 ${fontSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+  function build() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = document.documentElement.clientWidth;
+    const h = document.documentElement.clientHeight;
 
-    const ribbonRadius = 0.21;
-    const haloRadius = 0.34;
-    const [ar, ag, ab] = theme.glowA;
-    const [br, bg, bb] = theme.glowB;
-    const [cr, cg, cb] = theme.core;
+    // Above the card when there is room for a sign of fair size there, else behind the card
+    const room = card ? card.offsetTop : 0;
+    const fit = Math.min((w * 0.48) / (1 + HALF_WIDTH), (room * 0.44) / TALL, 440);
+    const above = fit >= Math.min(w * 0.3, 180);
+    const scale = above ? fit : Math.min(w * 0.44, h * 0.72);
+    const midX = w / 2;
+    const midY = above ? room / 2 : h / 2;
 
-    for (let ai = 0; ai < activeCount; ai++) {
-      const idx = activeCells[ai];
-      const r = (idx / cols) | 0;
-      const c = idx - r * cols;
-      const py = (r + 0.5) * cellH;
-      const px = (c + 0.5) * cellW;
-      const d = cellDist[idx];
+    const size = Math.max(9, Math.min(15, Math.round(scale / 20)));
+    cw = Math.round(Math.max(5, Math.round(size * 0.62)) * dpr);
+    ch = Math.round(size * 1.12 * dpr);
+    paintSheet(Math.round(size * dpr));
+    const cellW = cw / dpr;
+    const cellH = ch / dpr;
 
-      if (d > haloRadius) {
-        const h = cellHash[idx];
-        const ch = AMBIENT_CHARS[(h + Math.floor(t * 2)) % AMBIENT_CHARS.length];
-        ctx.fillStyle = theme.ambient;
-        ctx.fillText(ch, px, py);
-        continue;
-      }
+    const px = CURVE_X.map((x) => midX + x * scale);
+    const py = CURVE_Y.map((y) => midY + y * scale * 1.08);
+    const half = HALF_WIDTH * scale;
+    roadSteps = 6 * Math.round((curveLength * scale) / (cellW * 6));
+    lane = (half * 0.55) / cellW;
 
-      const s = cellArc[idx];
-      const flow = (s * 24 - t * 3.6);
-      const wave = 0.5 + 0.5 * Math.sin(flow * Math.PI * 2);
-      const d1 = (((s - (t * 0.24) % 1 + 1.5) % 1) - 0.5) * 9;
-      const d2 = (((s - ((t * 0.24 + 0.5) % 1) + 1.5) % 1) - 0.5) * 9;
-      const p1 = Math.exp(-(d1 * d1));
-      const p2 = Math.exp(-(d2 * d2));
-      const pulse = Math.max(p1, p2);
+    // only the cells the sign can reach
+    const c0 = Math.max(0, Math.floor((midX - scale - half - cellH) / cellW));
+    const c1 = Math.min(Math.ceil(w / cellW), Math.ceil((midX + scale + half + cellH) / cellW));
+    const r0 = Math.max(0, Math.floor((midY - TALL * scale - cellH) / cellH));
+    const r1 = Math.min(Math.ceil(h / cellH), Math.ceil((midY + TALL * scale + cellH) / cellH));
+    canvas.width = Math.max(1, (c1 - c0) * cw);
+    canvas.height = Math.max(1, (r1 - r0) * ch);
+    Object.assign(canvas.style, {
+      left: `${c0 * cellW}px`,
+      top: `${r0 * cellH}px`,
+      width: `${canvas.width / dpr}px`,
+      height: `${canvas.height / dpr}px`,
+    });
+    ctx.fillStyle = rgb(BG);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const most = Math.max(0, (c1 - c0) * (r1 - r0));
+    cellX = new Int32Array(most);
+    cellY = new Int32Array(most);
+    arc = new Float32Array(most);
+    side = new Float32Array(most);
+    kind = new Uint8Array(most);
+    glyph = new Uint8Array(most);
+    shown = new Uint16Array(most);
+    count = 0;
 
-      if (d <= ribbonRadius) {
-        const coreFrac = 1 - d / ribbonRadius;
-        const intensity = Math.min(1, coreFrac * 0.82 + wave * 0.22 + pulse * 0.48);
-        const charIdx = Math.min(
-          RIBBON_CHARS.length - 1,
-          Math.max(0, Math.floor((intensity * 0.72 + ((Math.floor(s * 96 - t * 18) + cellHash[idx]) & 7) / 28) * RIBBON_CHARS.length)),
-        );
-        const ch = pulse > 0.58
-          ? STREAM_CHARS[(Math.floor(s * 120 - t * 24) + cellHash[idx] + 1000) % STREAM_CHARS.length]
-          : RIBBON_CHARS[charIdx];
+    // Direction of the track at point i, and half the size of a cell measured across it
+    const across = (i) => {
+      const before = (i + N - 1) % N;
+      const after = (i + 1) % N;
+      const angle = Math.atan2(py[after] - py[before], px[after] - px[before]);
+      return { angle, edge: (Math.abs(Math.cos(angle)) * cellH + Math.abs(Math.sin(angle)) * cellW) / 2 };
+    };
 
-        const mix = 0.5 + 0.5 * Math.sin((s * 2 - t * 0.35) * Math.PI * 2);
-        let rr = ar * (1 - mix) + br * mix;
-        let gg = ag * (1 - mix) + bg * mix;
-        let bbv = ab * (1 - mix) + bb * mix;
-        const hot = Math.max(0, Math.min(1, coreFrac * 0.55 + pulse * 0.75 - 0.35));
-        rr = Math.round(rr * (1 - hot) + cr * hot);
-        gg = Math.round(gg * (1 - hot) + cg * hot);
-        bbv = Math.round(bbv * (1 - hot) + cb * hot);
-        const alpha = Math.min(1, 0.28 + intensity * 0.72);
-        ctx.fillStyle = `rgba(${rr},${gg},${bbv},${alpha.toFixed(2)})`;
-        ctx.fillText(ch, px, py);
-      } else {
-        const fall = 1 - (d - ribbonRadius) / (haloRadius - ribbonRadius);
-        const alpha = fall * fall * (0.28 + pulse * 0.25);
-        if (alpha > 0.04) {
-          const ch = RIBBON_CHARS[(cellHash[idx] + Math.floor(s * 40 - t * 8) + 1000) % 6];
-          ctx.fillStyle = `rgba(${ar},${ag},${ab},${alpha.toFixed(2)})`;
-          ctx.fillText(ch, px, py);
+    for (let r = r0; r < r1; r++) {
+      const y = (r + 0.5) * cellH;
+      for (let c = c0; c < c1; c++) {
+        const x = (c + 0.5) * cellW;
+        // the nearest point of each pass
+        let a = 0;
+        let b = N / 2;
+        let da = Infinity;
+        let db = Infinity;
+        for (let i = 0; i < N; i++) {
+          const d = (x - px[i]) ** 2 + (y - py[i]) ** 2;
+          if (i < N / 2) {
+            if (d < da) { da = d; a = i; }
+          } else if (d < db) { db = d; b = i; }
         }
+        let i = da < db ? a : b;
+        let d = Math.sqrt(Math.min(da, db));
+        // At the crossing the second pass goes over the first, which breaks just short of it
+        if (Math.abs(x - midX) < scale * 0.4) {
+          const over = Math.sqrt(db);
+          const reach = half + across(b).edge;
+          if (over <= reach) { i = b; d = over; }
+          else if (over <= reach + cellW * 1.5) continue;
+          else { i = a; d = Math.sqrt(da); }
+        }
+        const { angle, edge } = across(i);
+        let type = ROAD;
+        if (Math.abs(d - half) <= edge) type = RAIL;
+        else if (d > half) {
+          if (d > half + cellH || (c * 7 + r * 13) % 5) continue;
+          type = HALO;
+        }
+        cellX[count] = (c - c0) * cw;
+        cellY[count] = (r - r0) * ch;
+        arc[count] = CURVE_S[i];
+        side[count] = d / cellW;
+        kind[count] = type;
+        glyph[count] = type === RAIL ? RAIL_GLYPH[(Math.round(angle / (Math.PI / 4)) + 4) % 4] : 1;
+        count++;
       }
     }
   }
 
+  function frame(t) {
+    const turn = 1 - ((t * COLOR_LAPS) % 1);
+    const flow = 6 - ((t * ROAD_LAPS * roadSteps) % 6);
+    for (let k = 0; k < heads.length; k++) heads[k] = (t * RUNNERS[k] + k / heads.length) % 1;
+
+    for (let i = 0; i < count; i++) {
+      const s = arc[i];
+      let tier = kind[i];
+      let g = tier === ROAD ? CHEVRON[((s * roadSteps + side[i] + flow) | 0) % 6] : glyph[i];
+      for (let k = 0; k < heads.length; k++) {
+        let behind = heads[k] - s;
+        if (behind < 0) behind += 1;
+        if (behind >= 0.1) continue;
+        if (kind[i] === RAIL) {
+          if (behind < 0.03) tier = RAIL + 1; // the rails light up as a runner passes
+        } else if (kind[i] === ROAD && side[i] <= lane) {
+          tier = behind < 0.014 ? 4 : behind < 0.05 ? 3 : 2;
+          g = TRAIL[(behind * 110) | 0];
+        }
+      }
+      const id = g ? (SHADE_AT[((s + turn) * 256) & 255] * TIERS.length + tier) * GLYPHS.length + g : 0;
+      if (id !== shown[i]) {
+        shown[i] = id;
+        stamp(cellX[i], cellY[i], id);
+      }
+    }
+  }
+
+  const draw = () => frame(still.matches ? 2 : performance.now() / 1000);
   let raf = 0;
-  let lastDraw = 0;
+  let last = 0;
   function loop(now) {
-    raf = 0;
-    if (document.hidden || reduceMotion) return;
-    if (now - lastDraw >= 30) {
-      lastDraw = now;
-      render(now);
-    }
     raf = requestAnimationFrame(loop);
+    if (now - last < 32) return; // no more than 30 frames a second
+    last = now;
+    frame(now / 1000);
+  }
+  function play() {
+    cancelAnimationFrame(raf);
+    draw();
+    if (!still.matches && !document.hidden) raf = requestAnimationFrame(loop);
   }
 
-  rebuildGrid();
-  render(performance.now());
-  if (!reduceMotion) raf = requestAnimationFrame(loop);
+  build();
+  play();
 
-  window.addEventListener('resize', () => {
-    rebuildGrid();
-    render(performance.now());
+  let resizing = 0;
+  addEventListener('resize', () => {
+    cancelAnimationFrame(resizing);
+    resizing = requestAnimationFrame(() => { build(); draw(); });
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !reduceMotion && !raf) raf = requestAnimationFrame(loop);
+    if (document.hidden) cancelAnimationFrame(raf);
+    else play();
   });
+  still.addEventListener('change', play);
 }
 
-initAsciiInfinity();
+if (typeof document !== 'undefined') {
+  const canvas = document.getElementById('infinity-bg');
+  if (canvas) start(canvas);
+}

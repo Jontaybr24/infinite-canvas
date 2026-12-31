@@ -66,7 +66,10 @@ function renderNotice(title, heading, message, linkHref, linkText) {
 <body class="auth-page">
   <canvas id="infinity-bg" class="infinity-track" aria-hidden="true"></canvas>
   <main class="auth-card">
-    <h1>${escapeHtml(heading)}</h1>
+    <header class="auth-head">
+      <img src="/logo.svg" alt="" width="40" height="40">
+      <h1>${escapeHtml(heading)}</h1>
+    </header>
     <p class="auth-note">${escapeHtml(message)}</p>
     <a class="auth-btn" href="${escapeHtml(linkHref)}">${escapeHtml(linkText)}</a>
   </main>

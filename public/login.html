@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="scroll-page">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -7,52 +7,55 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/auth.css">
 </head>
-<body class="neon-auth-page neon-cyan">
-  <canvas id="infinity-bg" class="ascii-infinity-canvas infinity-track" data-theme="cyan" aria-hidden="true"></canvas>
-  <main class="neon-auth-card">
-    <div class="brand-lockup portal-brand">
-      <img class="brand-logo" src="/logo.svg" alt="" width="46" height="46" aria-hidden="true">
-      <div>
-        <p class="neon-kicker">Infinite Canvas // Account</p>
-        <h1 id="auth-heading">Sign In</h1>
-      </div>
+<body class="auth-page">
+  <canvas id="infinity-bg" class="infinity-track" aria-hidden="true"></canvas>
+  <main class="auth-card">
+    <header class="auth-head">
+      <img src="/logo.svg" alt="" width="40" height="40">
+      <h1>Infinite Canvas</h1>
+    </header>
+
+    <div id="auth-tabs" class="auth-tabs" role="tablist" aria-label="Sign in or create an account">
+      <button id="tab-signin" type="button" role="tab" aria-selected="true" aria-controls="auth-panel">Sign In</button>
+      <button id="tab-signup" type="button" role="tab" aria-selected="false" aria-controls="auth-panel" tabindex="-1">Create Account</button>
     </div>
 
-    <div class="neon-tabs" role="tablist" aria-label="Account mode">
-      <button id="tab-signin" type="button" class="neon-tab active" role="tab" aria-selected="true">Sign In</button>
-      <button id="tab-signup" type="button" class="neon-tab" role="tab" aria-selected="false">Create Account</button>
-    </div>
+    <div id="auth-panel" role="tabpanel" aria-labelledby="tab-signin">
+      <p id="auth-error" class="auth-error" role="alert"></p>
+      <!-- method="post": a password must never end up in the address, not even if the script fails -->
+      <form id="auth-form" method="post">
+        <label for="auth-user">Username</label>
+        <input id="auth-user" name="username" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required autofocus>
+        <p id="user-hint" class="auth-hint" data-signup hidden>3 to 24 letters, numbers, - or _</p>
 
-    <p id="auth-error" class="neon-error hidden" role="alert"></p>
+        <div data-signup hidden>
+          <label for="auth-display">Display Name (optional)</label>
+          <input id="auth-display" name="displayName" type="text" autocomplete="nickname" maxlength="32">
+        </div>
 
-    <form id="auth-form">
-      <label class="neon-label" for="auth-user">Username</label>
-      <input id="auth-user" class="neon-input" name="username" type="text" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_-]{3,24}" required autofocus>
+        <label for="auth-pw">Password</label>
+        <div class="auth-pw">
+          <input id="auth-pw" name="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+          <button id="auth-show" type="button" aria-label="Show password" aria-controls="auth-pw">Show</button>
+        </div>
+        <p id="pw-hint" class="auth-hint" data-signup hidden>At least 8 characters</p>
 
-      <div id="signup-extra" class="hidden">
-        <label class="neon-label" for="auth-display">Artist Display Name (optional)</label>
-        <input id="auth-display" class="neon-input" name="displayName" type="text" maxlength="32" placeholder="Defaults to your username">
-
-        <label class="neon-check">
+        <label class="auth-check" data-signup hidden>
           <input id="auth-sign-art" type="checkbox" checked>
-          <span>Leave my name on artwork I draw (changeable anytime)</span>
+          <span>Leave my name on artwork I draw</span>
         </label>
-      </div>
 
-      <label class="neon-label" for="auth-pw">Password</label>
-      <input id="auth-pw" class="neon-input" name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required>
+        <button id="auth-submit" class="auth-btn" type="submit" disabled>Sign In</button>
+      </form>
+    </div>
 
-      <button id="auth-submit" class="neon-btn" type="submit">Enter Canvas</button>
-    </form>
-
-    <p class="neon-foot">
-      Accounts unlock saved Bookmarks and optional Artwork Credit.<br>
-      <a id="anon-back" class="neon-link" href="/">Or continue drawing anonymously &rarr;</a>
-    </p>
+    <p class="auth-note">An account saves your bookmarks and can put your name on your art.</p>
+    <a id="anon-back" class="auth-link" href="/">Keep drawing without an account</a>
+    <noscript><p class="auth-note">Turn on JavaScript to sign in.</p></noscript>
   </main>
-  <script type="module" src="/js/ascii-infinity.js"></script>
   <script type="module" src="/js/login.js"></script>
+  <script type="module" src="/js/ascii-infinity.js"></script>
 </body>
 </html>

@@ -1,32 +1,31 @@
 <!doctype html>
-<html lang="en" class="scroll-page">
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <title>Accept Moderator Invite — Infinite Canvas</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/auth.css">
 </head>
-<body class="neon-auth-page neon-blue matrix-page matrix-blue">
-  <canvas id="infinity-bg" class="ascii-infinity-canvas infinity-track" data-theme="blue" aria-hidden="true"></canvas>
-  <main class="neon-auth-card">
-    <div class="brand-lockup portal-brand">
-      <img class="brand-logo" src="/logo.svg" alt="" width="48" height="48" aria-hidden="true">
-      <div>
-        <p class="neon-kicker">Infinite Canvas // One-Time Invite</p>
-        <h1>Create Mod Account</h1>
-      </div>
-    </div>
-    <p class="matrix-sub">__LABEL__</p>
+<body class="auth-page">
+  <canvas id="infinity-bg" class="infinity-track" aria-hidden="true"></canvas>
+  <main class="auth-card">
+    <header class="auth-head">
+      <img src="/logo.svg" alt="" width="40" height="40">
+      <h1>Create Moderator Account</h1>
+    </header>
+    <p class="auth-note">__LABEL__</p>
     <form method="post" action="/mod/invite/__TOKEN__">
-      <label class="neon-label" for="inv-user">Choose username (3-32 chars)</label>
-      <input id="inv-user" class="neon-input" name="username" type="text" autocomplete="username" pattern="[A-Za-z0-9_-]{3,32}" minlength="3" maxlength="32" required autofocus>
-      <label class="neon-label" for="inv-pw">Password (8+ chars)</label>
-      <input id="inv-pw" class="neon-input" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
-      <label class="neon-label" for="inv-confirm">Confirm password</label>
-      <input id="inv-confirm" class="neon-input" name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
-      <button class="neon-btn" type="submit">Activate Moderator Access</button>
+      <label for="inv-user">Username</label>
+      <input id="inv-user" name="username" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" pattern="[A-Za-z0-9_\-]{3,32}" minlength="3" maxlength="32" aria-describedby="inv-user-hint" required autofocus>
+      <p id="inv-user-hint" class="auth-hint">3 to 32 letters, numbers, - or _</p>
+      <label for="inv-pw">Password</label>
+      <input id="inv-pw" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="inv-pw-hint" required>
+      <p id="inv-pw-hint" class="auth-hint">At least 8 characters</p>
+      <label for="inv-confirm">Confirm Password</label>
+      <input id="inv-confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+      <button class="auth-btn" type="submit">Activate Moderator Access</button>
     </form>
   </main>
   <script type="module" src="/js/ascii-infinity.js"></script>
