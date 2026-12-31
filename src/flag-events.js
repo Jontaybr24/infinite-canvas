@@ -5,8 +5,8 @@ export function createFlagEvents(dbCtx, events) {
   function tellArtists(strokeIds) {
     const byArtist = new Map();
     for (const id of strokeIds.slice(0, 2000)) {
-      const row = dbCtx.stmts.getStrokeById.get(id);
-      if (row && row.painter_key) byArtist.set(row.painter_key, row.canvas_id);
+      const row = dbCtx.stmts.getStrokePeople.get(id);
+      if (row && row.painter) byArtist.set(row.painter, row.canvas_id);
     }
     for (const [painterKey, sheetId] of byArtist) events.emitToPainter(sheetId, painterKey, 'my-flags', {});
   }

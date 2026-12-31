@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { createAnswers } from '../src/answers.js';
 
 const read = async (p) => JSON.parse((await p).raw.toString());
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('a finished answer is reused, and never after something was removed', async () => {
   const a = createAnswers();
@@ -15,15 +14,18 @@ test('a finished answer is reused, and never after something was removed', async
 });
 
 test('new strokes: a quick answer is fresh, a slow one comes later and the last one goes out now', async () => {
-  const a = createAnswers();
+  const quick = createAnswers(8, 60_000);
+  await quick.get('k', 's', 1, async () => ({ n: 1 }));
+  assert.deepEqual(await read(quick.get('k', 's', 2, async () => ({ n: 2 }))), { n: 2 });
+
+  const a = createAnswers(8, 5);
   await a.get('k', 's', 1, async () => ({ n: 1 }));
-  assert.deepEqual(await read(a.get('k', 's', 2, async () => ({ n: 2 }))), { n: 2 });
-  let builds = 0;
-  const slow = async () => { builds++; await wait(500); return { n: 3 }; };
-  assert.deepEqual(await read(a.get('k', 's', 3, slow)), { n: 2 });
-  assert.deepEqual(await read(a.get('k', 's', 3, slow)), { n: 2 });
-  await wait(400);
-  assert.deepEqual(await read(a.get('k', 's', 3, slow)), { n: 3 });
+  let builds = 0, finish;
+  const slow = () => { builds++; return new Promise((resolve) => { finish = () => resolve({ n: 3 }); }); };
+  assert.deepEqual(await read(a.get('k', 's', 3, slow)), { n: 1 });
+  assert.deepEqual(await read(a.get('k', 's', 3, slow)), { n: 1 });
+  finish();
+  while ((await read(a.get('k', 's', 3, slow))).n !== 3) await new Promise((r) => { setTimeout(r, 5); });
   assert.equal(builds, 1);
 });
 

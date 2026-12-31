@@ -197,6 +197,7 @@ export function addStroke(dbCtx, opts) {
 
     if (budgetPlan) commitBudget(dbCtx, budgetPlan);
 
+    dbCtx.stmts.addPeople.run(sessionId, ipKey, painterKey || sessionId);
     const ins = dbCtx.stmts.insertStrokeWithAuthor.run(
       sheet.id,
       sessionId,
@@ -331,7 +332,8 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, lim
     if (!row || row.removed_at != null) {
       return { ok: false, status: 404, error: 'Stroke not found', scheduledClosed };
     }
-    if (row.session_id !== sessionId) {
+    const who = dbCtx.stmts.getStrokePeople.get(row.id);
+    if (who.session !== sessionId) {
       return { ok: false, status: 403, error: 'Not your stroke', scheduledClosed };
     }
     if (nowMs - row.created_at > limits.UNDO_WINDOW_MS) {
@@ -349,11 +351,11 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, lim
     }
     dbCtx.stmts.subCanvasBytes.run(row.bytes, 1, sheet.id);
     dbCtx.stmts.subRootTotals.run(row.bytes, 1, rootId);
-    refundBudgetInk(dbCtx, row.session_id, row.ip_key, row.ink, nowMs, limits);
+    refundBudgetInk(dbCtx, sessionId, who.ip, row.ink, nowMs, limits);
     const updatedSheet = dbCtx.stmts.getCanvasById.get(sheet.id);
     const updatedRoot = dbCtx.stmts.getCanvasById.get(rootId);
     const updatedCanvas = formatRootCanvas(dbCtx, updatedRoot, nowMs, limits);
-    const me = getBudgetSnapshot(dbCtx, row.session_id, row.ip_key, nowMs, isMaster, limits);
+    const me = getBudgetSnapshot(dbCtx, sessionId, who.ip, nowMs, isMaster, limits);
     return {
       ok: true,
       id: row.id,

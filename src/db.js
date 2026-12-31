@@ -46,11 +46,11 @@ CREATE TABLE IF NOT EXISTS strokes (
   removed_by TEXT CHECK (removed_by IS NULL OR removed_by IN ('self', 'master'))
 );
 
-CREATE INDEX IF NOT EXISTS idx_strokes_canvas_session
-  ON strokes(canvas_id, session_id);
-
-CREATE INDEX IF NOT EXISTS idx_strokes_created
-  ON strokes(created_at);
+-- Visitors' long keys, once each: session_id, ip_key and painter_key of a stroke hold the short id
+CREATE TABLE IF NOT EXISTS people (
+  id INTEGER PRIMARY KEY,
+  name TEXT UNIQUE NOT NULL
+);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS strokes_rt USING rtree(
   id, minx, maxx, miny, maxy, +canvas_id
@@ -176,17 +176,22 @@ export const REPORT_SQL = Object.freeze({
   getCanvasById: `SELECT * FROM canvases WHERE id = ?`,
   listChildSheets: `SELECT * FROM canvases WHERE parent_id = ? ORDER BY id ASC`,
   listRecentActivePainters: `
-      SELECT DISTINCT COALESCE(painter_key, session_id) AS pk
-      FROM strokes
-      WHERE created_at >= ? AND removed_at IS NULL
+      SELECT name AS pk FROM people WHERE id IN (
+        SELECT COALESCE(painter_key, session_id)
+        FROM strokes INDEXED BY idx_strokes_time
+        WHERE canvas_id IN (SELECT id FROM canvases) AND created_at >= ? AND removed_at IS NULL
+      )
     `,
   loadWindowStatsRows: `
-      SELECT s.canvas_id, s.session_id,
-             COALESCE(s.painter_key, s.session_id) AS pk,
-             s.ink, s.created_at
-      FROM strokes s
-      WHERE s.created_at >= ? AND s.removed_at IS NULL
-      ORDER BY s.created_at ASC
+      SELECT COALESCE(painter_key, session_id) AS pk, ink, created_at
+      FROM strokes INDEXED BY idx_strokes_time
+      WHERE canvas_id IN (SELECT id FROM canvases) AND created_at >= ? AND removed_at IS NULL
+    `,
+  getCanvasTimeBounds: `
+      SELECT MIN((SELECT MIN(created_at) FROM strokes WHERE canvas_id = c.id AND removed_at IS NULL)) AS minAt,
+             MAX((SELECT MAX(created_at) FROM strokes WHERE canvas_id = c.id AND removed_at IS NULL)) AS maxAt
+      FROM canvases c
+      WHERE c.id = ? OR c.parent_id = ?
     `,
   loadCanvasActiveMetaChunk: `
       SELECT s.id, s.session_id, s.painter_key, s.author_name,
@@ -202,6 +207,57 @@ export const REPORT_SQL = Object.freeze({
   getSpaceStroke: `SELECT * FROM strokes_space WHERE id = ?`,
 });
 
+// The short id of a long visitor key, as text like the columns it is compared with
+const PERSON = '(SELECT CAST(id AS TEXT) FROM people WHERE name = ?)';
+
+// Copies the database before its shape changes; without a good copy nothing is changed.
+function backupBefore(db, dbPath, label, what) {
+  const backupDir = path.join(path.dirname(dbPath), 'backups');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupPath = path.join(backupDir, `${label}-${stamp}-${path.basename(dbPath)}`);
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+    db.prepare('VACUUM INTO ?').run(backupPath);
+    const st = fs.statSync(backupPath);
+    if (!st.isFile() || st.size <= 0) throw new Error('the backup file is empty');
+  } catch (err) {
+    try { db.close(); } catch { /* ignore */ }
+    throw new Error(`Refusing ${what}: backup failed (${err.message})`);
+  }
+}
+
+// Long visitor keys were written into every stroke, and kept again in the indexes. Runs once.
+function shortenPeople(db, dbPath) {
+  if (db.prepare('PRAGMA user_version').get().user_version >= 1) return;
+  const hasStrokes = Boolean(db.prepare('SELECT 1 FROM strokes LIMIT 1').get());
+  if (hasStrokes && dbPath !== ':memory:') backupBefore(db, dbPath, 'pre-1.0', 'the move to short visitor ids');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // Old indexes first: they would be rewritten line by line
+    db.exec(`
+      DROP INDEX IF EXISTS idx_strokes_canvas_session;
+      DROP INDEX IF EXISTS idx_strokes_canvas_painter;
+      DROP INDEX IF EXISTS idx_strokes_created;
+      DROP INDEX IF EXISTS idx_strokes_stats;
+      DROP INDEX IF EXISTS idx_strokes_canvas_id;
+      INSERT OR IGNORE INTO people (name)
+        SELECT session_id FROM strokes UNION SELECT ip_key FROM strokes
+        UNION SELECT painter_key FROM strokes WHERE painter_key IS NOT NULL;
+      UPDATE strokes SET
+        session_id = (SELECT id FROM people WHERE name = session_id),
+        ip_key = (SELECT id FROM people WHERE name = ip_key),
+        painter_key = (SELECT id FROM people WHERE name = painter_key);
+      PRAGMA user_version = 1;
+    `);
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    try { db.close(); } catch { /* ignore */ }
+    throw err;
+  }
+  return hasStrokes;
+}
+
 export function openDb(dataDir) {
   let dbPath = ':memory:';
   if (dataDir && dataDir !== ':memory:') {
@@ -212,6 +268,7 @@ export function openDb(dataDir) {
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA synchronous = NORMAL;');
+    db.exec('PRAGMA journal_size_limit = 16777216;'); // give disk space back after a big change
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
@@ -233,20 +290,7 @@ export function openDb(dataDir) {
 
   if (needsSheetsMigration) {
     if (hadCanvasesTable && dbPath !== ':memory:') {
-      const backupDir = path.join(path.dirname(dbPath), 'backups');
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const backupPath = path.join(backupDir, `pre-3d-${stamp}-${path.basename(dbPath)}`);
-      try {
-        fs.mkdirSync(backupDir, { recursive: true });
-        db.prepare('VACUUM INTO ?').run(backupPath);
-        const st = fs.statSync(backupPath);
-        if (!st.isFile() || st.size <= 0) {
-          throw new Error('Pre-migration backup file is empty');
-        }
-      } catch (err) {
-        try { db.close(); } catch { /* ignore */ }
-        throw new Error(`Refusing 3D sheets migration: backup failed (${err.message})`);
-      }
+      backupBefore(db, dbPath, 'pre-3d', '3D sheets migration');
     }
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -301,23 +345,19 @@ export function openDb(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_flag
       ON strokes(canvas_id, flag) WHERE removed_at IS NULL AND flag IS NOT NULL
   `);
+  const shortened = shortenPeople(db, dbPath);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_painter
-      ON strokes(canvas_id, painter_key) WHERE removed_at IS NULL
+      ON strokes(canvas_id, painter_key) WHERE removed_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_strokes_session ON strokes(session_id);
+    CREATE INDEX IF NOT EXISTS idx_strokes_sheet ON strokes(canvas_id);
+    CREATE INDEX IF NOT EXISTS idx_strokes_time
+      ON strokes(canvas_id, created_at) WHERE removed_at IS NULL
   `);
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_strokes_created
-      ON strokes(created_at) WHERE removed_at IS NULL
-  `);
-  db.exec(`
-    DROP INDEX IF EXISTS idx_strokes_canvas_id;
-    CREATE INDEX IF NOT EXISTS idx_strokes_sheet ON strokes(canvas_id)
-  `);
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_strokes_stats
-      ON strokes(canvas_id, created_at, ink, brush, painter_key, session_id)
-      WHERE removed_at IS NULL
-  `);
+  if (shortened && dbPath !== ':memory:') {
+    // The space only comes back this way; without it the site works just the same
+    try { db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)'); } catch (err) { console.error(`Could not shrink the database file: ${err.message}`); }
+  }
 
   const stmts = {
     // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly)
@@ -381,14 +421,10 @@ export function openDb(dataDir) {
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `),
     countStrokesSince: db.prepare(`
-      SELECT COUNT(*) AS cnt FROM strokes WHERE created_at >= ? AND removed_at IS NULL
+      SELECT COUNT(*) AS cnt FROM strokes INDEXED BY idx_strokes_time
+      WHERE canvas_id IN (SELECT id FROM canvases) AND created_at >= ? AND removed_at IS NULL
     `),
-    getCanvasTimeBounds: db.prepare(`
-      SELECT MIN((SELECT MIN(created_at) FROM strokes WHERE canvas_id = c.id AND removed_at IS NULL)) AS minAt,
-             MAX((SELECT MAX(created_at) FROM strokes WHERE canvas_id = c.id AND removed_at IS NULL)) AS maxAt
-      FROM canvases c
-      WHERE c.id = ? OR c.parent_id = ?
-    `),
+    getCanvasTimeBounds: db.prepare(REPORT_SQL.getCanvasTimeBounds),
 
     // Strokes
     insertStroke: db.prepare(`
@@ -397,17 +433,19 @@ export function openDb(dataDir) {
         ox, oy, q, pts, extent, bytes, ink, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
-    insertStrokeWithPainter: db.prepare(`
-      INSERT INTO strokes (
-        canvas_id, session_id, ip_key, painter_key, brush, color, opacity, width, seed,
-        ox, oy, q, pts, extent, bytes, ink, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `),
     insertStrokeWithAuthor: db.prepare(`
       INSERT INTO strokes (
         canvas_id, session_id, ip_key, painter_key, user_id, author_name, brush, color, opacity, width, seed,
         ox, oy, q, pts, extent, bytes, ink, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ${PERSON}, ${PERSON}, ${PERSON}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    addPeople: db.prepare('INSERT OR IGNORE INTO people (name) VALUES (?), (?), (?)'),
+    getStrokePeople: db.prepare(`
+      SELECT s.canvas_id,
+             (SELECT name FROM people WHERE id = s.session_id) AS session,
+             (SELECT name FROM people WHERE id = s.ip_key) AS ip,
+             (SELECT name FROM people WHERE id = s.painter_key) AS painter
+      FROM strokes s WHERE s.id = ?
     `),
     insertStrokeRt: db.prepare(`
       INSERT INTO strokes_rt (id, minx, maxx, miny, maxy, canvas_id)
@@ -508,17 +546,6 @@ export function openDb(dataDir) {
       ORDER BY s.id DESC
       LIMIT 320
     `),
-    loadCanvasActiveForContributors: db.prepare(`
-      SELECT s.id, s.canvas_id, s.session_id, s.painter_key, s.user_id, s.author_name,
-             s.brush, s.color, s.opacity, s.width, s.seed,
-             s.ox, s.oy, s.q, s.pts, s.ink, s.created_at,
-             s.flag, s.flag_override,
-             rt.minx, rt.maxx, rt.miny, rt.maxy
-      FROM strokes s
-      JOIN strokes_rt rt ON rt.id = s.id
-      WHERE s.canvas_id = ? AND s.removed_at IS NULL
-      ORDER BY s.id ASC
-    `),
     countTreeUniquePainters: db.prepare(`
       SELECT COUNT(DISTINCT COALESCE(s.painter_key, s.session_id)) AS cnt
       FROM strokes s
@@ -526,15 +553,6 @@ export function openDb(dataDir) {
       WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
     `),
     listRecentActivePainters: db.prepare(REPORT_SQL.listRecentActivePainters),
-    loadCanvasStatsRows: db.prepare(`
-      SELECT s.id, s.canvas_id, c.face, s.session_id,
-             COALESCE(s.painter_key, s.session_id) AS pk,
-             s.brush, s.ink, s.created_at
-      FROM strokes s
-      JOIN canvases c ON c.id = s.canvas_id
-      WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
-      ORDER BY s.created_at ASC
-    `),
     loadWindowStatsRows: db.prepare(REPORT_SQL.loadWindowStatsRows),
     loadFlaggedStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
@@ -570,14 +588,14 @@ export function openDb(dataDir) {
       JOIN strokes_rt rt ON rt.id = s.id
       WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
         AND s.flag IS NOT NULL AND (s.flag_override IS NULL OR s.flag_override != 'safe')
-        AND (s.painter_key = ? OR s.session_id = ?)
+        AND (s.painter_key = ${PERSON} OR s.session_id = ${PERSON})
       ORDER BY s.id ASC
       LIMIT 2000
     `),
     // The newest strokes of one artist on one sheet: the rest of the word they are writing right now
     listArtistRecentIds: db.prepare(`
       SELECT id FROM strokes
-      WHERE canvas_id = ? AND painter_key = ? AND removed_at IS NULL
+      WHERE canvas_id = ? AND painter_key = ${PERSON} AND removed_at IS NULL
       ORDER BY id DESC
       LIMIT ?
     `),

@@ -9,13 +9,13 @@ const TYPE = 'application/json; charset=utf-8';
 
 const MOMENT_MS = 250;
 
-function soonOr(next, last) {
+function soonOr(next, last, ms) {
   let timer;
-  const late = new Promise((resolve) => { timer = setTimeout(resolve, MOMENT_MS, last); });
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, last); });
   return Promise.race([next.catch(() => last), late]).finally(() => clearTimeout(timer));
 }
 
-export function createAnswers(max = 8) {
+export function createAnswers(max = 8, momentMs = MOMENT_MS) {
   const kept = new Map(); // key -> { state, size, promise, done }
 
   function make(key, state, size, build) {
@@ -46,7 +46,7 @@ export function createAnswers(max = 8) {
         hit.next = make(key, state, size, build);
         hit.next.promise.then(() => { if (kept.get(key) === hit) keep(key, hit.next); }, () => { hit.next = null; });
       }
-      return hit.next ? soonOr(hit.next.promise, hit.promise) : hit.promise;
+      return hit.next ? soonOr(hit.next.promise, hit.promise, momentMs) : hit.promise;
     }
     return keep(key, make(key, state, size, build)).promise;
   }
