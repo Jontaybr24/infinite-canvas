@@ -139,7 +139,7 @@ function writeLive(fn) {
 test('a word that begins like a rude one is shown again once it is written out', () => {
   writeLive((add) => {
     const R = random(4);
-    for (const word of ['assist', 'cocktail', 'method', 'cumin', 'sextant', 'shitake', 'dickens', 'analog']) {
+    for (const word of ['assist', 'cocktail', 'method', 'cumin', 'sextant', 'shitake', 'dickens', 'analog', 'mirror', 'anonymous', 'assumption']) {
       assert.equal(add(write(R, word, { ...HANDS.print, size: 60 }))(), 0, `"${word}" must be visible when it is done`);
     }
   });
