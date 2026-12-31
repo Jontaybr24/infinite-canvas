@@ -94,10 +94,13 @@ let visitGate = null;
 let markGateReady = null;
 const gateReady = new Promise((resolve) => { markGateReady = resolve; });
 let accountHud = null;
+let hiddenNotice = null;
+let spotlight = null; // { bbox, sheetId, until }: where "Show Me" points
 
 nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
   if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
+  if (hiddenNotice) hiddenNotice.setSafe(enabled);
 }, {
   beforeDisable(allow) {
     if (visitGate) return visitGate.guardSafeModeDisable(allow);
@@ -293,6 +296,7 @@ function updateAdaptiveContrast() {
   toolbar.updateContrast(darkBottom);
   zoomHintEl.classList.toggle('on-dark', darkBottom);
   notices.updateContrast(darkTop);
+  if (hiddenNotice) hiddenNotice.updateContrast(darkTop);
   if (coordsHud) coordsHud.updateContrast(darkTopLeft);
   if (depthHud) depthHud.updateContrast(darkTopLeft);
   if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
@@ -335,6 +339,7 @@ async function handleStrokeComplete(payload) {
   const body = face ? { ...wirePayload, face } : wirePayload;
   const localId = `local-${localSeq++}`;
   renderer.addOptimistic(localId, { id: -localSeq, ...wirePayload });
+  if (hiddenNotice) hiddenNotice.postpone();
 
   const own = { id: null, at: Date.now(), sheetId: null, face, zGroupId: zGroupId || 0, localId };
   own.sending = outbox.submit(rootId, body);
@@ -410,6 +415,7 @@ async function handleUndo() {
       failure = (res && res.data && res.data.error) || 'No connection. Undo did not go through.';
     }
   }));
+  if (hiddenNotice && hiddenNotice.isShown()) hiddenNotice.refreshSoon(300);
   if (failure) {
     showToast(failure);
     renderer.onReconnect(); // load the true picture again
@@ -419,7 +425,8 @@ async function handleUndo() {
   }
 }
 
-renderer.setOverlayDraw((ctx) => {
+renderer.setOverlayDraw((ctx, vw, vh) => {
+  if (spotlight) drawSpotlight(ctx, vw, vh);
   if (!eraserCursor) return;
   ctx.save();
   ctx.beginPath();
@@ -432,6 +439,46 @@ renderer.setOverlayDraw((ctx) => {
   ctx.stroke();
   ctx.restore();
 });
+
+// A dashed frame around a spot, for a few seconds.
+function drawSpotlight(ctx, vw, vh) {
+  if (Date.now() > spotlight.until || !solidState.isForActiveSheet(spotlight.sheetId)) { spotlight = null; return; }
+  const b = spotlight.bbox;
+  const p0 = camera.worldToScreen(b.minx, b.miny, vw, vh);
+  const p1 = camera.worldToScreen(b.maxx, b.maxy, vw, vh);
+  ctx.save();
+  ctx.setLineDash([8, 6]);
+  for (const [color, width] of [['rgba(255, 255, 255, 0.9)', 5], ['#0284c7', 2]]) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.roundRect(p0.x - 14, p0.y - 14, p1.x - p0.x + 28, p1.y - p0.y + 28, 14);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+async function jumpToSpot({ solid, face, x, y, z }) {
+  const targetSolid = solid || 'flat';
+  const targetFace = targetSolid === 'flat' ? 0 : (face || 0);
+  if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace || (solidCtrl && solidCtrl.isLifted)) {
+    const c = await ensureSolidController();
+    await c.selectSolid(targetSolid, targetFace);
+  }
+  camera.setView(x, y, z);
+  solidState.saveCamera(camera);
+  renderer.scheduleDraw(true);
+  toolbar.syncZoom(camera.zoom);
+  updateZoomHint();
+  if (coordsHud) coordsHud.sync();
+}
+
+async function showOwnDrawing(d) {
+  await jumpToSpot(d);
+  spotlight = { bbox: d.bbox, sheetId: d.canvasId, until: Date.now() + 5000 };
+  renderer.scheduleDraw();
+  setTimeout(() => renderer.scheduleDraw(), 5100);
+}
 
 async function eraseOwnStrokeById(id) {
   if (erasingInFlight.has(id)) return;
@@ -624,6 +671,7 @@ function attachEvents(canvasId) {
       }
       if (solidCtrl && data && Array.isArray(data.updates) && data.canvasId) solidCtrl.onLiveEvent('flags', data.canvasId, data);
     },
+    'my-flags': () => { if (hiddenNotice) hiddenNotice.refreshSoon(); },
     status(data) {
       if (data && data.canvas && currentCanvas && data.canvas.id === currentCanvas.id) {
         currentCanvas = data.canvas;
@@ -673,8 +721,8 @@ toolbar.syncZoom(camera.zoom);
 loadInitialState();
 
 // Defer non-critical shell modules (age prompt, posts, corner account HUD, PWA) so first paint is instant
-Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pwa.js')]).then(
-  ([{ createVisitGate }, { createAccountHud }, { initPwa }]) => {
+Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pwa.js'), import('./hidden-notice.js')]).then(
+  ([{ createVisitGate }, { createAccountHud }, { initPwa }, { createHiddenNotice }]) => {
     visitGate = createVisitGate({
       whatsNewLinkEl: whatsNewLink,
       showVisitPosts: true,
@@ -699,21 +747,15 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
           z: c.z,
         };
       },
-      async onJumpBookmark(bm) {
-        const targetSolid = bm.solid || 'flat';
-        const targetFace = targetSolid === 'flat' ? 0 : (bm.face || 0);
-        if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace) {
-          const c = await ensureSolidController();
-          await c.selectSolid(targetSolid, targetFace);
-        }
-        camera.setView(bm.x, bm.y, bm.z);
-        solidState.saveCamera(camera);
-        renderer.scheduleDraw(true);
-        toolbar.syncZoom(camera.zoom);
-        updateZoomHint();
-        if (coordsHud) coordsHud.sync();
-      },
+      onJumpBookmark: jumpToSpot,
     });
+    hiddenNotice = createHiddenNotice(noticesWrap, {
+      getCanvasId: () => (currentCanvas ? currentCanvas.id : 0),
+      isSafeOn: () => nsfwCtl.isEnabled(),
+      onShow: showOwnDrawing,
+      onToast: showToast,
+    });
+    hiddenNotice.refreshSoon(800);
     updateAdaptiveContrast();
     visitGate.start();
   },

@@ -19,7 +19,11 @@ src/strokes.js            validate, store, tile query, remove, restore (cross-sh
 src/echoes.js             server-side buried-drawing echo extraction
 src/spatial-index.js      per-sheet TypedArray spatial index (400k-stroke LRU budget), payload LRU, macro cover metadata
 src/spatial-grid.js       extent-tiered 2D spatial hash accelerator for 150k+ stroke canvases
-src/safety.js             authoritative server-side Safe Mode & Hate Symbol classifier + Mark Safe overrides
+src/safety.js             authoritative server-side Safe Mode & Hate Symbol classifier + moderator Mark Safe / Mark NSFW overrides
+src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
+src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
+src/flag-reviews.js       an artist's own hidden drawings and their review requests
+src/moderation-api.js     mark-safe, mark-nsfw, whole drawing and review routes shared by both portals
 src/flagged.js            per-sheet cached server-flag review feed for Master & Moderator portals
 src/stats.js              cached anonymous drawing analytics (Ink Over Time, live unique painters, returning sessions)
 src/contributors.js       smart spatial+scale+time drawing grouping & anonymous/named contributor attribution
@@ -54,7 +58,9 @@ public/js/stroke-store.js compact ref-counted typed-array stroke store
 public/js/depth-echoes.js decides per stroke (never per tile) which large strokes sink under finer art
 public/js/depth-glints.js breathing depth glints + HUD jump pill
 public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
-public/js/nsfw-filter.js  Safe Mode toggle + cluster orchestration
+public/js/nsfw-filter.js  cluster orchestration: words first (so only the word is hidden), then shapes per artist
+public/js/stroke-groups.js splits a crowded spot by artist, color and time so a word on a drawing stands alone
+public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask for Review, the answer
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
 public/js/nsfw-text.js    whole-word profanity & hate-slur matcher (dashed/dotted aware)
@@ -77,7 +83,7 @@ public/shared/background.js   DONE and tested. Do not change its look or its tes
 public/shared/brushes/    index.js (list + metadata), one file per brush family
 admin/                    outside public/: master-login.html, mod-login.html, mod-invite.html, login.html (all neon box over
                           flowing ASCII infinity), matrix.js, index.html, mod.html, canvas.html, admin.js, mod.js,
-                          moderate.js, mod-hit.js, flagged-panel.js, stats-panel.js, posts-panel.js, admin.css
+                          moderate.js, mod-hit.js, flagged-panel.js, review-cards.js, stats-panel.js, posts-panel.js, admin.css
 test/*.test.js
 scripts/backup.js         WAL-safe SQLite backup script
 Dockerfile                adapted from the Gallery project; keep its COPY lines matching the folders above
@@ -116,7 +122,7 @@ canvases(id INTEGER PK, title, state 'open'|'closed', started_at, closes_at NULL
          parent_id NULL REFERENCES canvases(id), face NULL, total_bytes, total_strokes)
 strokes(id INTEGER PK, canvas_id, session_id, ip_key, brush, color, opacity, width, seed, ox, oy, q, pts BLOB,
         extent REAL, bytes, ink REAL, created_at, removed_at NULL, removed_by NULL 'self'|'master',
-        flag NULL 'nsfw'|'hate', flag_reason NULL, flag_score NULL, flag_override NULL 'safe',
+        flag NULL 'nsfw'|'hate', flag_reason NULL, flag_score NULL, flag_override NULL 'safe'|'nsfw',
         painter_key NULL, user_id NULL REFERENCES users(id), author_name NULL)
 strokes_rt  -- R*Tree(id, minx, maxx, miny, maxy, +canvas_id), padded by brush reach
 budgets(key PK, ink_left, ink_at, day, day_strokes, day_bytes)
@@ -125,6 +131,8 @@ mod_invites(id INTEGER PK, token_hash UNIQUE, label, created_at, expires_at, use
 posts(id INTEGER PK, kind 'announcement'|'patch', version NULL, title, body, show_on_visit, published_at, archived_at NULL)
 users(id INTEGER PK, username UNIQUE, display_name, password_hash, credit_by_default, created_at)
 user_bookmarks(id INTEGER PK, user_id REFERENCES users(id), label, canvas_id NULL, url, created_at)
+flag_reviews(id INTEGER PK, root_id, canvas_id, painter_key, stroke_ids, state 'pending'|'approved'|'denied'|'gone',
+             created_at, decided_at NULL, decided_by NULL, seen_at NULL)
 app_meta(key PK, value)
 ```
 `seq` is the stroke id. At most ONE canvas is open, enforced by a partial unique index. WAL mode.
@@ -146,6 +154,9 @@ maintains separate SFW and merged SFW+NSFW layers (lazy-rasterizing the active l
 fallback pyramid with synchronized two-phase zoom crossfades. Safe Mode (ON by default, toggleable by visitors,
 auto-disabled on moderation views) simply reads `s.f` so flagged strokes are omitted completely at every zoom from
 -12 to +12, in gallery previews, during 4D time-bar playback, and in hidden-drawing glints/counts.
+A word over a drawing hides only the word: nearby marks are split by artist, color and drawing order before reading.
+Artists in Safe Mode are told when their own drawing is hidden and may ask for a review; any moderator can answer
+(Show Again / Keep Hidden). Moderators can hide a drawing themselves (Mark NSFW); rescans never undo a moderator's choice.
 Strokes under 1.5 px wide on screen are drawn as plain lines.
 Closed canvases: tiles get a versioned ETag (`W/"c<id>-v2-r<rev>-..."`) including canvas `rev` (bumped on every
 removal, restore, or flag change), so moderation and format upgrades take effect immediately.
@@ -209,8 +220,8 @@ returning both canvas bytes and spent ink. Long fast strokes are automatically s
   save 2D/3D coordinate Bookmarks and opt in/out of leaving their display name on artworks (defaulting to off/toggleable per
   stroke; anonymous drawings never expose account names in Gallery Contributors).
 - Fresh-visit 18+ prompt, Master announcements, What's New & PWA:
-  First visits prompt whether the visitor is 18+ (locking Safe Mode ON for under-18; turning Safe Mode OFF also verifies 18+),
-  then display unseen Master fresh-visit announcements (`posts`). `/whats-new` presents user-facing patch notes with per-person
+  The 18+ question is asked only when a visitor turns Safe Mode off (under-18 keeps it on). First visits
+  display unseen Master fresh-visit announcements (`posts`). `/whats-new` presents user-facing patch notes with per-person
   unread tracking. `manifest.webmanifest`, `sw.js`, and 192/512 PNG icons make the app installable as a web app (PWA).
 - Cookies (`master`, `mod`, `uid`, `sid`, `pid`): random 32-byte tokens, stored hashed in memory for portal/user sessions,
   HttpOnly, SameSite=Strict/Lax, Path=/, Secure on https. Logout deletes them. Every write needs an `Origin` equal to `Host`.
@@ -233,6 +244,8 @@ GET  /api/canvases/:id                   one canvas (with timeRange: {min, max} 
 GET  /api/canvases/:id/contributors      grouped drawings & anonymous/named contributor credits (respects ?safe=1)
 GET  /api/canvases/:id/tiles/:z/:x/:y    {rev, strokes:[...], echoes:[...], complete}
 POST /api/canvases/:id/strokes           -> 201 {stroke, me} | 400 | 409 closed | 413 | 429 {reason, retryAfter, me} (supports face?)
+GET  /api/canvases/:id/my-hidden         the caller's own hidden drawings and review answers
+POST /api/canvases/:id/my-hidden/review {ids} | /my-hidden/seen
 DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces)
 GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, status, closed, started; 25 s heartbeat
 GET  /api/posts                          active Master announcements & What's New patch notes
@@ -251,8 +264,10 @@ POST /master/api/moderators/invite       create one-time moderator invite link
 DELETE /master/api/moderators/invite/:hash | POST /master/api/moderators/:id/revoke
 POST /mod/login | /mod/logout | /mod/invite/:token
 GET  /master/api/canvases/:id/flagged    (and /mod/api/canvases/:id/flagged) saved server flags & previews (with face & linkQuery)
-POST /master/api/strokes/remove | restore | mark-safe  (and /mod/api/strokes/*, /admin/api/strokes/*)
+POST /master/api/strokes/remove | restore | mark-safe | mark-nsfw  (and /mod/api/strokes/*, /admin/api/strokes/*)
 ```
+GET  /master/api/strokes/:id/drawing     every mark of the same drawing by the same artist (and /mod/...)
+GET  /master/api/canvases/:id/reviews | POST /master/api/reviews/:id {decision:'approve'|'deny'}  (and /mod/...)
 Public answers never include session_id or ip_key. JSON POSTs need `Content-Type: application/json`. Headers: CSP `default-src 'self'` (no inline
 script), nosniff, `frame-ancestors 'none'`. Static serving must be safe against path traversal.
 

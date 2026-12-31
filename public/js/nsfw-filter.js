@@ -8,6 +8,7 @@ import {
   extractStrokeFeatures,
 } from './nsfw-shapes.js';
 import { detectProfanityRegions } from './nsfw-text.js';
+import { byArtist, isPartOfLongerWord, missingLetterParts, wordCandidates } from './stroke-groups.js';
 
 import {
   NSFW_STORAGE_KEY,
@@ -23,28 +24,34 @@ export {
 };
 
 const DETECTION_THRESHOLD = 0.72;
-const MAX_PENS_PER_CLUSTER = 24;
+const MAX_SHAPE_STROKES = 60;
 
-// Looks for words in all strokes together, then in the strokes of each color alone: a word must not
-// slip through because somebody drew a picture over it in other colors.
-function findWords(feats) {
-  const hits = feats.length <= 180 ? detectProfanityRegions(feats) : [];
-  const byColor = new Map();
-  for (const f of feats) {
-    const { color } = f.rec;
-    if (!byColor.has(color)) byColor.set(color, []);
-    byColor.get(color).push(f);
-  }
-  if (byColor.size < 2 || byColor.size > MAX_PENS_PER_CLUSTER) return hits;
-  const found = new Set(hits.flatMap((h) => h.strokeIds));
-  for (const own of byColor.values()) {
-    if (own.length < 3 || own.length > 180) continue;
-    for (const h of detectProfanityRegions(own)) {
-      if (h.strokeIds.some((id) => found.has(id))) continue;
-      // Petals and windows of one color are rows of closed loops; written words also have open lines.
-      const ids = new Set(h.strokeIds);
-      if (own.some((f) => ids.has(f.id) && !f.isClosed && !f.isDot)) hits.push(h);
+// Looks for words in every group that may have been written in one go, and in all strokes together. The
+// longest and clearest reading wins, and a word over a drawing takes only its own letters with it.
+function findWords(feats, focus) {
+  const all = [];
+  for (const { feats: group, strict, drawnBy } of wordCandidates(feats)) {
+    if (focus && !group.some((f) => focus.has(f.id))) continue;
+    for (const h of detectProfanityRegions(group)) {
+      if (h.score < DETECTION_THRESHOLD) continue;
+      if (strict) {
+        // Petals and windows of one color are rows of closed loops; written words also have open lines.
+        const ids = new Set(h.strokeIds);
+        if (!group.some((f) => ids.has(f.id) && !f.isClosed && !f.isDot)) continue;
+        if (drawnBy && isPartOfLongerWord(h, drawnBy)) continue;
+      }
+      all.push({ h, drawnBy });
     }
+  }
+  all.sort((a, b) => b.h.word.length - a.h.word.length || b.h.rawAvg - a.h.rawAvg);
+  const hits = [];
+  const found = new Set();
+  for (const { h, drawnBy } of all) {
+    if (h.strokeIds.some((id) => found.has(id))) continue;
+    const parts = drawnBy ? missingLetterParts(h, drawnBy).filter((id) => !found.has(id)) : [];
+    const strokeIds = [...h.strokeIds, ...parts];
+    for (const id of strokeIds) found.add(id);
+    hits.push({ ...h, strokeIds });
   }
   return hits;
 }
@@ -142,8 +149,65 @@ function clusterByScaleAndSpace(items) {
   return Array.from(groups.values());
 }
 
+function boundsOf(feats) {
+  let minx = Infinity; let maxx = -Infinity;
+  let miny = Infinity; let maxy = -Infinity;
+  let zSum = 0;
+  for (const f of feats) {
+    const hw = f.width * 1.15;
+    if (f.minx - hw < minx) minx = f.minx - hw;
+    if (f.maxx + hw > maxx) maxx = f.maxx + hw;
+    if (f.miny - hw < miny) miny = f.miny - hw;
+    if (f.maxy + hw > maxy) maxy = f.maxy + hw;
+    zSum += f.drawZ;
+  }
+  return { minx, maxx, miny, maxy, drawZ: zSum / feats.length };
+}
+
+function isTextRow(feats) {
+  if (feats.length < 6) return false;
+  const b = boundsOf(feats);
+  const w = Math.max(1e-6, b.maxx - b.minx);
+  const h = Math.max(1e-6, b.maxy - b.miny);
+  if (w / h < 2.8) return false;
+  let band = 0;
+  for (const f of feats) if (!f.isDot && f.h >= h * 0.5 && f.w <= h * 1.4) band++;
+  return band >= feats.length * 0.55;
+}
+
+// The strokes of `feats` that make up a hate symbol or an explicit shape, or null.
+function findShape(feats, threshold) {
+  if (feats.length === 0 || feats.length > MAX_SHAPE_STROKES || isTextRow(feats)) return null;
+  const swastika = detectSwastikaCluster(feats);
+  if (swastika >= threshold) return { score: swastika, category: 'hate', reason: 'hate_symbol', feats };
+
+  let best = null;
+  const phallic = detectPhallicCluster(feats);
+  if (phallic.score >= threshold) {
+    best = { score: phallic.score, category: 'nsfw', reason: 'shape', feats };
+    const core = phallic.coreIndices;
+    if (core && core.length >= 2 && core.length < feats.length) {
+      const box = boundsOf(core.map((k) => feats[k]));
+      const span = Math.max(box.maxx - box.minx, box.maxy - box.miny);
+      const coreSet = new Set(core);
+      best.feats = feats.filter((f, k) => coreSet.has(k) || (
+        !f.isWash && f.extent <= span * 0.55
+        && f.cx >= box.minx && f.cx <= box.maxx && f.cy >= box.miny && f.cy <= box.maxy
+      ));
+    }
+  }
+  const pair = detectAnatomicalPairCluster(feats);
+  if (pair >= threshold && (!best || pair > best.score)) {
+    best = { score: pair, category: 'nsfw', reason: 'anatomy', feats };
+  }
+  return best;
+}
+
+// records: strokes with `id`, points and, when known, `artist` (any stable string per person).
+// opts.focusIds: only look at what these strokes are part of (used when one stroke was added).
 export function analyzeStrokesForNsfw(records, opts = {}) {
   const threshold = opts.threshold ?? DETECTION_THRESHOLD;
+  const focus = opts.focusIds || null;
   if (!records) return [];
 
   const items = [];
@@ -155,148 +219,40 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
   }
   if (items.length === 0) return [];
 
-  const clusters = clusterByScaleAndSpace(items);
   const regions = [];
+  const addRegion = (feats, info) => {
+    regions.push({ ...boundsOf(feats), ...info, strokeIds: feats.map((f) => f.id) });
+  };
 
-  for (let ci = 0; ci < clusters.length; ci++) {
-    const feats = clusters[ci];
-    let minx = Infinity; let maxx = -Infinity;
-    let miny = Infinity; let maxy = -Infinity;
-    let zSum = 0;
-    let explicitFlag = false;
-    const strokeIds = [];
-
-    for (let i = 0; i < feats.length; i++) {
-      const f = feats[i];
-      const hw = f.width * 1.15;
-      if (f.minx - hw < minx) minx = f.minx - hw;
-      if (f.maxx + hw > maxx) maxx = f.maxx + hw;
-      if (f.miny - hw < miny) miny = f.miny - hw;
-      if (f.maxy + hw > maxy) maxy = f.maxy + hw;
-      zSum += f.drawZ;
-      if (f.nsfw) explicitFlag = true;
-      strokeIds.push(f.id);
-    }
-    const drawZ = zSum / feats.length;
-
-    if (explicitFlag) {
-      regions.push({ minx, maxx, miny, maxy, score: 1, category: 'nsfw', reason: 'flagged', drawZ, strokeIds });
+  for (const feats of clusterByScaleAndSpace(items)) {
+    if (focus && !feats.some((f) => focus.has(f.id))) continue;
+    if (feats.some((f) => f.nsfw)) {
+      addRegion(feats, { score: 1, category: 'nsfw', reason: 'flagged' });
       continue;
     }
 
-    let bestScore = 0;
-    let bestReason = null;
-    let bestCategory = 'nsfw';
-    let coreIndices = null;
-
-    const clusterW = Math.max(1e-6, maxx - minx);
-    const clusterH = Math.max(1e-6, maxy - miny);
-    let bandCount = 0;
-    for (let i = 0; i < feats.length; i++) {
-      if (!feats[i].isDot && feats[i].h >= clusterH * 0.5 && feats[i].w <= clusterH * 1.4) bandCount++;
+    const used = new Set();
+    for (const h of findWords(feats, focus)) {
+      if (h.score < threshold) continue;
+      const ids = new Set(h.strokeIds);
+      for (const id of ids) used.add(id);
+      addRegion(feats.filter((f) => ids.has(f.id)), { score: h.score, category: h.category || 'nsfw', reason: h.reason });
     }
-    const isTextRow = feats.length >= 6 && clusterW / clusterH >= 2.8 && bandCount >= feats.length * 0.55;
+    if (used.size === 0 && isTextRow(feats)) continue; // plain writing, not a picture
 
-    if (feats.length <= 60 && !isTextRow) {
-      const sSwas = detectSwastikaCluster(feats);
-      if (sSwas >= threshold) {
-        bestScore = sSwas;
-        bestReason = 'hate_symbol';
-        bestCategory = 'hate';
-      }
-
-      if (bestCategory !== 'hate') {
-        const phallic = detectPhallicCluster(feats);
-        if (phallic.score > bestScore) {
-          bestScore = phallic.score;
-          bestReason = 'shape';
-          bestCategory = 'nsfw';
-          coreIndices = phallic.coreIndices;
-        }
-
-        const sPair = detectAnatomicalPairCluster(feats);
-        if (sPair > bestScore) {
-          bestScore = sPair;
-          bestReason = 'anatomy';
-          bestCategory = 'nsfw';
-          coreIndices = null;
-        }
-      }
-    }
-
-    if (bestScore >= threshold) {
-      let targetFeats = feats;
-      if (coreIndices && coreIndices.length >= 2 && coreIndices.length < feats.length) {
-        const coreSet = new Set(coreIndices);
-        let cMinX = Infinity; let cMaxX = -Infinity; let cMinY = Infinity; let cMaxY = -Infinity;
-        for (const ci2 of coreSet) {
-          const cf = feats[ci2];
-          if (cf.minx < cMinX) cMinX = cf.minx;
-          if (cf.maxx > cMaxX) cMaxX = cf.maxx;
-          if (cf.miny < cMinY) cMinY = cf.miny;
-          if (cf.maxy > cMaxY) cMaxY = cf.maxy;
-        }
-        for (let k = 0; k < feats.length; k++) {
-          if (coreSet.has(k) || feats[k].isWash) continue;
-          const f = feats[k];
-          if (f.cx >= cMinX && f.cx <= cMaxX && f.cy >= cMinY && f.cy <= cMaxY && f.extent <= Math.max(cMaxX - cMinX, cMaxY - cMinY) * 0.55) {
-            coreSet.add(k);
-          }
-        }
-        targetFeats = Array.from(coreSet).map((k) => feats[k]);
-      }
-
-      let rMinX = Infinity; let rMaxX = -Infinity; let rMinY = Infinity; let rMaxY = -Infinity;
-      let rZSum = 0;
-      const rIds = [];
-      for (let k = 0; k < targetFeats.length; k++) {
-        const tf = targetFeats[k];
-        const hw = tf.width * 1.15;
-        if (tf.minx - hw < rMinX) rMinX = tf.minx - hw;
-        if (tf.maxx + hw > rMaxX) rMaxX = tf.maxx + hw;
-        if (tf.miny - hw < rMinY) rMinY = tf.miny - hw;
-        if (tf.maxy + hw > rMaxY) rMaxY = tf.maxy + hw;
-        rZSum += tf.drawZ;
-        rIds.push(tf.id);
-      }
-
-      regions.push({
-        minx: rMinX, maxx: rMaxX, miny: rMinY, maxy: rMaxY,
-        score: bestScore, category: bestCategory, reason: bestReason,
-        drawZ: rZSum / targetFeats.length, strokeIds: rIds,
-      });
-
-      const usedSet = new Set(rIds);
-      const rest = feats.filter((f) => !usedSet.has(f.id));
-      if (rest.length >= 3) {
-        const textHits = findWords(rest);
-        for (let ti = 0; ti < textHits.length; ti++) {
-          const th = textHits[ti];
-          if (th.score >= threshold) {
-            regions.push({
-              minx: th.minx, maxx: th.maxx, miny: th.miny, maxy: th.maxy,
-              score: th.score, category: th.category || 'nsfw', reason: th.reason,
-              drawZ, strokeIds: th.strokeIds,
-            });
-          }
-        }
-      }
-      continue;
-    }
-
-    if (feats.length >= 3) {
-      const textHits = findWords(feats);
-      for (let ti = 0; ti < textHits.length; ti++) {
-        const th = textHits[ti];
-        if (th.score >= threshold) {
-          regions.push({
-            minx: th.minx, maxx: th.maxx, miny: th.miny, maxy: th.maxy,
-            score: th.score, category: th.category || 'nsfw', reason: th.reason,
-            drawZ, strokeIds: th.strokeIds,
-          });
-        }
-      }
-    }
+    // Shapes: first in what each person drew alone, then in everything that is left together.
+    let rest = used.size > 0 ? feats.filter((f) => !used.has(f.id)) : feats;
+    const takeShape = (group) => {
+      if (focus && !group.some((f) => focus.has(f.id))) return;
+      const shape = findShape(group, threshold);
+      if (!shape) return;
+      addRegion(shape.feats, { score: shape.score, category: shape.category, reason: shape.reason });
+      const hit = new Set(shape.feats);
+      rest = rest.filter((f) => !hit.has(f));
+    };
+    const artists = byArtist(rest);
+    if (artists.size > 1) for (const own of artists.values()) takeShape(own);
+    takeShape(rest);
   }
 
   return regions;

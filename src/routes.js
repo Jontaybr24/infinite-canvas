@@ -27,6 +27,9 @@ import {
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
+import { createFlagEvents } from './flag-events.js';
+import { createFlagReviews } from './flag-reviews.js';
+import { createModerationApi } from './moderation-api.js';
 import { createFlaggedScanner } from './flagged.js';
 import { createContributorsAnalyzer } from './contributors.js';
 import { listPublicPosts } from './posts.js';
@@ -96,6 +99,9 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
 
   const flaggedScanner = createFlaggedScanner(dbCtx, limits);
   const contributorsAnalyzer = createContributorsAnalyzer(dbCtx, limits);
+  const flagEvents = createFlagEvents(dbCtx, events);
+  const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
+  const moderation = createModerationApi({ safety: safetyMgr, reviews, flagEvents, events, nowFn, limits });
 
   const handleAdmin = createAdminHandler({
     dbCtx,
@@ -104,6 +110,8 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
     events,
     flaggedScanner,
     safety: safetyMgr,
+    flagEvents,
+    moderation,
     nowFn,
     adminDir,
     maybeCheckSchedule,
@@ -116,6 +124,8 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
     events,
     flaggedScanner,
     safety: safetyMgr,
+    flagEvents,
+    moderation,
     nowFn,
     adminDir,
     maybeCheckSchedule,
@@ -583,7 +593,9 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         }
         // Evaluate local safety neighborhood on the target SHEET id (Trap #6)
         const sheetId = result.canvasId;
-        const flagRes = safetyMgr.evaluateNeighborhood(sheetId, [{ ...result.bbox, q: result.stroke.q }], { allowClear: false });
+        const flagRes = safetyMgr.evaluateNeighborhood(sheetId, [{ ...result.bbox, q: result.stroke.q }], {
+          allowClear: false, strokeId: result.stroke.id, painterKey,
+        });
         if (flagRes.updates.length > 0) {
           for (let i = 0; i < flagRes.updates.length; i++) {
             if (flagRes.updates[i].id === result.stroke.id && flagRes.updates[i].f > 0) {
@@ -602,13 +614,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           strokeCount: result.canvas.strokeCount,
           fillRatio: result.canvas.fillRatio,
         });
-        if (flagRes.updates.length > 0) {
-          events.emit(sheetId, 'flags', {
-            updates: flagRes.updates,
-            bboxes: flagRes.bboxes,
-            rev: flagRes.rev,
-          });
-        }
+        flagEvents.emitFlags(sheetId, flagRes);
         if (result.canvas.closingSoon) {
           events.emit(result.rootId, 'status', { canvas: result.canvas });
         }
@@ -650,13 +656,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           strokeCount: result.canvas.strokeCount,
         });
         const flagRes = safetyMgr.evaluateNeighborhood(result.canvasId, [{ ...result.bbox, q: result.q }]);
-        if (flagRes.updates.length > 0) {
-          events.emit(result.canvasId, 'flags', {
-            updates: flagRes.updates,
-            bboxes: flagRes.bboxes,
-            rev: flagRes.rev,
-          });
-        }
+        flagEvents.emitFlags(result.canvasId, flagRes);
         sendJson(req, res, 200, {
           ok: true,
           id: result.id,
@@ -665,6 +665,27 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           me: result.me,
         });
         return;
+      }
+
+      // An artist's own hidden drawings, and "please look again"
+      m = pathname.match(/^\/api\/canvases\/(\d+)\/my-hidden(\/review|\/seen)?$/);
+      if (m && (method === 'GET' || method === 'POST')) {
+        const cid = Number(m[1]);
+        const sessionId = auth.getOrCreateVisitorSession(req, res);
+        const painterKey = auth.getOrCreatePainterKey(req, res);
+        if (method === 'GET' && !m[2]) {
+          sendJson(req, res, 200, reviews.listMine(cid, painterKey, sessionId), { 'Cache-Control': 'no-store' });
+          return;
+        }
+        if (method === 'POST' && m[2]) {
+          if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return; }
+          const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
+          const out = m[2] === '/seen'
+            ? reviews.markSeen(cid, painterKey, nowFn())
+            : reviews.request(cid, body && body.ids, painterKey, sessionId, nowFn());
+          sendJson(req, res, 200, out);
+          return;
+        }
       }
 
       if (pathname === '/api/events' && method === 'GET') {

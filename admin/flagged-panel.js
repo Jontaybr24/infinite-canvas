@@ -1,6 +1,6 @@
 // Reusable Flagged Drawings & Hate Symbols Review Panel (Master & Moderator dashboards + canvas drawer).
 
-import { formatFaceKeyLabel } from '/js/solid-state.js';
+import { buildCard } from './review-cards.js';
 
 async function apiJson(url, method = 'GET', body) {
   const headers = {};
@@ -16,86 +16,14 @@ async function apiJson(url, method = 'GET', body) {
   return { ok: res.ok, status: res.status, data };
 }
 
-function reasonLabel(item) {
-  if (item.reason === 'hate_symbol') return 'Hate Symbol';
-  if (item.reason === 'hate_text') return 'Hate Speech';
-  if (item.reason === 'text') return 'Profanity (Auto-Safe)';
-  if (item.reason === 'anatomy') return 'Explicit Anatomy';
-  if (item.reason === 'shape') return 'Explicit Shape';
-  return 'Flagged';
-}
-
-function drawThumbnail(canvas, item) {
-  const w = canvas.width;
-  const h = canvas.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle drafting grid
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-  ctx.lineWidth = 1;
-  for (let x = 24; x < w; x += 24) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
-    ctx.stroke();
-  }
-  for (let y = 24; y < h; y += 24) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-  }
-
-  const b = item.bbox;
-  const strokes = item.preview || [];
-  if (!b || strokes.length === 0) return;
-
-  const pad = 14;
-  const bw = Math.max(1e-4, b.maxx - b.minx);
-  const bh = Math.max(1e-4, b.maxy - b.miny);
-  const scale = Math.min((w - pad * 2) / bw, (h - pad * 2) / bh);
-  const ox = (w - bw * scale) * 0.5 - b.minx * scale;
-  const oy = (h - bh * scale) * 0.5 - b.miny * scale;
-
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (let i = 0; i < strokes.length; i++) {
-    const s = strokes[i];
-    const pts = s.pts;
-    if (!pts || pts.length === 0) continue;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0.25, Math.min(1, s.opacity ?? 1));
-    ctx.strokeStyle = s.color || '#18181b';
-    ctx.fillStyle = s.color || '#18181b';
-    const lw = Math.max(1.5, Math.min(10, (s.width || 2) * scale));
-    ctx.lineWidth = lw;
-    if (pts.length === 1) {
-      ctx.beginPath();
-      ctx.arc(pts[0][0] * scale + ox, pts[0][1] * scale + oy, lw * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0] * scale + ox, pts[0][1] * scale + oy);
-      for (let j = 1; j < pts.length; j++) {
-        ctx.lineTo(pts[j][0] * scale + ox, pts[j][1] * scale + oy);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-}
-
 export function createFlaggedPanel(containerEl, opts = {}) {
   const portalBase = opts.portalBase || '/master';
   const canDelete = Boolean(opts.canDelete);
   let activeCanvasId = null;
   let activeCanvasTitle = '';
-  let activeTab = 'hate'; // 'hate' | 'all'
+  let activeTab = 'hate'; // 'hate' | 'all' | 'reviews'
   let report = null;
+  let reviews = [];
   let loading = false;
 
   const wrap = document.createElement('div');
@@ -114,6 +42,10 @@ export function createFlaggedPanel(containerEl, opts = {}) {
   allTab.className = 'preset-btn';
   allTab.textContent = 'NSFW Visuals (0)';
 
+  const reviewTab = document.createElement('button');
+  reviewTab.type = 'button';
+  reviewTab.className = 'preset-btn';
+
   const autoSafePill = document.createElement('span');
   autoSafePill.className = 'card-hint';
   autoSafePill.textContent = 'Profanity: Auto-Safe';
@@ -123,7 +55,7 @@ export function createFlaggedPanel(containerEl, opts = {}) {
   refreshBtn.className = 'admin-btn secondary sm';
   refreshBtn.textContent = 'Rescan';
 
-  toolbar.append(hateTab, allTab, autoSafePill, refreshBtn);
+  toolbar.append(hateTab, allTab, reviewTab, autoSafePill, refreshBtn);
 
   const listEl = document.createElement('div');
   listEl.className = 'flagged-grid';
@@ -147,8 +79,11 @@ export function createFlaggedPanel(containerEl, opts = {}) {
     hateTab.classList.toggle('active', activeTab === 'hate');
     hateTab.classList.toggle('hate-alert', hateCount > 0);
     allTab.classList.toggle('active', activeTab === 'all');
+    reviewTab.textContent = `Review Requests (${reviews.length})`;
+    reviewTab.classList.toggle('active', activeTab === 'reviews');
+    reviewTab.classList.toggle('has-requests', reviews.length > 0);
 
-    if (opts.onCounts) opts.onCounts({ hateCount, totalCount });
+    if (opts.onCounts) opts.onCounts({ hateCount, totalCount, reviewCount: reviews.length });
 
     listEl.textContent = '';
     if (loading) {
@@ -165,6 +100,16 @@ export function createFlaggedPanel(containerEl, opts = {}) {
       listEl.appendChild(p);
       return;
     }
+    if (activeTab === 'reviews') {
+      for (const item of reviews) listEl.appendChild(reviewCard(item));
+      if (reviews.length === 0) {
+        const p = document.createElement('p');
+        p.className = 'flagged-empty';
+        p.textContent = 'No artist is waiting for a second look.';
+        listEl.appendChild(p);
+      }
+      return;
+    }
     const items = activeTab === 'hate' ? hateItems : visualItems;
 
     if (items.length === 0) {
@@ -177,115 +122,52 @@ export function createFlaggedPanel(containerEl, opts = {}) {
       return;
     }
 
-    for (const item of items) {
-      const card = document.createElement('article');
-      card.className = `flagged-card${item.category === 'hate' ? ' is-hate' : ''}`;
+    for (const item of items) listEl.appendChild(flaggedCard(item));
+  }
 
-      const thumb = document.createElement('canvas');
-      thumb.className = 'flagged-thumb';
-      thumb.width = 200;
-      thumb.height = 112;
-      drawThumbnail(thumb, item);
+  async function act(path, body, onDone) {
+    const res = await apiJson(`${portalBase}${path}`, 'POST', body);
+    if (!res.ok && res.status !== 409) return false; // 409: another moderator was faster
+    if (onDone) onDone(res.data);
+    await refresh();
+    return true;
+  }
 
-      const meta = document.createElement('div');
-      meta.className = 'flagged-meta';
-
-      const badgeRow = document.createElement('div');
-      badgeRow.className = 'flagged-badge-row';
-
-      const badge = document.createElement('span');
-      badge.className = `flagged-badge ${item.category === 'hate' ? 'hate' : 'nsfw'}`;
-      badge.textContent = reasonLabel(item);
-
-      const scoreEl = document.createElement('span');
-      scoreEl.className = 'mono flagged-score';
-      scoreEl.textContent = `${Math.round(item.score * 100)}% · ${item.strokeCount}m`;
-      badgeRow.append(badge, scoreEl);
-
-      if (item.face) {
-        const faceTag = document.createElement('span');
-        faceTag.className = 'flagged-badge face';
-        faceTag.textContent = formatFaceKeyLabel(item.face);
-        badgeRow.appendChild(faceTag);
-      }
-
-      const qStr = item.linkQuery
-        || `?x=${encodeURIComponent(item.x)}&y=${encodeURIComponent(item.y)}&z=${encodeURIComponent(item.z)}`;
-      const coordsUrl = `${portalBase}/canvas/${activeCanvasId}${qStr}`;
-      const coordLink = document.createElement('a');
-      coordLink.className = 'flagged-coord-link mono';
-      coordLink.href = coordsUrl;
-      coordLink.textContent = `X ${Math.round(item.x)} · Y ${Math.round(item.y)} · Z ${Number(item.z).toFixed(1)}`;
-      if (opts.onJump) {
-        coordLink.addEventListener('click', (e) => {
-          e.preventDefault();
-          opts.onJump({ x: item.x, y: item.y, z: item.z, item });
-        });
-      }
-
-      const actions = document.createElement('div');
-      actions.className = 'flagged-actions';
-
-      const openLink = document.createElement('a');
-      openLink.className = 'admin-btn secondary sm';
-      openLink.href = coordsUrl;
-      openLink.textContent = opts.onJump ? 'Jump' : 'Inspect';
-      if (opts.onJump) {
-        openLink.addEventListener('click', (e) => {
-          e.preventDefault();
-          opts.onJump({ x: item.x, y: item.y, z: item.z, item });
-        });
-      }
-      actions.appendChild(openLink);
-
-      const safeBtn = document.createElement('button');
-      safeBtn.type = 'button';
-      safeBtn.className = 'admin-btn secondary sm';
-      safeBtn.textContent = 'Mark Safe';
-      safeBtn.title = 'Mark this drawing safe permanently (persists across rescans)';
-      safeBtn.addEventListener('click', async () => {
-        safeBtn.disabled = true;
-        safeBtn.textContent = 'Saving…';
-        const res = await apiJson(`${portalBase}/api/strokes/mark-safe`, 'POST', {
-          canvasId: item.canvasId || activeCanvasId,
-          ids: item.strokeIds,
-        });
-        if (res.ok) {
-          if (opts.onMarkedSafe) opts.onMarkedSafe(res.data?.safeIds || item.strokeIds);
-          await refresh();
-        } else {
-          safeBtn.disabled = false;
-          safeBtn.textContent = 'Mark Safe';
-        }
+  function flaggedCard(item) {
+    const canvasId = item.canvasId || activeCanvasId;
+    const actions = [{
+      label: 'Mark Safe',
+      busy: 'Saving…',
+      title: 'Mark this drawing safe permanently (persists across rescans)',
+      run: () => act('/api/strokes/mark-safe', { canvasId, ids: item.strokeIds }, (data) => {
+        if (opts.onMarkedSafe) opts.onMarkedSafe(data?.safeIds || item.strokeIds);
+      }),
+    }];
+    if (canDelete) {
+      actions.push({
+        label: 'Delete',
+        busy: 'Deleting…',
+        danger: true,
+        run: () => act('/api/strokes/remove', { ids: item.strokeIds }, (data) => {
+          if (opts.onDeleted) opts.onDeleted(data?.removed || item.strokeIds);
+        }),
       });
-      actions.appendChild(safeBtn);
-
-      if (canDelete) {
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'admin-btn danger sm';
-        delBtn.textContent = 'Delete';
-        delBtn.addEventListener('click', async () => {
-          delBtn.disabled = true;
-          delBtn.textContent = 'Deleting…';
-          const res = await apiJson(`${portalBase}/api/strokes/remove`, 'POST', {
-            ids: item.strokeIds,
-          });
-          if (res.ok) {
-            if (opts.onDeleted) opts.onDeleted(res.data?.removed || item.strokeIds);
-            await refresh();
-          } else {
-            delBtn.disabled = false;
-            delBtn.textContent = 'Delete';
-          }
-        });
-        actions.appendChild(delBtn);
-      }
-
-      meta.append(badgeRow, coordLink, actions);
-      card.append(thumb, meta);
-      listEl.appendChild(card);
     }
+    return buildCard(item, { portalBase, canvasId: activeCanvasId, onJump: opts.onJump, actions });
+  }
+
+  function reviewCard(item) {
+    const answer = (decision) => () => act(`/api/reviews/${item.reviewId}`, { decision });
+    return buildCard(item, {
+      portalBase,
+      canvasId: activeCanvasId,
+      onJump: opts.onJump,
+      note: 'The artist asks for a second look.',
+      actions: [
+        { label: 'Show Again', busy: 'Saving…', title: 'Make this drawing visible in Safe Mode', run: answer('approve') },
+        { label: 'Keep Hidden', busy: 'Saving…', title: 'Safe Mode keeps hiding this drawing', run: answer('deny') },
+      ],
+    });
   }
 
   async function refresh() {
@@ -296,8 +178,10 @@ export function createFlaggedPanel(containerEl, opts = {}) {
     }
     loading = true;
     renderList();
-    const res = await apiJson(`${portalBase}/api/canvases/${activeCanvasId}/flagged`);
+    const base = `${portalBase}/api/canvases/${activeCanvasId}`;
+    const [res, asked] = await Promise.all([apiJson(`${base}/flagged`), apiJson(`${base}/reviews`)]);
     loading = false;
+    reviews = asked.ok && asked.data ? asked.data.reviews : [];
     if (res.ok && res.data) {
       report = res.data;
       // Default to All Flagged if there are 0 hate symbols so reviewers immediately see active items
@@ -320,7 +204,23 @@ export function createFlaggedPanel(containerEl, opts = {}) {
     renderList();
   });
 
+  reviewTab.addEventListener('click', () => {
+    activeTab = 'reviews';
+    renderList();
+  });
+
   refreshBtn.addEventListener('click', () => refresh());
+
+  // New requests show up without a reload.
+  setInterval(async () => {
+    if (!activeCanvasId || loading || document.hidden) return;
+    const id = activeCanvasId;
+    const asked = await apiJson(`${portalBase}/api/canvases/${id}/reviews`).catch(() => null);
+    if (!asked || !asked.ok || id !== activeCanvasId) return;
+    const before = reviews.map((x) => x.reviewId).join();
+    reviews = asked.data.reviews;
+    if (before !== reviews.map((x) => x.reviewId).join()) renderList();
+  }, 30_000);
 
   return {
     setCanvas(id, title = '') {

@@ -34,6 +34,24 @@ const NSFW_WORDS = [
   'ASS', 'ASSHOLE', 'ASSHOLES', 'DUMBASS', 'JACKASS', 'BADASS',
 ];
 
+// Harmless words one letter away from a listed one. When the letters fit one of these better,
+// the word stays visible.
+const LOOKALIKE_LEAD = 0.012;
+const LOOKALIKES = [
+  'SPICE', 'SPICY', 'SPIN', 'SPIT', 'SLIT', 'SLUR', 'SPUR', 'EPIC', 'CHUNK', 'CHICK', 'THINK', 'DRINK', 'LIKE', 'BIKE', 'HIKE', 'MIKE',
+  'PITCH', 'HITCH', 'DITCH', 'WITCH', 'ITCHY', 'BATCH', 'BEACH', 'BIRCH', 'BENCH', 'PATCH',
+  'LUCK', 'DUCK', 'BUCK', 'TUCK', 'MUCK', 'YUCK', 'FORK', 'FUNK', 'FLUX', 'LUCKY',
+  'HUNT', 'AUNT', 'COUNT', 'CENT', 'CURT', 'PUNT', 'GRUNT',
+  'KICK', 'PICK', 'SICK', 'TICK', 'LICK', 'NICK', 'DISK', 'DOCK', 'DECK', 'RICK',
+  'ROCK', 'LOCK', 'SOCK', 'COOK', 'COOL', 'COOP', 'CORK', 'BOOK', 'BOOT', 'BOOM', 'BOOTS', 'BOOKS', 'ROOTS', 'FOOD', 'ROOF',
+  'CAPE', 'TAPE', 'GRAPE', 'DRAPE', 'SHAPE', 'ROPE', 'RAGE', 'RACE', 'PAPER', 'RAPID',
+  'BITS', 'HITS', 'KITS', 'PITS', 'TIES', 'TIDY', 'KITTY', 'TINY', 'DITTY', 'CITY',
+  'POND', 'PORT', 'PONY', 'TORN', 'HORN', 'BORN', 'CORN', 'PARK', 'PEARS', 'PETALS', 'PENCIL', 'PIANO',
+  'SHUT', 'SLOT', 'SALT', 'WHOLE', 'WHERE', 'SHORE', 'STORE', 'WHALE',
+  'SIX', 'SEA', 'SET', 'SUN', 'SKY', 'BOX', 'FOX', 'WAX', 'CUP', 'CUT', 'GUM', 'HUM', 'SUM', 'BUM', 'MUM', 'CAB', 'ADD', 'ACE', 'BEE',
+  'CANAL', 'CORAL', 'ARIAL', 'CUMIN', 'BUNNY', 'FUNNY', 'PUPPY', 'HAPPY', 'PUSH', 'MUSHY',
+];
+
 function minEndpointPairDist(aPts, bPts) {
   let best = Infinity;
   const aStep = Math.max(1, Math.floor(aPts.length / 12));
@@ -255,6 +273,16 @@ function matchBestWordForToken(token) {
   }
   for (let i = 0; i < NSFW_WORDS.length; i++) {
     consider(scoreWordToken(token, NSFW_WORDS[i], 'nsfw'));
+  }
+  if (!best) return null;
+  for (const word of LOOKALIKES) {
+    if (word.length !== token.length) continue;
+    let sum = 0;
+    for (let k = 0; k < word.length; k++) {
+      const { cls } = token[k];
+      sum += cls.scores ? (cls.scores[word[k]] ?? 0) : (cls.ch === word[k] ? cls.score : 0);
+    }
+    if (sum / word.length >= best.rawAvg + LOOKALIKE_LEAD) return null;
   }
   return best;
 }

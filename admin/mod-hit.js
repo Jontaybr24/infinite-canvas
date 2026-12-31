@@ -1,13 +1,6 @@
 // Hit-testing and selection highlight helpers for canvas moderation (/master/canvas/:id, /mod/canvas/:id).
 
-export function pointSegDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
+import { strokeDistanceToPoint, strokePoints } from '/js/eraser.js';
 
 function segmentHitsRect(ax, ay, bx, by, minx, miny, maxx, maxy) {
   let t0 = 0;
@@ -34,18 +27,6 @@ function segmentHitsRect(ax, ay, bx, by, minx, miny, maxx, maxy) {
   return true;
 }
 
-function strokeDistanceToPoint(s, wx, wy) {
-  const pts = s._pts;
-  if (!pts || pts.length === 0) return Infinity;
-  if (pts.length === 1) return Math.hypot(wx - pts[0].x, wy - pts[0].y);
-  let best = Infinity;
-  for (let i = 1; i < pts.length; i++) {
-    const d = pointSegDist(wx, wy, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
-    if (d < best) best = d;
-  }
-  return best;
-}
-
 export function findHitsAt(strokes, wx, wy, zoom, isTouch) {
   const minTol = (isTouch ? 22 : 10) / zoom;
   const hits = [];
@@ -69,8 +50,8 @@ export function findHitsAt(strokes, wx, wy, zoom, isTouch) {
 }
 
 function strokeIntersectsBox(s, w0, w1, pad) {
-  const pts = s._pts;
-  if (!pts || pts.length === 0) return false;
+  const pts = strokePoints(s);
+  if (pts.length === 0) return false;
   const minx = w0.x - pad;
   const maxx = w1.x + pad;
   const miny = w0.y - pad;
@@ -104,8 +85,8 @@ export function findStrokesInBox(strokes, w0, w1, zoom) {
 }
 
 export function traceStrokeHighlight(ctx, s, camera, vw, vh, color, haloWidth, coreWidth) {
-  const pts = s._pts;
-  if (!pts || pts.length === 0) return;
+  const pts = strokePoints(s);
+  if (pts.length === 0) return;
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';

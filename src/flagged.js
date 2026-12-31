@@ -31,7 +31,7 @@ function computeViewZoom(minx, maxx, miny, maxy, limits) {
   return Number(Math.max(minZ, Math.min(maxZ, rawZ)).toFixed(3));
 }
 
-function groupFlaggedRows(rows) {
+export function groupFlaggedRows(rows) {
   const n = rows.length;
   if (n === 0) return [];
   const parent = new Int32Array(n);
@@ -106,6 +106,89 @@ function groupFlaggedRows(rows) {
   return Array.from(groups.values());
 }
 
+// One card of the review feed: where a group of strokes is, why it is hidden, and a small sketch of it.
+export function describeGroup(sheet, g, limits) {
+  const faceKeyStr = sheet.face || null;
+  const parsedFace = faceKeyStr ? parseFaceKey(faceKeyStr) : null;
+  let minx = Infinity;
+  let maxx = -Infinity;
+  let miny = Infinity;
+  let maxy = -Infinity;
+  let maxScore = 0;
+  let category = 'nsfw';
+  let reason = g[0].flag_reason || 'flagged';
+  const strokeIds = [];
+
+  for (let i = 0; i < g.length; i++) {
+    const r = g[i];
+    if (r.minx < minx) minx = r.minx;
+    if (r.maxx > maxx) maxx = r.maxx;
+    if (r.miny < miny) miny = r.miny;
+    if (r.maxy > maxy) maxy = r.maxy;
+    if (r.flag === 'hate') {
+      category = 'hate';
+      if (r.flag_reason === 'hate_symbol' || r.flag_reason === 'hate_text') reason = r.flag_reason;
+    }
+    if ((r.flag_score || 0) > maxScore) {
+      maxScore = r.flag_score || 0;
+      if (category !== 'hate' && r.flag_reason) reason = r.flag_reason;
+    }
+    strokeIds.push(r.id);
+  }
+
+  const preview = [];
+  const step = g.length > MAX_PREVIEW_STROKES ? g.length / MAX_PREVIEW_STROKES : 1;
+  for (let i = 0; i < g.length && preview.length < MAX_PREVIEW_STROKES; i += step) {
+    const r = g[Math.floor(i)];
+    try {
+      const pts = decodePoints(r.pts, r.ox, r.oy, r.q);
+      if (pts.length === 0) continue;
+      preview.push({
+        color: r.color,
+        width: Number((r.width || 1).toFixed(2)),
+        opacity: Number((r.opacity ?? 1).toFixed(2)),
+        pts: samplePreviewPoints(pts),
+      });
+    } catch {
+      // skip corrupt preview
+    }
+  }
+
+  const cx = Number(((minx + maxx) * 0.5).toFixed(2));
+  const cy = Number(((miny + maxy) * 0.5).toFixed(2));
+  const z = computeViewZoom(minx, maxx, miny, maxy, limits);
+  const linkQuery = parsedFace
+    ? `?s=${parsedFace.solid}&f=${parsedFace.face}&x=${cx}&y=${cy}&z=${z}`
+    : `?x=${cx}&y=${cy}&z=${z}`;
+
+  const isAutoSafeProfanity = category !== 'hate' && reason === 'text';
+  return {
+    key: `${sheet.id}:${strokeIds[0]}:${reason}`,
+    canvasId: sheet.id,
+    face: faceKeyStr,
+    solid: parsedFace ? parsedFace.solid : null,
+    faceIndex: parsedFace ? parsedFace.face : 0,
+    linkQuery,
+    category,
+    reason,
+    needsInspection: category === 'hate',
+    autoSafe: isAutoSafeProfanity,
+    score: Number((maxScore || 0.85).toFixed(2)),
+    strokeIds,
+    strokeCount: strokeIds.length,
+    x: cx,
+    y: cy,
+    z,
+    bbox: {
+      minx: Number(minx.toFixed(2)),
+      maxx: Number(maxx.toFixed(2)),
+      miny: Number(miny.toFixed(2)),
+      maxy: Number(maxy.toFixed(2)),
+    },
+    preview,
+  };
+}
+
 export function createFlaggedScanner(dbCtx, limits) {
   const sheetCache = new Map(); // sheetId -> { rev, strokeCount, items, hateCount, nsfwCount }
 
@@ -117,96 +200,17 @@ export function createFlaggedScanner(dbCtx, limits) {
       return cached;
     }
 
-    const faceKeyStr = sheet.face || null;
-    const parsedFace = faceKeyStr ? parseFaceKey(faceKeyStr) : null;
     const flaggedRows = dbCtx.stmts.loadFlaggedStrokes.all(sheet.id);
     const groups = groupFlaggedRows(flaggedRows);
     const items = [];
     let hateCount = 0;
     let nsfwCount = 0;
 
-    for (let gi = 0; gi < groups.length; gi++) {
-      const g = groups[gi];
-      let minx = Infinity;
-      let maxx = -Infinity;
-      let miny = Infinity;
-      let maxy = -Infinity;
-      let maxScore = 0;
-      let category = 'nsfw';
-      let reason = g[0].flag_reason || 'flagged';
-      const strokeIds = [];
-
-      for (let i = 0; i < g.length; i++) {
-        const r = g[i];
-        if (r.minx < minx) minx = r.minx;
-        if (r.maxx > maxx) maxx = r.maxx;
-        if (r.miny < miny) miny = r.miny;
-        if (r.maxy > maxy) maxy = r.maxy;
-        if (r.flag === 'hate') {
-          category = 'hate';
-          if (r.flag_reason === 'hate_symbol' || r.flag_reason === 'hate_text') reason = r.flag_reason;
-        }
-        if ((r.flag_score || 0) > maxScore) {
-          maxScore = r.flag_score || 0;
-          if (category !== 'hate' && r.flag_reason) reason = r.flag_reason;
-        }
-        strokeIds.push(r.id);
-      }
-
-      if (category === 'hate') hateCount++;
+    for (const g of groups) {
+      const item = describeGroup(sheet, g, limits);
+      if (item.category === 'hate') hateCount++;
       else nsfwCount++;
-
-      const preview = [];
-      const step = g.length > MAX_PREVIEW_STROKES ? g.length / MAX_PREVIEW_STROKES : 1;
-      for (let i = 0; i < g.length && preview.length < MAX_PREVIEW_STROKES; i += step) {
-        const r = g[Math.floor(i)];
-        try {
-          const pts = decodePoints(r.pts, r.ox, r.oy, r.q);
-          if (pts.length === 0) continue;
-          preview.push({
-            color: r.color,
-            width: Number((r.width || 1).toFixed(2)),
-            opacity: Number((r.opacity ?? 1).toFixed(2)),
-            pts: samplePreviewPoints(pts),
-          });
-        } catch {
-          // skip corrupt preview
-        }
-      }
-
-      const cx = Number(((minx + maxx) * 0.5).toFixed(2));
-      const cy = Number(((miny + maxy) * 0.5).toFixed(2));
-      const z = computeViewZoom(minx, maxx, miny, maxy, limits);
-      const linkQuery = parsedFace
-        ? `?s=${parsedFace.solid}&f=${parsedFace.face}&x=${cx}&y=${cy}&z=${z}`
-        : `?x=${cx}&y=${cy}&z=${z}`;
-
-      const isAutoSafeProfanity = category !== 'hate' && reason === 'text';
-      items.push({
-        key: `${sheet.id}:${strokeIds[0]}:${reason}`,
-        canvasId: sheet.id,
-        face: faceKeyStr,
-        solid: parsedFace ? parsedFace.solid : null,
-        faceIndex: parsedFace ? parsedFace.face : 0,
-        linkQuery,
-        category,
-        reason,
-        needsInspection: category === 'hate',
-        autoSafe: isAutoSafeProfanity,
-        score: Number((maxScore || 0.85).toFixed(2)),
-        strokeIds,
-        strokeCount: strokeIds.length,
-        x: cx,
-        y: cy,
-        z,
-        bbox: {
-          minx: Number(minx.toFixed(2)),
-          maxx: Number(maxx.toFixed(2)),
-          miny: Number(miny.toFixed(2)),
-          maxy: Number(maxy.toFixed(2)),
-        },
-        preview,
-      });
+      items.push(item);
     }
 
     const entry = { rev: sheet.rev, strokeCount: sheet.stroke_count, items, hateCount, nsfwCount };

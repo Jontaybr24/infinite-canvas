@@ -91,6 +91,15 @@ export function createEventHub(limits, resolveRootId = null) {
     for (const c of Array.from(set)) sendFrame(c, frame);
   }
 
+  // To the open pages of one artist only.
+  function emitToPainter(sheetId, painterKey, event, data) {
+    const rootId = toRootId(sheetId);
+    const set = byCanvas.get(rootId);
+    if (!set || !painterKey) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify({ canvasId: rootId, ...data })}\n\n`;
+    for (const c of Array.from(set)) if (c.painterKey === painterKey) sendFrame(c, frame);
+  }
+
   function broadcast(event, data) {
     if (clients.size === 0) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -118,6 +127,7 @@ export function createEventHub(limits, resolveRootId = null) {
   return {
     subscribe,
     emit,
+    emitToPainter,
     broadcast,
     closeAll,
     getConnectedPainterKeys,

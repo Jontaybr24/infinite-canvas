@@ -20,6 +20,9 @@ const countEl = document.getElementById('mod-count');
 const removeBtn = document.getElementById('mod-remove-btn');
 const sessionBtn = document.getElementById('mod-session-btn');
 const undoBtn = document.getElementById('mod-undo-btn');
+const wholeBtn = document.getElementById('mod-whole-btn');
+const nsfwBtn = document.getElementById('mod-nsfw-btn');
+const safeBtn = document.getElementById('mod-safe-btn');
 const clearBtn = document.getElementById('mod-clear-btn');
 const flaggedBtn = document.getElementById('mod-flagged-btn');
 const flaggedDrawer = document.getElementById('mod-flagged-drawer');
@@ -42,16 +45,23 @@ async function api(url, method = 'GET', body) {
 
 function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled }) {
   if (setGlintClickEnabled) setGlintClickEnabled(false);
-  if (setNsfwFilterEnabled) setNsfwFilterEnabled(false);
-  else if (renderer && typeof renderer.setNsfwFilterEnabled === 'function') {
-    renderer.setNsfwFilterEnabled(false);
-  }
+  // Off at first, so a moderator sees what may need work; the button shows what Safe Mode visitors see.
+  let safeView = false;
+  const applySafeView = () => {
+    if (setNsfwFilterEnabled) setNsfwFilterEnabled(safeView);
+    else if (renderer && typeof renderer.setNsfwFilterEnabled === 'function') renderer.setNsfwFilterEnabled(safeView);
+  };
+  applySafeView();
+  const visibleStrokes = () => {
+    const all = renderer.getLoadedStrokes();
+    return safeView ? all.filter((s) => !s.f) : all;
+  };
   const isLifted = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
   const selectedIds = new Set();
   const previewIds = new Set();
   const eraseSweepIds = new Set();
-  const undoStack = [];
+  const undoStack = []; // lists of removed ids, or { nsfw: ids }
   const activePointers = new Map();
 
   let eraseMode = false;
@@ -84,6 +94,11 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     removeBtn.disabled = n === 0;
     sessionBtn.disabled = n !== 1;
     clearBtn.disabled = n === 0;
+    wholeBtn.disabled = n !== 1;
+    nsfwBtn.disabled = n === 0;
+    safeBtn.textContent = safeView ? 'Safe: On' : 'Safe: Off';
+    safeBtn.setAttribute('aria-pressed', String(safeView));
+    safeBtn.classList.toggle('active', safeView);
     undoBtn.disabled = undoStack.length === 0;
     if (eraseBtn) {
       eraseBtn.classList.toggle('active', eraseMode);
@@ -120,7 +135,7 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     eraserCursor = { sx, sy, r: radiusPx };
     const { vw, vh } = renderer.size;
     const w = camera.screenToWorld(sx, sy, vw, vh);
-    const hits = findHitsAt(renderer.getLoadedStrokes(), w.x, w.y, camera.zoom, isTouch);
+    const hits = findHitsAt(visibleStrokes(), w.x, w.y, camera.zoom, isTouch);
     for (const h of hits) eraseSweepIds.add(h.id);
   }
 
@@ -134,7 +149,7 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     const y1 = Math.max(dragBox.y0, dragBox.y1);
     const w0 = camera.screenToWorld(x0, y0, vw, vh);
     const w1 = camera.screenToWorld(x1, y1, vw, vh);
-    for (const id of findStrokesInBox(renderer.getLoadedStrokes(), w0, w1, camera.zoom)) {
+    for (const id of findStrokesInBox(visibleStrokes(), w0, w1, camera.zoom)) {
       previewIds.add(id);
     }
   }
@@ -320,7 +335,7 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     if (!hadMultiTouch && downInfo && downInfo.pointerId === e.pointerId
       && Math.hypot(sx - downInfo.x, sy - downInfo.y) <= driftMax) {
       const w = camera.screenToWorld(sx, sy, vw, vh);
-      const hits = findHitsAt(renderer.getLoadedStrokes(), w.x, w.y, camera.zoom, downInfo.isTouch);
+      const hits = findHitsAt(visibleStrokes(), w.x, w.y, camera.zoom, downInfo.isTouch);
       const additive = multiMode || e.shiftKey || e.metaKey || e.ctrlKey;
       if (hits.length === 0) {
         if (!additive) selectedIds.clear();
@@ -406,6 +421,40 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     }
   });
 
+  safeBtn.addEventListener('click', () => {
+    safeBtn.blur();
+    safeView = !safeView;
+    applySafeView();
+    selectedIds.clear();
+    lastTap = null;
+    syncUi();
+  });
+
+  wholeBtn.addEventListener('click', async () => {
+    wholeBtn.blur();
+    if (selectedIds.size !== 1) return;
+    const [strokeId] = selectedIds;
+    const res = await api(`${PORTAL_BASE}/api/strokes/${strokeId}/drawing`);
+    if (!res.ok || !res.data || !selectedIds.has(strokeId)) return;
+    for (const id of res.data.ids) selectedIds.add(id);
+    lastTap = null;
+    syncUi();
+  });
+
+  nsfwBtn.addEventListener('click', async () => {
+    nsfwBtn.blur();
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    const res = await api(`${PORTAL_BASE}/api/strokes/mark-nsfw`, 'POST', { canvasId: canvas.id, ids });
+    if (!res.ok || !res.data || res.data.ids.length === 0) return;
+    undoStack.push({ nsfw: res.data.ids });
+    selectedIds.clear();
+    lastTap = null;
+    if (flaggedPanel) flaggedPanel.refresh();
+    syncUi();
+    countEl.textContent = `${res.data.ids.length} hidden in Safe Mode`;
+  });
+
   sessionBtn.addEventListener('click', async (e) => {
     if (e.detail > 0) sessionBtn.blur();
     if (selectedIds.size !== 1) return;
@@ -441,8 +490,9 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
 
   async function doUndo() {
     const batch = undoStack.pop();
-    if (!batch || batch.length === 0) return;
-    await api(`${PORTAL_BASE}/api/strokes/restore`, 'POST', { ids: batch });
+    if (!batch) return;
+    if (batch.nsfw) await api(`${PORTAL_BASE}/api/strokes/mark-safe`, 'POST', { canvasId: canvas.id, ids: batch.nsfw });
+    else await api(`${PORTAL_BASE}/api/strokes/restore`, 'POST', { ids: batch });
     if (flaggedPanel) flaggedPanel.refresh();
     syncUi();
   }
@@ -484,12 +534,12 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
           syncUi();
         }
       },
-      onCounts({ hateCount, totalCount }) {
-        flaggedBtn.textContent = hateCount > 0
-          ? `Flagged (${hateCount} Hate)`
-          : totalCount > 0
-            ? `Flagged (${totalCount})`
-            : 'Flagged';
+      onCounts({ hateCount, totalCount, reviewCount }) {
+        const parts = [];
+        if (hateCount > 0) parts.push(`${hateCount} Hate`);
+        else if (totalCount > 0) parts.push(String(totalCount));
+        if (reviewCount > 0) parts.push(`${reviewCount} to Review`);
+        flaggedBtn.textContent = parts.length > 0 ? `Flagged (${parts.join(', ')})` : 'Flagged';
         flaggedBtn.classList.toggle('has-hate', hateCount > 0);
       },
     });

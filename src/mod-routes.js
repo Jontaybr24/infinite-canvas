@@ -24,6 +24,7 @@ const MOD_ALLOWED_ASSETS = new Set([
   'mod-hit.js',
   'moderate.js',
   'flagged-panel.js',
+  'review-cards.js',
   'stats-panel.js',
 ]);
 
@@ -81,6 +82,8 @@ export function createModHandler({
   events,
   flaggedScanner,
   safety,
+  flagEvents,
+  moderation,
   nowFn,
   adminDir,
   maybeCheckSchedule,
@@ -398,9 +401,7 @@ export function createModHandler({
         }
         if (safety && seedsByCanvas.has(sh.id)) {
           const flagRes = safety.evaluateNeighborhood(sh.id, seedsByCanvas.get(sh.id));
-          if (flagRes.updates.length > 0) {
-            events.emit(sh.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
-          }
+          flagEvents.emitFlags(sh.id, flagRes);
         }
       }
       sendJson(req, res, 200, { removed: resRem.removed.map((r) => r.id), canvases: resRem.canvases });
@@ -432,9 +433,7 @@ export function createModHandler({
         }
         if (safety && seedsByCanvas.has(sh.id)) {
           const flagRes = safety.evaluateNeighborhood(sh.id, seedsByCanvas.get(sh.id));
-          if (flagRes.updates.length > 0) {
-            events.emit(sh.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
-          }
+          flagEvents.emitFlags(sh.id, flagRes);
         }
       }
       sendJson(req, res, 200, {
@@ -444,21 +443,7 @@ export function createModHandler({
       return;
     }
 
-    if (pathname === '/mod/api/strokes/mark-safe' && method === 'POST') {
-      const body = await readJsonBody(req, limits.ADMIN_BODY_MAX_BYTES);
-      const safeRes = safety.markStrokesSafe(body.canvasId, body.ids);
-      for (const sh of safeRes.bySheet) {
-        if (sh.updates.length > 0) {
-          events.emit(sh.canvasId, 'flags', {
-            updates: sh.updates,
-            bboxes: sh.bboxes,
-            rev: sh.rev,
-          });
-        }
-      }
-      sendJson(req, res, 200, { ok: true, safeIds: safeRes.safeIds, rev: safeRes.rev });
-      return;
-    }
+    if (await moderation(req, res, pathname.slice('/mod'.length), mod ? mod.username : 'master')) return;
 
     // Strictly allowlisted gated assets for moderators (never expose master-only admin.js)
     if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/mod/')) {

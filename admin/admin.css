@@ -728,7 +728,12 @@ body.mod-theme {
   flex-wrap: wrap;
 }
 
-@media (max-width: 680px) {
+.preset-btn.has-requests {
+  border-color: rgba(56, 189, 248, 0.8);
+  color: #7dd3fc;
+}
+
+@media (max-width: 980px) {
   .mod-bar {
     flex-direction: column;
     align-items: stretch;
@@ -763,6 +768,11 @@ body.mod-theme {
     text-align: center;
     flex: 1;
   }
+}
+
+@media (max-width: 460px) {
+  .mod-row:first-child { flex-wrap: wrap; row-gap: 0; }
+  .mod-count { order: -1; flex: 1 0 100%; padding: 3px 4px 0; }
 }
 
 /* Anonymous Drawing Stats & Live Unique Painters */

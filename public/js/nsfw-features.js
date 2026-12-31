@@ -69,6 +69,27 @@ export function resampleUniform(pts, maxSamples = 48, minSamples = 24) {
   return out;
 }
 
+// Two straight lines that meet in one corner: a branch of a fir tree, a roof, a check mark.
+function isCornered(pts, extent) {
+  const n = pts.length;
+  if (n < 8) return false;
+  const a = pts[0];
+  const b = pts[n - 1];
+  const dist = (p, u, v) => Math.abs((p.x - u.x) * (v.y - u.y) - (p.y - u.y) * (v.x - u.x)) / Math.max(1e-9, Math.hypot(v.x - u.x, v.y - u.y));
+  let corner = 0;
+  let far = 0;
+  for (let i = 1; i < n - 1; i++) {
+    const d = dist(pts[i], a, b);
+    if (d > far) { far = d; corner = i; }
+  }
+  if (corner < n * 0.2 || corner > n * 0.8) return false;
+  for (let i = 1; i < n - 1; i++) {
+    const d = i < corner ? dist(pts[i], a, pts[corner]) : dist(pts[i], pts[corner], b);
+    if (d > extent * 0.055) return false;
+  }
+  return true;
+}
+
 const WASH_BRUSHES = new Set(['watercolor', 'highlighter', 'airbrush', 'spray']);
 
 export function extractStrokeFeatures(rec) {
@@ -167,6 +188,7 @@ export function extractStrokeFeatures(rec) {
     && sharpTurns === 0
     && endDist / Math.max(pathLen, 1e-6) <= 0.72
     && sagittaRatio >= 0.28
+    && !isCornered(pts, extent)
   );
   const isWash = (rec.opacity != null && rec.opacity <= 0.65 && WASH_BRUSHES.has(rec.brush))
     || (WASH_BRUSHES.has(rec.brush) && (rec.width || 1) >= extent * 0.18);

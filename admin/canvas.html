@@ -18,6 +18,7 @@
     </div>
     <nav class="top-nav" aria-label="Navigation">
       <button id="mod-flagged-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false">Flagged</button>
+      <button id="mod-safe-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false" title="See the canvas the way visitors in Safe Mode see it">Safe: Off</button>
       <a class="nav-link ui-adaptive" href="/__BASE__">Dashboard</a>
       <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
     </nav>
@@ -37,10 +38,12 @@
       <button id="mod-multi-btn" type="button" class="tb-btn" aria-pressed="false">Multi</button>
       <button id="mod-next-btn" type="button" class="tb-btn hidden" aria-label="Cycle overlapping mark">Next</button>
       <span id="mod-count" class="mod-count">Tap a mark</span>
+      <button id="mod-whole-btn" type="button" class="tb-btn" title="Select everything this artist drew here in one go" disabled>Whole Drawing</button>
       <button id="mod-clear-btn" type="button" class="tb-btn" disabled>Clear</button>
     </div>
     <div class="mod-row mod-actions-row">
       <button id="mod-remove-btn" type="button" class="tb-btn mod-danger" disabled>Remove</button>
+      <button id="mod-nsfw-btn" type="button" class="tb-btn" title="Hide the selected marks in Safe Mode" disabled>Mark NSFW</button>
       <button id="mod-session-btn" type="button" class="tb-btn" disabled>All by visitor</button>
       <button id="mod-undo-btn" type="button" class="tb-btn" disabled>Undo</button>
     </div>

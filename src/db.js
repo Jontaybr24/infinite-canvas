@@ -122,6 +122,25 @@ CREATE TABLE IF NOT EXISTS user_bookmarks (
 
 CREATE INDEX IF NOT EXISTS idx_bookmarks_user
   ON user_bookmarks(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS flag_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  root_id INTEGER NOT NULL REFERENCES canvases(id),
+  canvas_id INTEGER NOT NULL REFERENCES canvases(id),
+  painter_key TEXT NOT NULL,
+  stroke_ids TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'denied', 'gone')),
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  decided_by TEXT,
+  seen_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_reviews_root_state
+  ON flag_reviews(root_id, state);
+
+CREATE INDEX IF NOT EXISTS idx_reviews_painter
+  ON flag_reviews(painter_key, root_id);
 `;
 
 export function openDb(dataDir) {
@@ -425,7 +444,7 @@ export function openDb(dataDir) {
     loadCanvasAllActiveStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
              s.ox, s.oy, s.q, s.pts, s.created_at,
-             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override, s.session_id, s.painter_key,
              rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
@@ -435,7 +454,7 @@ export function openDb(dataDir) {
     queryNeighborhoodStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
              s.ox, s.oy, s.q, s.pts, s.created_at,
-             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override, s.session_id, s.painter_key,
              rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes_rt rt
       JOIN strokes s ON s.id = rt.id
@@ -489,7 +508,7 @@ export function openDb(dataDir) {
     loadFlaggedStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
              s.ox, s.oy, s.q, s.pts, s.created_at,
-             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override, s.session_id, s.painter_key,
              rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
@@ -502,6 +521,62 @@ export function openDb(dataDir) {
     updateStrokeFlag: db.prepare(`
       UPDATE strokes SET flag = ?, flag_reason = ?, flag_score = ?
       WHERE id = ?
+    `),
+    markStrokeNsfw: db.prepare(`
+      UPDATE strokes
+      SET flag_override = 'nsfw', flag = COALESCE(flag, 'nsfw'),
+          flag_reason = COALESCE(flag_reason, 'moderator'), flag_score = COALESCE(flag_score, 1)
+      WHERE id = ? AND canvas_id = ?
+    `),
+    // An artist's own strokes that Safe Mode hides, in every sheet of one canvas
+    listOwnFlaggedStrokes: db.prepare(`
+      SELECT s.id, s.canvas_id, s.brush, s.color, s.opacity, s.width, s.seed,
+             s.ox, s.oy, s.q, s.pts, s.created_at,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM canvases c
+      JOIN strokes s ON s.canvas_id = c.id
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
+        AND s.flag IS NOT NULL AND (s.flag_override IS NULL OR s.flag_override != 'safe')
+        AND (s.painter_key = ? OR s.session_id = ?)
+      ORDER BY s.id ASC
+      LIMIT 2000
+    `),
+    // The newest strokes of one artist on one sheet: the rest of the word they are writing right now
+    listArtistRecentIds: db.prepare(`
+      SELECT id FROM strokes
+      WHERE canvas_id = ? AND painter_key = ? AND removed_at IS NULL
+      ORDER BY id DESC
+      LIMIT ?
+    `),
+    listArtistStrokesAround: db.prepare(`
+      SELECT s.id, s.q, s.width, s.created_at, rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ? AND COALESCE(s.painter_key, s.session_id) = ? AND s.removed_at IS NULL
+        AND s.created_at BETWEEN ? AND ?
+      ORDER BY s.id ASC
+      LIMIT 1500
+    `),
+    insertFlagReview: db.prepare(`
+      INSERT INTO flag_reviews (root_id, canvas_id, painter_key, stroke_ids, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `),
+    getFlagReview: db.prepare(`SELECT * FROM flag_reviews WHERE id = ?`),
+    listPendingReviews: db.prepare(`
+      SELECT * FROM flag_reviews WHERE root_id = ? AND state = 'pending' ORDER BY id ASC LIMIT 200
+    `),
+    listOwnReviews: db.prepare(`
+      SELECT * FROM flag_reviews WHERE painter_key = ? AND root_id = ? ORDER BY id DESC LIMIT 200
+    `),
+    decideFlagReview: db.prepare(`
+      UPDATE flag_reviews SET state = ?, decided_at = ?, decided_by = ?
+      WHERE id = ? AND state = 'pending'
+    `),
+    markOwnReviewsSeen: db.prepare(`
+      UPDATE flag_reviews SET seen_at = ?
+      WHERE painter_key = ? AND root_id = ? AND seen_at IS NULL AND state != 'pending'
     `),
     setStrokeFlagOverride: db.prepare(`
       UPDATE strokes SET flag_override = ?
@@ -641,6 +716,7 @@ export function openDb(dataDir) {
 
   return {
     db,
+    dbPath,
     stmts,
     spatial,
     tx,

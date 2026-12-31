@@ -9,9 +9,21 @@ export function pointSegmentDist(px, py, ax, ay, bx, by) {
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
+// Loaded strokes keep their points packed as offsets from (ox, oy); fresh ones still hold plain points.
+export function strokePoints(stroke) {
+  if (stroke._pts) return stroke._pts;
+  const rel = stroke._relPts;
+  if (!rel) return [];
+  const out = new Array(rel.length / 3);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = { x: stroke.ox + rel[i * 3], y: stroke.oy + rel[i * 3 + 1] };
+  }
+  return out;
+}
+
 export function strokeDistanceToPoint(stroke, wx, wy) {
-  const pts = stroke._pts;
-  if (!pts || pts.length === 0) return Infinity;
+  const pts = strokePoints(stroke);
+  if (pts.length === 0) return Infinity;
   if (pts.length === 1) return Math.hypot(wx - pts[0].x, wy - pts[0].y);
   let best = Infinity;
   for (let i = 1; i < pts.length; i++) {

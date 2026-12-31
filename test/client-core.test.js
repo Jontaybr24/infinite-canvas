@@ -880,6 +880,16 @@ test('fitPointsToByteBudget auto-fits wild 2000-pt strokes under 8 KB and eraser
   assert.deepEqual(hitsOwn.map((s) => s.id), [10], 'visitor eraser must only hit own strokes');
   const hitsMod = findEraserHits([sOwn, sOther], 50, 1, 1, 16);
   assert.equal(hitsMod.length, 2, 'moderator eraser hits all marks under cursor');
+
+  // Strokes that came from the server are kept packed, without `_pts`; erasing must work on those too.
+  const store = createStrokeStore();
+  const packed = store.retain({
+    id: 30, brush: 'pen', color: '#000000', opacity: 1, width: 6, seed: 1, ox: 0, oy: 0, q: 0.125,
+    pts: toBase64(encodePoints([{ x: 0, y: 0, p: 0.5 }, { x: 100, y: 0, p: 0.5 }], 0, 0, 0.125)),
+  });
+  assert.equal(packed._pts, undefined);
+  assert.deepEqual(findEraserHits([packed], 50, 1, 1, 16).map((s) => s.id), [30], 'loaded strokes can be erased');
+  assert.equal(findEraserHits([packed], 50, 60, 1, 16).length, 0);
 });
 
 test('normalizeIpForKey groups IPv6 by /64 and maps IPv4-mapped IPv6 to canonical IPv4', () => {

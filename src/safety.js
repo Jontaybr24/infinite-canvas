@@ -5,7 +5,8 @@ import { analyzeStrokesForNsfw } from '../public/js/nsfw-filter.js';
 import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 import { resolveRootId } from './canvases.js';
 
-export const CURRENT_SAFETY_VERSION = '3';
+export const CURRENT_SAFETY_VERSION = '4';
+const ARTIST_RECENT = 48; // strokes of the same hand that are read together with a new one
 
 export function flagCodeFromRow(row) {
   if (!row || row.flag_override === 'safe') return 0;
@@ -21,7 +22,7 @@ function flagCodeFromCategory(cat) {
 }
 
 function rowToRecord(store, r) {
-  return store.retain({
+  const rec = store.retain({
     id: r.id,
     seq: r.id,
     brush: r.brush,
@@ -35,6 +36,16 @@ function rowToRecord(store, r) {
     pts: Buffer.from(r.pts.buffer, r.pts.byteOffset, r.pts.byteLength).toString('base64'),
     t: r.created_at,
   });
+  rec.artist = r.painter_key || r.session_id || '';
+  return rec;
+}
+
+export function classifyRows(rows, focusIds = null, records = null) {
+  const store = records ? null : createStrokeStore();
+  const recs = records || rows.map((r) => rowToRecord(store, r));
+  const map = buildFlagMap(analyzeStrokesForNsfw(recs, { focusIds }));
+  if (store) store.clear();
+  return map;
 }
 
 function buildFlagMap(regions) {
@@ -164,7 +175,7 @@ export function createSafetyManager(dbCtx) {
         stmt = dbCtx.db.prepare(`
           SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
                  s.ox, s.oy, s.q, s.pts, s.created_at,
-                 s.flag, s.flag_reason, s.flag_score, s.flag_override,
+                 s.flag, s.flag_reason, s.flag_score, s.flag_override, s.session_id, s.painter_key,
                  rt.minx, rt.maxx, rt.miny, rt.maxy
           FROM strokes s
           JOIN strokes_rt rt ON rt.id = s.id
@@ -188,6 +199,7 @@ export function createSafetyManager(dbCtx) {
     const newRev = dbCtx.tx(() => {
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
+        if (r.flag_override === 'nsfw') continue; // a moderator decided
         const next = flagMap.get(r.id) || null;
         // Never unflag a boundary-clipped stroke in the outer halo outside core regions
         if (!next && r.flag != null && canClearFn && !canClearFn(r)) continue;
@@ -201,6 +213,8 @@ export function createSafetyManager(dbCtx) {
           r.flag = nextFlag;
           r.flag_reason = nextReason;
           r.flag_score = nextScore;
+          const cached = rowCache.get(r.id);
+          if (cached && cached.row !== r) Object.assign(cached.row, { flag: nextFlag, flag_reason: nextReason, flag_score: nextScore });
           anyDbChange = true;
         }
 
@@ -234,12 +248,15 @@ export function createSafetyManager(dbCtx) {
 
   function evaluateNeighborhood(canvasId, seeds, opts = {}) {
     const allowClear = opts.allowClear !== false;
+    // One new stroke: only look at what it is part of.
+    const focusIds = !allowClear && opts.strokeId ? new Set([opts.strokeId]) : null;
     const regions = mergeSeedBoxes(seeds, !allowClear);
     if (regions.length === 0) return { updates: [], bboxes: [], rev: 0 };
 
     const canvasRow = dbCtx.stmts.getCanvasById.get(canvasId);
     const rowMap = new Map();
     const fastIds = new Set();
+    const recentIds = [];
     let usedFastGrid = false;
     const limit = allowClear ? 180 : 80;
 
@@ -262,6 +279,16 @@ export function createSafetyManager(dbCtx) {
         }
       }
     }
+    if (opts.painterKey) {
+      for (const r of dbCtx.stmts.listArtistRecentIds.all(canvasId, opts.painterKey, ARTIST_RECENT)) {
+        if (!rowMap.has(r.id)) recentIds.push(r.id);
+      }
+      const near = (r) => regions.some((g) => r.q >= g.qMin && r.q <= g.qMax
+        && r.maxx >= g.minx && r.minx <= g.maxx && r.maxy >= g.miny && r.miny <= g.maxy);
+      for (const r of fetchFullRowsByIds(recentIds.filter((id) => !fastIds.has(id)))) {
+        if (near(r)) rowMap.set(r.id, r);
+      }
+    }
     if (usedFastGrid && fastIds.size > 0) {
       const loaded = fetchFullRowsByIds(Array.from(fastIds));
       for (let k = 0; k < loaded.length; k++) {
@@ -273,8 +300,7 @@ export function createSafetyManager(dbCtx) {
     const rows = Array.from(rowMap.values()).sort((a, b) => a.id - b.id);
     const records = new Array(rows.length);
     for (let i = 0; i < rows.length; i++) records[i] = cacheRowEntry(rows[i]).rec;
-    const detected = analyzeStrokesForNsfw(records);
-    const flagMap = buildFlagMap(detected);
+    const flagMap = classifyRows(rows, focusIds, records);
 
     // Adding a nearby stroke must NEVER un-hide an already-flagged drawing;
     // only removals/undos inside coreBox or moderator Mark Safe can clear flags.
@@ -299,27 +325,11 @@ export function createSafetyManager(dbCtx) {
   function backfillCanvas(canvasId) {
     const rows = dbCtx.stmts.loadCanvasAllActiveStrokes.all(canvasId);
     if (rows.length === 0) return { updates: [], bboxes: [], rev: 0 };
-    const store = createStrokeStore();
-    const records = new Array(rows.length);
-    for (let i = 0; i < rows.length; i++) records[i] = rowToRecord(store, rows[i]);
-    const detected = analyzeStrokesForNsfw(records);
-    const flagMap = buildFlagMap(detected);
-    store.clear();
-    return applyEvaluatedRows(canvasId, rows, flagMap);
+    return applyEvaluatedRows(canvasId, rows, classifyRows(rows));
   }
 
-  function backfillAllIfNeeded() {
-    const ver = dbCtx.stmts.getMeta.get('safety_version')?.value;
-    if (ver === CURRENT_SAFETY_VERSION) return false;
-    const canvases = dbCtx.stmts.listAllCanvasRows.all();
-    for (let i = 0; i < canvases.length; i++) {
-      backfillCanvas(canvases[i].id);
-    }
-    dbCtx.stmts.setMeta.run('safety_version', CURRENT_SAFETY_VERSION);
-    return true;
-  }
-
-  function markStrokesSafe(canvasId, ids) {
+  // A moderator's word is final: rescans never change these strokes again.
+  function overrideStrokes(canvasId, ids, decision) {
     if (!Array.isArray(ids) || ids.length === 0) {
       const err = new Error('Expected non-empty ids array');
       err.status = 400;
@@ -333,7 +343,7 @@ export function createSafetyManager(dbCtx) {
     }
     const targetRootId = resolveRootId(dbCtx, cid);
 
-    const safeIds = [];
+    const doneIds = [];
     const perSheet = new Map(); // sheetId -> { changes: [], rev: 0 }
     dbCtx.tx(() => {
       const seen = new Set();
@@ -346,16 +356,21 @@ export function createSafetyManager(dbCtx) {
         if (row.canvas_id !== cid && resolveRootId(dbCtx, row.canvas_id) !== targetRootId) continue;
         const sid = row.canvas_id;
         const prevEff = flagCodeFromRow(row);
-        dbCtx.stmts.setStrokeFlagOverride.run('safe', id, sid);
+        if (decision === 'nsfw') dbCtx.stmts.markStrokeNsfw.run(id, sid);
+        else dbCtx.stmts.setStrokeFlagOverride.run('safe', id, sid);
         const cached = rowCache.get(id);
-        if (cached) cached.row.flag_override = 'safe';
-        safeIds.push(id);
-        if (prevEff !== 0) {
+        if (cached) {
+          rowCache.delete(id);
+          cacheStore.release(id);
+        }
+        const nextEff = decision === 'nsfw' ? (row.flag === 'hate' ? 2 : 1) : 0;
+        doneIds.push(id);
+        if (prevEff !== nextEff) {
           let g = perSheet.get(sid);
           if (!g) { g = { changes: [], rev: 0 }; perSheet.set(sid, g); }
           g.changes.push({
             id,
-            f: 0,
+            f: nextEff,
             bbox: { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy },
           });
         }
@@ -385,7 +400,7 @@ export function createSafetyManager(dbCtx) {
     return {
       ok: true,
       canvasId: cid,
-      safeIds,
+      ids: doneIds,
       updates: allUpdates,
       bboxes: allBboxes,
       rev: primaryRev,
@@ -393,10 +408,16 @@ export function createSafetyManager(dbCtx) {
     };
   }
 
+  function markStrokesSafe(canvasId, ids) {
+    const res = overrideStrokes(canvasId, ids, 'safe');
+    return { ...res, safeIds: res.ids };
+  }
+
   return {
     evaluateNeighborhood,
+    applyEvaluatedRows,
     backfillCanvas,
-    backfillAllIfNeeded,
     markStrokesSafe,
+    markStrokesNsfw: (canvasId, ids) => overrideStrokes(canvasId, ids, 'nsfw'),
   };
 }

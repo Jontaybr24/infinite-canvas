@@ -46,6 +46,8 @@ export function createAdminHandler({
   events,
   flaggedScanner,
   safety,
+  flagEvents,
+  moderation,
   nowFn,
   adminDir,
   maybeCheckSchedule,
@@ -341,9 +343,7 @@ export function createAdminHandler({
         }
         if (safety && seedsByCanvas.has(sh.id)) {
           const flagRes = safety.evaluateNeighborhood(sh.id, seedsByCanvas.get(sh.id));
-          if (flagRes.updates.length > 0) {
-            events.emit(sh.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
-          }
+          flagEvents.emitFlags(sh.id, flagRes);
         }
       }
       sendJson(req, res, 200, { removed: resRem.removed.map((r) => r.id), canvases: resRem.canvases });
@@ -375,9 +375,7 @@ export function createAdminHandler({
         }
         if (safety && seedsByCanvas.has(sh.id)) {
           const flagRes = safety.evaluateNeighborhood(sh.id, seedsByCanvas.get(sh.id));
-          if (flagRes.updates.length > 0) {
-            events.emit(sh.id, 'flags', { updates: flagRes.updates, bboxes: flagRes.bboxes, rev: flagRes.rev });
-          }
+          flagEvents.emitFlags(sh.id, flagRes);
         }
       }
       sendJson(req, res, 200, {
@@ -387,21 +385,7 @@ export function createAdminHandler({
       return;
     }
 
-    if (sub === '/api/strokes/mark-safe' && method === 'POST') {
-      const body = await readJsonBody(req, limits.ADMIN_BODY_MAX_BYTES);
-      const safeRes = safety.markStrokesSafe(body.canvasId, body.ids);
-      for (const sh of safeRes.bySheet) {
-        if (sh.updates.length > 0) {
-          events.emit(sh.canvasId, 'flags', {
-            updates: sh.updates,
-            bboxes: sh.bboxes,
-            rev: sh.rev,
-          });
-        }
-      }
-      sendJson(req, res, 200, { ok: true, safeIds: safeRes.safeIds, rev: safeRes.rev });
-      return;
-    }
+    if (await moderation(req, res, sub, 'master')) return;
 
     // Master static assets (JS/CSS only for authenticated master).
     if ((method === 'GET' || method === 'HEAD') && sub.length > 1) {
