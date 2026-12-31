@@ -136,6 +136,21 @@ test('the outermost layer of a sheet: read at the start, followed live, and hidd
     assert.equal(outer.zOf(canvas.id), -5);
     ctx.db.prepare('UPDATE strokes SET removed_at = 5 WHERE id = ?').run(far);
     assert.equal(await read(), 2);
+    // An undone line far inside is no reason to read everything again, one of the outermost is.
+    const fine = add(at(5));
+    const coarse = add(at(0));
+    outer.note(canvas.id, { q: at(0) });
+    ctx.db.prepare('UPDATE strokes SET removed_at = 5 WHERE id IN (?, ?)').run(fine, coarse);
+    let asked = 0;
+    const { refresh } = outer;
+    outer.refresh = (ids) => { asked++; refresh(ids, 0); };
+    outer.changed(canvas.id, [fine]);
+    assert.equal(asked, 0);
+    outer.changed(canvas.id, [fine, coarse]);
+    assert.equal(asked, 1);
+    outer.refresh = refresh;
+    await new Promise((r) => { setTimeout(r, 40); });
+    assert.equal(outer.zOf(canvas.id), 2);
     outer.note(canvas.id, { q: at(-12) });
     assert.equal(outer.zOf(canvas.id), -11);
   } finally {

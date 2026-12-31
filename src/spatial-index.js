@@ -225,14 +225,14 @@ export function createSpatialManager(db, stmts) {
   }
 
   function onRemoveStrokes(canvasId, ids, bboxes, sheet) {
-    outer.refresh([canvasId]);
+    outer.changed(canvasId, ids);
     if (bboxes && bboxes.length > 0) for (const b of bboxes) forgetAnswers(canvasId, b);
     else forgetAnswers(canvasId, null);
     setRemoved(canvasId, ids, 1, sheet);
   }
 
   function onRestoreStrokes(canvasId, items, sheet) {
-    outer.refresh([canvasId]);
+    outer.changed(canvasId, items.map((it) => it.stroke.id));
     forgetAnswers(canvasId, null);
     setRemoved(canvasId, items.map((it) => it.stroke.id), 0, sheet, new Map(items.map((it) => [it.stroke.id, it.stroke.f])));
     if (!sheet) drop(canvasId);
@@ -240,7 +240,7 @@ export function createSpatialManager(db, stmts) {
 
   function onFlagsUpdated(canvasId, changes, newRev) {
     if (!changes || changes.length === 0) return;
-    outer.refresh([canvasId]);
+    outer.changed(canvasId, changes.map((c) => c.id));
     const p = packs.get(canvasId);
     for (const c of changes) {
       if (c.bbox) forgetAnswers(canvasId, c.bbox);
