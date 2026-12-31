@@ -73,7 +73,7 @@ public/shared/shape-bounds.js  the outline of a shape on the screen
 public/js/space-controls.js pointer, wheel and keys there   space-hud.js its bottom bar
 public/js/space-air.js    everything in the air around the front shape   space-layer.js loads the 3D marks
 public/js/space-paint.js  paints 3D marks and finds the one under a finger
-public/js/space-brush.js  the 3D brush, its movement planes and guide lines   pen-pressure.js shared with input.js
+public/js/space-brush.js  the 3D brush   space-guide.js its three anchor lines   public/shared/brush-planes.js its planes and what Ctrl and Shift swap   pen-pressure.js shared with input.js
 public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
 public/js/nav-bar.js      move, zoom, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
 public/js/face-textures.js bounded <=38 MB face cache

@@ -131,7 +131,9 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     view.show(faceStep(view.focus, view.face, dir));
   }
 
+  const isSwap = (e) => e.key === 'Shift' || e.key === 'Control' || e.key === 'Meta'; // these change the plane of the brush
   function onKey(e) {
+    if (isSwap(e) && brushOn()) getBrush().keys(e);
     if (!view.isFree || e.altKey || e.ctrlKey || e.metaKey) return; // undo is the same everywhere: input.js does it
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const k = e.key.toLowerCase();
@@ -155,7 +157,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     e.stopImmediatePropagation(); // the flat view listens for the same keys
     if (onMode) onMode();
   }
-  const onKeyUp = (e) => { if (e.code === 'Space') spaceHeld = false; };
+  const onKeyUp = (e) => { if (e.code === 'Space') spaceHeld = false; else if (isSwap(e) && brushOn()) getBrush().keys(e); };
   const onLeave = () => { if (!view.isOn) return; view.setLit(-1); getBrush()?.leave(); };
 
   stageEl.addEventListener('pointerdown', onDown);

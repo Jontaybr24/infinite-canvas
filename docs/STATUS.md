@@ -140,6 +140,8 @@
   - Changed on the owner's wish, so tests for the old behavior were rewritten: 3D drawings used to end at the walls (`test/space-view.test.js`, `test/volume.test.js`, `test/volume-layers.test.js`). New: `test/volume-look.test.js` and part `view3d` of `scripts/e2e.mjs`.
   - Without a graphics card a frame of the turning volume takes 33 ms (17 before) with 300 spaces in sight, at 0.6 of the resolution; the flat canvas is as fast as before.
   - Known (v1.5): with 2,000 spaces in sight the turning volume paints 60 backgrounds on each wall and the flat canvas 300, the largest first. Nobody has tried claiming on a real phone.
+- v1.7.0 (owner's wishes, by Claude Opus 5.6): 3D brush on real axes. Free Hand | X + Y | X + Z | Y + Z; Ctrl swaps out X, Shift swaps out Y (`public/shared/brush-planes.js`); three anchor lines with reference points instead of the two nested shells (`public/js/space-guide.js`). `nearestLevels` had no use any more and is gone. Tests: `test/brush-planes.test.js` replaces the test of the old Shift and Ctrl directions and of the old guide in `test/space-view.test.js`.
+- Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.

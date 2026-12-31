@@ -29,7 +29,7 @@ export function createSolidController({
     const { face } = volume;
     hud.sync({
       on: free || (space.isOn && !space.landing), focus: free ? volume.focus : null, last: solidState.solid, face,
-      painting: air.on, plane: air.plane, depthText: `Depth ${Math.round(air.depth * 100)}`,
+      painting: air.on, plane: air.plane, depthText: `Z ${Math.round(air.depth * 100) || 0}`,
     });
     if (solidState.rootId == null || space.isOn) spinner.sync(null);
     else if (free) spinner.sync({ solid: volume.focus, face, free: true, live: volume.turn });

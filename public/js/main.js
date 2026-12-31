@@ -78,7 +78,7 @@ const spaceHost = {
       spaceHintShown = true;
       showToast(matchMedia('(pointer: coarse)').matches
         ? 'Paint in the air with one finger. Turn the volume with two.'
-        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Turn the volume with the small shape in the corner.', 7000);
+        : 'Paint freely, or hold Ctrl to swap out X and Shift to swap out Y: the brush then goes along Z. Turn the volume with the small shape in the corner.', 7000);
     }
   },
   toast: (msg) => showToast(msg, 2600),

@@ -5,7 +5,6 @@ import { FACE_UNIT } from '../shared/space-layout.js';
 import { SPACE_UNIT, spaceToPlane, viewBasis } from '../shared/space-math.js';
 import { cameraOf, shiftOf, toScreen } from '../shared/volume-look.js';
 import { createSpaceLayer } from './space-layer.js';
-import { paintLevel } from './volume-scene.js';
 import { marksAt, paintSpaceMark, spaceDepth, spaceStrength, traceMark } from './space-paint.js';
 
 const PER_FACE = FACE_UNIT / SPACE_UNIT; // units of the marks in one face unit
@@ -106,7 +105,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange, get
       marks,
       over(ctx) {
         if (spot) paintSpot(ctx, frame, now);
-        if (on && brush && host.tool() === 'draw') brush.paintGuide(ctx, frame, paintLevel);
+        if (on && brush && host.tool() === 'draw') brush.paintGuide(ctx, frame);
       },
     };
   }
@@ -144,8 +143,9 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange, get
     setBrush,
     get on() { return on; },
     get painting() { return Boolean(brush && brush.painting); },
-    get plane() { return brush ? brush.plane : 'xy'; },
-    get depth() { return brush ? brush.depth : 0; }, // 0 = in the middle, 1 = as deep as a wall is away from it
+    get plane() { return brush ? brush.plane : 'free'; },
+    get depth() { return brush ? brush.depth : 0; }, // Z, see space-brush.js
+    keys(e) { if (on) brush.keys(e); },
     setPlane: (p) => brush.setPlane(p),
     resetDepth: () => brush.resetDepth(),
     // Pointer events of the space view while the brush is on

@@ -13,8 +13,11 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
 - **Spin.** One shape in front. **Snap** (locked): letting go glides to the nearest face. **Unlocked**: it stays where you leave it.
   The lock button or `L` switches. This replaces free roam and the turning handle; the Shape picker is gone too.
 - **Z-Axis lines** run into the shape and are visible while it turns (`src/dives.js`, `dive-layer.js`).
-- **3D brush.** Plain drag moves sideways and up; Shift moves sideways and in depth; Ctrl moves up and in depth. Guide lines run from
-  the tip to the two nearest shells around the shape. The brush has the whole space, inside the volume, past its walls and behind it;
+- **3D brush.** X, Y and Z are the directions of the face in front (Z goes from it into the volume). Free Hand paints on the plane that
+  faces the person; X + Y, X + Z and Y + Z on a plane of the shape. The tip stays under the pointer. Ctrl swaps out X, Shift swaps out Y; on a plane
+  without that direction the key leads to the third plane. The new plane goes through the tip. A plane seen almost from the side moves the brush
+  into the depth instead (`EDGE_ON` in `brush-planes.js`). Three colored lines run from the tip to a point on the wall behind it along X, Y and Z.
+  The brush has the whole space, inside the volume, past its walls and behind it;
   no mark is ever cut at a wall. (v1.6)
 - **The open volume (Free) has depth. (v1.6)** The eye is 1.9 body radii from the middle, so the back is smaller than the front
   (`volume-look.js`). Each wall is a plane that goes on past its edges and fades out. Smaller drawings lie nested towards the middle, bigger ones

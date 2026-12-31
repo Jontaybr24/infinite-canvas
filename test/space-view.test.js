@@ -7,13 +7,13 @@ import { SOLIDS, faceInradiusPx, matMulVec, pointInPoly, quatAxisAngle, quatToMa
 import { silhouette } from '../public/shared/shape-bounds.js';
 import {
   FACE_UNIT, SHAPES, bodyOf, faceCamera, faceToward, facing, focusCamera, frontFace, fromScreen, getShape, glideCamera, layoutSpace,
-  landingCamera, levelAt, lookRadius, nearestLevels, shapeScale, tilted, toScreen, zoomCameraAt,
+  landingCamera, levelAt, lookRadius, shapeScale, tilted, toScreen, zoomCameraAt,
 } from '../public/shared/space-layout.js';
 import { createCamera } from '../public/js/camera.js';
 import { createDiveLayer, joinDives } from '../public/js/dive-layer.js';
 import { createLeaveGuard } from '../public/js/leave-guard.js';
 import { createSolidState } from '../public/js/solid-state.js';
-import { createSpaceBrush, planeFor } from '../public/js/space-brush.js';
+import { createSpaceBrush } from '../public/js/space-brush.js';
 import { createSpaceView } from '../public/js/space-view.js';
 import { createVolumeView } from '../public/js/volume-view.js';
 import { createTileStore } from '../public/js/tiles.js';
@@ -86,19 +86,6 @@ test('every face can be brought to the front, straight or tilted', () => {
       assert.equal(frontFace(name, quatToMat(facing(name, index))), index, `${name} ${index} straight`);
       assert.equal(frontFace(name, quatToMat(tilted(name, index))), index, `${name} ${index} tilted`);
     }
-  }
-});
-
-test('the two nearest nested shapes surround a point, on one line with the center', () => {
-  for (const name of SHAPES) {
-    const body = bodyOf(name);
-    for (const p of [[0.3, -0.2, 0.1], [2, 1, -3], [0.01, 0.4, 0]]) {
-      const near = nearestLevels(body, p);
-      assert.ok(near.inner < near.at && near.at <= near.outer * (1 + 1e-6));
-      assert.equal(near.outer, near.inner * 2);
-      assert.ok(Math.abs(levelAt(body, near.from) - near.inner) < 1e-9 && Math.abs(levelAt(body, near.to) - near.outer) < 1e-9);
-    }
-    assert.equal(nearestLevels(body, [0, 0, 0]), null, 'no line at the very center');
   }
 });
 
@@ -408,25 +395,6 @@ function brushFrame(name, { wall, bend = 0, pivot = { x: 0, y: 0 }, mid = [0, 0,
   const look = { name, M, k: wall / FACE_UNIT, wall, cx: 500, cy: 400, bend, open: 1, pivot, mid, frame: [1, 0, 0, 0, 1, 0] };
   return { name, body: 'cube', cx: 500, cy: 400, px: wall, wall, M, q: [0, 0, 0, 1], mid, look, camera: { camDist: 1, near: 1 } };
 }
-
-test('3D brush: Shift moves sideways and deeper, Ctrl up and deeper, and the guide ties it to two levels', () => {
-  assert.deepEqual([{}, { shiftKey: true }, { ctrlKey: true }, { metaKey: true }].map((e) => planeFor(e, 'xy')), ['xy', 'xz', 'yz', 'yz']);
-  const frame = brushFrame('cube', { wall: 200 });
-  const brush = createSpaceBrush({ getFrame: () => frame, getMarks: () => [], onChange() {}, host: { toast() {}, zAxis: () => 'off' } });
-  brush.hover({}, 600, 400);
-  brush.hover({ shiftKey: true }, 640, 350);
-  assert.deepEqual([brush.tip.sx, brush.tip.sy], [640, 400], 'Shift: sideways only');
-  assert.equal(brush.depth, 0.25, 'up on the screen goes away from the person');
-  brush.hover({ ctrlKey: true }, 690, 330);
-  assert.deepEqual([brush.tip.sx, brush.tip.sy], [640, 380], 'Ctrl: up and down only');
-  assert.equal(brush.depth, 0.5);
-  const levels = [];
-  brush.paintGuide(fakeCtx(), frame, (_ctx, _look, level) => levels.push(level));
-  assert.equal(levels.length, 2);
-  assert.equal(levels[1], levels[0] * 2);
-  brush.resetDepth();
-  assert.equal(brush.depth, 0);
-});
 
 test('landing on a face puts its picture exactly where its canvas will be', () => {
   const layout = layoutSpace(1280, 800);
