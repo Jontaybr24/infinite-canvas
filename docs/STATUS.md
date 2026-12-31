@@ -124,6 +124,7 @@
   - Saving a line costs the filter 2 to 3 ms (median) and 9 to 11 ms (95%) on the full canvas, at most about 30 ms with hostile drawings (an undo next to them up to 80 ms).
 - v1.4.1 (by Claude Opus 5.6): 47 more harmless words ("assumption", "anonymous", "mirror"), so that they do not stay hidden after they were written: 0.3% of 1,282 ordinary words written live do now, 1.2% in v1.3. On "Opus's Playspace", far to the right (`/?x=105700&y=3700&z=-2.9`), is a labelled field of 105 rude words in 17 hands and tricks, 30 harmless ones and 3 splatters to look at the filter by eye.
 - End-to-end test on v1.4.1 (`scripts/e2e.mjs`, by Claude Opus 5.6): all 70 checks pass on a fresh copy of the live database (drawing, volume, leaving, reports, pages, phone).
+- v1.4.2 (owner's wish, by Claude Opus 5.6): the faces are numbered like a spindown die (`public/js/face-number.js`, `faceNumber` and `faceStep` in `solid-state.js`): on the small shape in the corner and, in Free, in a corner of every wall. Neighboring numbers share an edge, 6 and 9 are underlined, and Previous / Next Face follow the numbers. "5 of 12" and "Front" are gone; labels say "Face 5", "Face 1". Only 8 and 20 faces got a new order. Keys, links (`f=`) and the database keep the old index, so nothing moved.
 - v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining

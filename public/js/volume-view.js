@@ -397,7 +397,6 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     get open() { return open; },
     get dark() { return renderer.sampleLuminance(renderer.size.vw / 2, renderer.size.vh / 2) < 0.45; },
     frame: () => frameOf(look()),
-    faceCount: () => getShape(name).faces.length,
     setFree, land, turnTo, goOrigin, rotate, release, pan,
     goBack() { land(home); },
     // Stays open, but brings a face to the front

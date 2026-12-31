@@ -10,7 +10,11 @@ import { silhouette } from '../shared/shape-bounds.js';
 import { FACE_UNIT, bodyOf, getShape, onFace, projectFace } from '../shared/space-layout.js';
 import { reachOf } from '../shared/volume-math.js';
 import { linesFrom } from './dive-layer.js';
+import { cornerSpot, paintFaceNumber } from './face-number.js';
+import { faceNumber } from './solid-state.js';
 
+const NUMBER = 0.3; // height of the numbers on the walls, in face units,
+const NUMBER_PX = 36; // and at most this on the screen
 const smooth = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
 
 // `grow`: so many pixels further out, for lines that lie on the edge
@@ -92,6 +96,21 @@ export function createVolumeScene({ dives, isHidden }) {
     ctx.restore();
   }
 
+  // Only while the volume is open: square in front of the person the canvas stays free of them.
+  function paintNumbers(ctx, look, faces, dpr) {
+    const size = Math.min(NUMBER, NUMBER_PX / look.wall);
+    for (const { face, at } of faces) {
+      const alpha = smooth((at.facing - 0.12) / 0.3) * look.open;
+      if (alpha < 0.02) continue;
+      ctx.globalAlpha = alpha * 0.85;
+      paintFaceNumber(ctx, at, faceNumber(look.name, face.index), {
+        ...cornerSpot(face, size * 0.75), size, dpr,
+        color: look.dark ? '#e0e7ff' : '#27408b', halo: look.dark ? 'rgba(6, 8, 20, 0.7)' : 'rgba(255, 255, 255, 0.8)',
+      });
+    }
+    ctx.globalAlpha = 1;
+  }
+
   return {
     // `sets(face)` -> [{ set, alpha }] pictures of a face; `inside` = { marks(ctx), over(ctx) }
     paint(ctx, look, { dpr, now, sets, cover = null, inside = null, lit = -1 }) {
@@ -144,6 +163,7 @@ export function createVolumeScene({ dives, isHidden }) {
         ctx.globalAlpha = 1;
       }
       for (const f of faces) if (f.at.facing > 0) paintFace(f);
+      if (!flat) paintNumbers(ctx, look, faces, dpr);
       if (inside && inside.marks) inside.marks(ctx); // after the walls, or a painted wall would hide them from some sides
       if (inside && inside.over) inside.over(ctx);
       return more;

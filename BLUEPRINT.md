@@ -61,6 +61,7 @@ public/js/volume-view.js  Free | Face inside the volume: turns, landing, the fli
 public/js/volume-layers.js  the pictures on its walls: loading, sorting into sheets of glass, painting bit by bit
 public/js/volume-controls.js  pointer, wheel and keys there   leave-guard.js asks before zooming out leaves the canvas
 public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Free | Face switch
+public/js/face-number.js  the numbers on the faces of both, like on a spindown die (`faceNumber` in solid-state.js)
 public/js/space-view.js   All Shapes: the six shapes in the dark, flights out of and into a canvas   space-scene.js paints it
 src/outer.js              the zoom level of the outermost layer of every sheet, shown on the faces in All Shapes
 public/shared/shape-bounds.js  where a shape ends, so that 3D drawings stay inside it

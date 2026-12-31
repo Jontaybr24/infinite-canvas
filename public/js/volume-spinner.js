@@ -1,15 +1,18 @@
 // The small shape in the corner and the Free | Face switch below it. Free: dragging it turns the volume
 // along with it. Face: only the small shape turns and lights up the face it will snap to; letting go brings
-// that face to the screen. Dragging the ring rolls the shape, a click on one of its faces picks that face.
+// that face to the screen. The faces are numbered like a spindown die. Dragging the ring rolls the shape, a click on one of its faces picks that face.
 
 import { pointInPoly, quatAxisAngle, quatMul, quatNorm, quatSlerp, quatToMat } from '../shared/solids.js';
 import { facing, faceToward, frontFace, getShape, projectFace, tilted } from '../shared/space-layout.js';
-import { solidDisplayName } from './solid-state.js';
+import { paintFaceNumber } from './face-number.js';
+import { faceNumber, formatFaceLabel } from './solid-state.js';
 
-const SIZE = 84;
-const R = 27; // the shape
-const RING = 38;
-const ROLL_FROM = 32;
+const SIZE = 94;
+const R = 33; // the shape
+const RING = 43;
+const ROLL_FROM = 37;
+const TURN = 27; // so many pixels of a drag turn it by one radian
+const NUMBER = 1.2; // height of the numbers, in face units
 const CLICK_PX = 4;
 const SETTLE_MS = 260;
 const ARROWS = { ArrowLeft: [0, 1, 0], ArrowRight: [0, -1, 0], ArrowUp: [1, 0, 0], ArrowDown: [-1, 0, 0] };
@@ -23,8 +26,6 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
   canvas.className = 'volume-spinner';
   canvas.tabIndex = 0;
   canvas.setAttribute('role', 'img');
-  const label = document.createElement('span');
-  label.className = 'volume-face';
   const toggle = document.createElement('div');
   toggle.className = 'volume-mode';
   const modes = [[true, 'Free', 'Free: see all faces around you and turn them any way you like (T)'], [false, 'Face', 'Face: draw on one face, square in front of you (T)']].map(([free, text, title]) => {
@@ -36,7 +37,7 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
     toggle.append(b);
     return [free, b];
   });
-  box.append(canvas, label, toggle);
+  box.append(canvas, toggle);
   document.body.append(box);
 
   // Somebody reaches for it: the pictures of the other faces can be made already
@@ -98,11 +99,14 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
       ctx.lineWidth = lit ? 1.8 : 1;
       ctx.strokeStyle = lit ? (dark ? '#e0f2fe' : '#0369a1') : dark ? 'rgba(203, 213, 225, 0.6)' : 'rgba(30, 41, 59, 0.55)';
       ctx.stroke();
+      if (flat) continue;
+      ctx.globalAlpha = Math.min(1, Math.max(0, (light - 0.2) / 0.35)) * (lit ? 1 : 0.75);
+      paintFaceNumber(ctx, at, faceNumber(state.solid, f.index), {
+        size: NUMBER, dpr, color: lit ? (dark || (drag && drag.moved) ? '#ffffff' : '#0c2a43') : dark ? '#e2e8f0' : '#1e293b',
+      });
+      ctx.globalAlpha = 1;
     }
-    const n = shape.faces.length;
-    label.textContent = n === 1 ? 'Flat' : face === 0 ? 'Front' : `${face + 1} of ${n}`;
-    label.classList.toggle('picking', Boolean(drag && drag.moved && !state.free));
-    canvas.setAttribute('aria-label', `${solidDisplayName(state.solid)}, ${label.textContent}. Drag or use the arrow keys to turn it.`);
+    canvas.setAttribute('aria-label', `${formatFaceLabel(state.solid, face) || 'Flat'}. Drag or use the arrow keys to turn it.`);
   }
 
   function outline(f, at) {
@@ -171,7 +175,7 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
     }
     const dx = p.x - last.x, dy = p.y - last.y;
     const d = Math.hypot(dx, dy);
-    if (d > 0.01) turn([dy / d, -dx / d, 0], d / R);
+    if (d > 0.01) turn([dy / d, -dx / d, 0], d / TURN);
   });
   function end(e) {
     if (!drag || e.pointerId !== drag.id) return;

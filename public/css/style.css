@@ -886,8 +886,8 @@ html:has(body.gallery-page) {
 
 /* The volume spinner with its Free | Face switch keeps its corner, on a face and in space */
 :root {
-  --volume-size: 84px;
-  --volume-h: 152px;
+  --volume-size: 94px;
+  --volume-h: 142px;
 }
 
 .volume-box {
@@ -921,19 +921,6 @@ html:has(body.gallery-page) {
 
 .volume-spinner:active {
   cursor: grabbing;
-}
-
-.volume-face {
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 14px;
-  padding: 0 7px;
-  border-radius: 7px;
-}
-
-.volume-face.picking {
-  background: #0284c7;
-  color: #fff;
 }
 
 .volume-mode {
@@ -1008,8 +995,8 @@ html:has(body.gallery-page) {
 /* Fingers pinch to zoom, so small screens keep the room for drawing */
 @media (max-height: 500px), (max-width: 540px) {
   :root {
-    --volume-size: 64px;
-    --volume-h: 130px;
+    --volume-size: 80px;
+    --volume-h: 128px;
   }
   .volume-box {
     width: 92px;
