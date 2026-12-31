@@ -100,13 +100,8 @@ export async function fetchFaceBatch(items, signal) {
   return { ok: true, status: res.status, data: decodeBinaryBatch(buf) };
 }
 
-export async function fetchVolumeBatch(items, signal) {
-  if (!items || items.length === 0) return { ok: true, status: 200, data: [] };
-  const q = items.map((it, idx) => `${it.cid}:${it.x.toFixed(5)}:${it.y.toFixed(5)}:${it.z.toFixed(2)}:${it.key ?? idx}:${it.isOrigin ? 1 : 0}`).join(',');
-  const res = await fetch(`/api/volume-batch?q=${encodeURIComponent(q)}`, { signal, credentials: 'same-origin' });
-  if (!res.ok) return { ok: false, status: res.status, data: null };
-  const buf = await res.arrayBuffer();
-  return { ok: true, status: res.status, data: decodeBinaryBatch(buf) };
+export function fetchDives(rootId, solid) {
+  return requestJson(`/api/canvases/${rootId}/dives?solid=${solid}`);
 }
 
 export function fetchSpace(sheetId, { x, y, z, dist }, signal) {

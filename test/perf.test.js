@@ -21,18 +21,6 @@ import {
 } from '../public/shared/tile-bin.js';
 import { createTileStore } from '../public/js/tiles.js';
 import { createCamera } from '../public/js/camera.js';
-import {
-  VOLUME_WORLD_UNIT,
-  clipSegmentNear3D,
-  computeTransposedFaceTransforms,
-  createFreeRoamCamera,
-  getFaceAdjacency,
-  getUnifiedMesh,
-  shapeCenterDist,
-  strokePointTo3D,
-  volume3DToFaceLocal,
-  volumeShellRadius,
-} from '../public/shared/free-roam-math.js';
 import { SOLIDS, getSolid } from '../public/shared/solids.js';
 import { createStrokeStore, drawStrokeIntoRect } from '../public/js/stroke-store.js';
 import { createSolidState } from '../public/js/solid-state.js';
@@ -52,48 +40,6 @@ function rawGet(port, urlPath, headers = {}) {
     req.on('error', reject);
   });
 }
-
-test('3D Free Roam adjacency, scale/position nearby-face transposition, and 6-DoF raycast landing', () => {
-  // Exact Platonic edge-neighbor counts
-  assert.equal(getFaceAdjacency('flat')[0].edgeNeighbors.length, 0);
-  assert.equal(getFaceAdjacency('cube')[0].edgeNeighbors.length, 4);
-  assert.equal(getFaceAdjacency('octahedron')[0].edgeNeighbors.length, 3);
-  assert.equal(getFaceAdjacency('dodecahedron')[0].edgeNeighbors.length, 5);
-  assert.equal(getFaceAdjacency('icosahedron')[0].edgeNeighbors.length, 3);
-
-  // Scale- & position-relative nearby face transposition
-  const solidState = createSolidState({ solid: 'cube', face: 0 });
-  solidState.saveCamera({ x: 120, y: -40, z: 2 }, 'cube', 0);
-  // Face 1 is edge-adjacent to Face 0; draw at a deeper zoom (z=3) and offset position
-  solidState.saveCamera({ x: 50, y: 80, z: 3 }, 'cube', 1);
-
-  const transforms = computeTransposedFaceTransforms('cube', 0, { x: 120, y: -40, z: 2 }, solidState, 'transposed');
-  assert.equal(transforms.length, 6);
-  const f0 = transforms[0];
-  const f1 = transforms[1];
-  const f2 = transforms[2];
-  assert.equal(f0.ring, 0);
-  assert.equal(f0.scaleRatio, 1);
-  assert.equal(f1.ring, 1);
-  assert.equal(f1.scaleRatio, 0.5, 'more zoomed-in neighbor transposes at relative scale 0.5');
-  assert.deepEqual(f1.cam, { x: 50, y: 80, z: 3 });
-  assert.equal(f2.cam.z, 2, 'unvisited nearby face inherits active working scale');
-
-  // 6-DoF camera orbit, fly, dolly, roll, and center-screen raycast landing
-  const cam = createFreeRoamCamera('cube', 0);
-  const hit0 = cam.pickFaceAt(500, 400, 1000, 800, transforms, 300);
-  assert.ok(hit0, 'center screen raycast hits front face');
-  assert.equal(hit0.faceIndex, 0);
-  assert.ok(Math.abs(hit0.wx - 120) < 1e-4 && Math.abs(hit0.wy - (-40)) < 1e-4);
-
-  // Orbit 90 deg around Y to inspect an adjacent face and verify raycast lands on a different face
-  cam.orbit(Math.PI * 0.5, 0);
-  cam.dolly(-0.15);
-  cam.roll(0.1);
-  cam.moveLocal(0.05, 0, 0);
-  const hitSide = cam.pickFaceAt(500, 400, 1000, 800, transforms, 300);
-  assert.ok(hitSide && hitSide.faceIndex !== 0, 'orbiting brings adjacent transposed face under crosshair');
-});
 
 test('static asset optimizer preserves valid JS syntax, minifies CSS, serves Brotli + 304, and keeps icons compact', async () => {
   // Verify compactJs output parses cleanly for every public JS file
@@ -306,38 +252,8 @@ test('binary tile codec v2 round-trips covers, flags, echoes, and multi-sheet ti
   assert.equal(fetches, afterFaceB, 'revisiting face 10 must reuse cached tiles with zero fetches');
 });
 
-test('deep-zoom colossal stroke culling prevents giant Skia tessellation and unified 3D mesh + face snap math are exact', () => {
-  // 1) Verify unified watertight Euler topology V - E + F = 2 for all 5 Platonic solids
-  const expected = [
-    ['tetrahedron', 4, 6, 4],
-    ['cube', 8, 12, 6],
-    ['octahedron', 6, 12, 8],
-    ['dodecahedron', 20, 30, 12],
-    ['icosahedron', 12, 30, 20],
-  ];
-  for (const [name, V, E, F] of expected) {
-    const mesh = getUnifiedMesh(name);
-    assert.equal(mesh.verts3D.length, V, `${name} welded vertices`);
-    assert.equal(mesh.edges.length, E, `${name} unique shared edges`);
-    assert.equal(mesh.faceVerts.length, F, `${name} faces`);
-    for (const ed of mesh.edges) {
-      assert.ok(ed.faceA >= 0 && ed.faceB >= 0 && ed.faceA !== ed.faceB, `${name} edge must weld 2 distinct faces`);
-    }
-  }
-
-  // 2) Verify face snap pose snaps dead-on perpendicular to target face and full zoom range works
-  const cam = createFreeRoamCamera('tetrahedron', 0);
-  const pose2 = cam.computeFacePose(2, cam.state.baseDist);
-  cam.slerpPose(cam.getPose(), pose2, 1);
-  const solidState = createSolidState({ solid: 'tetrahedron', face: 0 });
-  const fts = computeTransposedFaceTransforms('tetrahedron', 0, { x: 0, y: 0, z: 0 }, solidState, 'transposed');
-  assert.equal(cam.getMostAlignedFace(fts), 2, 'snapped pose aligns directly to face 2');
-  cam.dolly(-1.5);
-  assert.ok(cam.getZoomOffset() > 1.0, 'dolly-in increases zoom offset');
-  const hitSnapped = cam.pickFaceAt(500, 400, 1000, 800, [fts[2]], 300);
-  assert.ok(hitSnapped && hitSnapped.faceIndex === 2, 'center raycast hits snapped isolated face');
-
-  // 3) Verify deep-zoom colossal strokes (500,000 px wide!) never pass huge lineWidth to Skia & miss-tile strokes return false
+test('deep-zoom colossal stroke culling prevents giant Skia tessellation', () => {
+  // Colossal strokes (500,000 px wide!) never pass huge lineWidth to Skia & miss-tile strokes return false
   const store = createStrokeStore();
   const clip = { minx: 0, maxx: 512, miny: 0, maxy: 512 };
   const q = 0.5;
@@ -368,142 +284,23 @@ test('deep-zoom colossal stroke culling prevents giant Skia tessellation and uni
   assert.equal(maxLw, 0, 'colossal stroke must never pass 512,000 px lineWidth to Canvas2D');
 });
 
-test('3D Volume radial zoom shells, intersecting dihedral planes, Origin-only sharing, and /api/volume-batch', async () => {
-  // 1) Largest drawings (negative drawZ) form the outer surface; smallest drawings (positive drawZ) nest at center (0,0,0)
-  for (const name of SOLIDS) {
-    const sh = getSolid(name);
-    const cd = shapeCenterDist(sh);
-    assert.ok(Math.abs(cd - sh.centerDist) < 1e-12, `${name} must use exact solid centerDist`);
-    const rOuter = volumeShellRadius(name, -5);
-    const rMid = volumeShellRadius(name, 0);
-    const rInner = volumeShellRadius(name, 6);
-    assert.ok(Math.abs(rOuter - cd * 32) < 1e-9, `${name} z=-5 outer shell radius`);
-    assert.ok(Math.abs(rMid - cd) < 1e-9, `${name} z=0 mid shell radius`);
-    assert.ok(Math.abs(rInner - cd / 64) < 1e-9, `${name} z=+6 center shell radius`);
-    assert.ok(rOuter > rMid && rMid > rInner && rInner > 0);
-
-    // Adjacent faces' strokes at the shared edge midpoint meet at the EXACT same 3D point across every zoom level!
-    const adj = getFaceAdjacency(name);
-    const nb = adj[0].edgeNeighbors[0];
-    const f0 = sh.faces[0];
-    const f1 = sh.faces[nb.face];
-    for (const z of [-3, 0, 4]) {
-      const s = 2 ** (-z);
-      const pA = strokePointTo3D(f0, nb.midSelfUv[0] * VOLUME_WORLD_UNIT * s, nb.midSelfUv[1] * VOLUME_WORLD_UNIT * s, z, cd);
-      const pB = strokePointTo3D(f1, nb.midOtherUv[0] * VOLUME_WORLD_UNIT * s, nb.midOtherUv[1] * VOLUME_WORLD_UNIT * s, z, cd);
-      const d = Math.hypot(pA[0] - pB[0], pA[1] - pB[1], pA[2] - pB[2]);
-      assert.ok(d < 1e-9, `${name} z=${z} adjacent angled planes must intersect cleanly at shared edge (err=${d})`);
-    }
-
-    // Round-trip volume3DToFaceLocal
-    const sample = strokePointTo3D(f0, 120, -80, 2, cd);
-    const back = volume3DToFaceLocal(f0, sample, cd);
-    assert.ok(Math.abs(back.wx - 120) < 1e-6 && Math.abs(back.wy - (-80)) < 1e-6 && Math.abs(back.z - 2) < 1e-6);
-  }
-
-  // 2) Exact view-space near-plane segment clipping
-  assert.equal(clipSegmentNear3D([0, 0, 0.01], [1, 1, 0.02], 0.05), null);
-  const clipped = clipSegmentNear3D([0, 0, 0], [2, 4, 2], 1);
-  assert.ok(clipped && Math.abs(clipped[0][0] - 1) < 1e-9 && Math.abs(clipped[0][1] - 2) < 1e-9 && Math.abs(clipped[0][2] - 1) < 1e-9);
-
-  // 3) Origin plane (face 0) is shared across EVERY shape, and NO other face is shared between shapes
+test('every face of every shape, fronts included, has a canvas of its own', () => {
   const solidState = createSolidState({ solid: 'cube', face: 0 });
-  const fakeSheets = [
-    { face: 'tetrahedron-1', id: 101 }, { face: 'tetrahedron-2', id: 102 }, { face: 'tetrahedron-3', id: 103 },
-    { face: 'cube-1', id: 201 }, { face: 'cube-2', id: 202 }, { face: 'cube-3', id: 203 }, { face: 'cube-4', id: 204 }, { face: 'cube-5', id: 205 },
-    { face: 'octahedron-1', id: 301 },
-  ];
-  solidState.setRootCanvas({ id: 1, sheets: fakeSheets });
-  const nonOriginIds = new Set();
+  const keys = ['tetrahedron-front', 'tetrahedron-1', 'cube-front', 'cube-1', 'cube-5', 'octahedron-front', 'icosahedron-19'];
+  solidState.setRootCanvas({ id: 1, sheets: keys.map((face, i) => ({ face, id: 100 + i })) });
+  const seen = new Set();
   for (const name of ['flat', ...SOLIDS]) {
-    assert.equal(solidState.sheetIdFor(name, 0), 1, `${name} face 0 must always be Origin`);
     const count = name === 'flat' ? 1 : getSolid(name).faces.length;
-    for (let fi = 1; fi < count; fi++) {
-      const sid = solidState.sheetIdFor(name, fi);
-      if (sid != null) {
-        assert.notEqual(sid, 1);
-        assert.ok(!nonOriginIds.has(sid), `non-origin sheet ${sid} must never be shared across shapes`);
-        nonOriginIds.add(sid);
-      }
+    for (let face = 0; face < count; face++) {
+      const id = solidState.sheetIdFor(name, face);
+      if (id == null) continue;
+      assert.ok(!seen.has(id), `sheet ${id} shows on one face only`);
+      seen.add(id);
     }
   }
-  assert.equal(nonOriginIds.size, fakeSheets.length, 'all distinct non-origin child sheets resolved uniquely');
-
-  // 4) Live HTTP test of GET /api/volume-batch across Origin + per-shape child faces & multiple zoom bands
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-vol-'));
-  const app = createApp({ env: { MASTER_PASSWORD: 'strong-master-pass-123' }, dataDir: dir });
-  try {
-    startCanvas(app.dbCtx, { title: 'Volume Test', closesAt: null }, Date.now(), app.config);
-    const { port } = await app.listen(0, '127.0.0.1');
-    const postStroke = (canvasId, payload) => new Promise((resolve, reject) => {
-      const body = JSON.stringify(payload);
-      const req = http.request({
-        host: '127.0.0.1', port, path: `/api/canvases/${canvasId}/strokes`, method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body),
-          Origin: `http://127.0.0.1:${port}`,
-        },
-      }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
-      });
-      req.on('error', reject);
-      req.end(body);
-    });
-
-    const cur = JSON.parse((await rawGet(port, '/api/state')).buf.toString('utf8'));
-    const rootId = cur.canvas.id;
-
-    // Post outer-surface (z=-3), mid (z=0), and inner-core (z=+4) strokes on Origin, plus strokes on cube-1 and tetrahedron-1
-    const makePayload = (face, z) => {
-      const q = 0.25 / (2 ** z);
-      const span = 120 / (2 ** z);
-      const pts = [{ x: -span, y: 0, p: 0.5 }, { x: span, y: span * 0.5, p: 0.5 }];
-      return {
-        ...(face ? { face } : {}),
-        brush: 'pen',
-        color: '#2563eb',
-        opacity: 1,
-        width: 8 / (2 ** z),
-        seed: 7,
-        ox: -span,
-        oy: 0,
-        q,
-        pts: toBase64(encodePoints(pts, -span, 0, q)),
-      };
-    };
-
-    for (const z of [-3, 0, 4]) {
-      const r = await postStroke(rootId, makePayload(null, z));
-      assert.equal(r.status, 201, `origin stroke z=${z}`);
-    }
-    const rc1 = await postStroke(rootId, makePayload('cube-1', 0));
-    assert.equal(rc1.status, 201);
-    const rt1 = await postStroke(rootId, makePayload('tetrahedron-1', 0));
-    assert.equal(rt1.status, 201);
-
-    const afterCur = JSON.parse((await rawGet(port, '/api/state')).buf.toString('utf8'));
-    const cube1Id = afterCur.canvas.sheets.find((s) => s.face === 'cube-1')?.id;
-    const tet1Id = afterCur.canvas.sheets.find((s) => s.face === 'tetrahedron-1')?.id;
-    assert.ok(Number.isInteger(cube1Id) && Number.isInteger(tet1Id) && cube1Id !== tet1Id);
-
-    // Fetch Cube volume batch (Origin + cube-1) at z=0: should see outer, mid, inner Origin strokes AND cube-1, NOT tetrahedron-1
-    const vbRes = await rawGet(port, `/api/volume-batch?q=${rootId}:0:0:0:0:1,${cube1Id}:0:0:0:1:0`);
-    assert.equal(vbRes.status, 200);
-    const decoded = decodeBinaryBatch(new Uint8Array(vbRes.buf.buffer, vbRes.buf.byteOffset, vbRes.buf.byteLength));
-    assert.equal(decoded.length, 2);
-    assert.equal(decoded[0].key, 0);
-    assert.ok(decoded[0].tile.strokes.length >= 2, `Origin volume shell should return multi-band strokes, got ${decoded[0].tile.strokes.length}`);
-    assert.equal(decoded[1].key, 1);
-    assert.equal(decoded[1].tile.strokes.length, 1);
-    const cubeStrokeId = rc1.json.stroke ? rc1.json.stroke.id : rc1.json.id;
-    assert.equal(decoded[1].tile.strokes[0].id, cubeStrokeId, 'Cube batch contains cube-1 stroke and never tetrahedron-1');
-  } finally {
-    await app.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  assert.equal(solidState.sheetIdFor('flat', 0), 1);
+  assert.equal(solidState.sheetIdFor('dodecahedron', 0), null, 'an unused front does not fall back to the flat canvas');
+  assert.equal(seen.size, keys.length + 1);
 });
 
 test('tile-batch never starves per-tile hidden/completeness flags across multi-tile viewports, and Z-axis slicing scales with zoom', async () => {

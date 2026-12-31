@@ -58,7 +58,7 @@ function attachModeration(viewer) {
     return safeView ? all.filter((s) => !s.f) : all;
   };
   const isLifted = () => Boolean(viewer.solidCtrl && viewer.solidCtrl.isLifted);
-  const roam = () => (viewer.solidCtrl && viewer.solidCtrl.isFreeRoam ? viewer.solidCtrl.freeRoam : null);
+  const space = () => (viewer.solidCtrl && viewer.solidCtrl.isFocused ? viewer.solidCtrl : null); // one shape in front
 
   const selectedIds = new Set();
   const previewIds = new Set();
@@ -120,16 +120,16 @@ function attachModeration(viewer) {
     if (n !== 1 || (pendingSession && !selectedIds.has(pendingSession.strokeId))) {
       clearSessionConfirm();
     }
-    if (roam()) {
-      roam().setTapHandler(tapInSpace);
-      roam().setPicked(selectedIds);
+    if (viewer.solidCtrl) {
+      viewer.solidCtrl.setTapHandler(tapInSpace);
+      viewer.solidCtrl.setPicked(selectedIds);
     }
     renderer.scheduleDraw();
   }
 
-  // In free roam a tap selects a mark of the 3D brush; a tap beside every mark snaps to a face as usual.
+  // Beside a shape in front a tap selects a mark of the 3D brush; a tap beside every mark opens a face as usual.
   function tapInSpace(sx, sy, e) {
-    const hits = roam().marksAtScreen(sx, sy, e.pointerType === 'touch').map((id) => ({ id }));
+    const hits = space().marksAtScreen(sx, sy, e.pointerType === 'touch').map((id) => ({ id }));
     if (hits.length === 0) {
       if (selectedIds.size === 0) return false;
       selectedIds.clear();

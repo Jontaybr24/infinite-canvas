@@ -7,7 +7,6 @@ import {
   faceKey,
   parseFaceKey,
   faceInradiusPx,
-  fitScale,
   landingMatrix,
   matMulVec,
   quatNorm,
@@ -16,10 +15,6 @@ import {
   quatToMat,
   matToQuat,
   quatSlerp,
-  faceTransform,
-  flatViewportTransform,
-  faceToScreen,
-  screenToFace,
   pointInPoly,
 } from '../public/shared/solids.js';
 
@@ -29,8 +24,8 @@ import {
   formatFaceLabel,
   parseSolidFromSearch,
 } from '../public/js/solid-state.js';
+import { onFace, projectFace } from '../public/shared/space-layout.js';
 import { createCamera, formatCoordsQuery, parseCoordsFromSearch } from '../public/js/camera.js';
-import { createSolidView } from '../public/js/solid-view.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [
@@ -202,7 +197,6 @@ test('adjacent faces share both edge corners on screen within 0.01 px across ran
   const vw = 1440, vh = 900;
   for (const name of SOLIDS) {
     const s = getSolid(name);
-    const k = fitScale(s, vw, vh);
     const r = faceInradiusPx(vw, vh);
 
     // Reconstruct each face's 3D vertices to identify shared edges
@@ -242,9 +236,13 @@ test('adjacent faces share both edge corners on screen within 0.01 px across ran
         for (const [vi, vj] of matches) {
           const pi = s.faces[i].poly[vi];
           const pj = s.faces[j].poly[vj];
-          const si = faceToScreen(pi[0] * r, pi[1] * r, s.faces[i], M, k, vw, vh);
-          const sj = faceToScreen(pj[0] * r, pj[1] * r, s.faces[j], M, k, vw, vh);
-          const dist = Math.hypot(si.x - sj.x, si.y - sj.y);
+          const spot = ([u, v], face) => {
+            const at = projectFace(face, M, r, vw / 2, vh / 2);
+            return [at.x + u * at.ux + v * at.vx, at.y + u * at.uy + v * at.vy];
+          };
+          const si = spot(pi, s.faces[i]);
+          const sj = spot(pj, s.faces[j]);
+          const dist = Math.hypot(si[0] - sj[0], si[1] - sj[1]);
           assert.ok(dist < 0.01, `${name} seam (${i},${j}) gap ${dist}px`);
         }
       }
@@ -252,7 +250,7 @@ test('adjacent faces share both edge corners on screen within 0.01 px across ran
   }
 });
 
-test('landing transform is identity within 1e-9, screen<->world round-trips, and back-face half turn has no jump', () => {
+test('a face in front lies flat within 1e-9, screen<->face round-trips, and back-face half turn has no jump', () => {
   const vw = 1440, vh = 900;
   for (const name of SOLIDS) {
     const s = getSolid(name);
@@ -263,25 +261,15 @@ test('landing transform is identity within 1e-9, screen<->world round-trips, and
       for (let i = 0; i < 9; i++) {
         assert.ok(Math.abs(M[i] - Mq[i]) < 1e-9, `${name} face ${f.index} mat<->quat mismatch`);
       }
-      const ft = flatViewportTransform(f, Mq, 1, vw, vh);
-      assert.ok(Math.abs(ft.a - 1) < 1e-9);
-      assert.ok(Math.abs(ft.b) < 1e-9);
-      assert.ok(Math.abs(ft.c) < 1e-9);
-      assert.ok(Math.abs(ft.d - 1) < 1e-9);
-      assert.ok(Math.abs(ft.e) < 1e-9);
-      assert.ok(Math.abs(ft.f) < 1e-9);
+      const flat = projectFace(f, Mq, 1, 0, 0);
+      const wanted = { x: 0, y: 0, ux: 1, uy: 0, vx: 0, vy: 1, facing: 1 };
+      for (const [part, value] of Object.entries(wanted)) assert.ok(Math.abs(flat[part] - value) < 1e-9, `${name} face ${f.index} ${part}`);
 
-      // Round trip screen -> face -> world -> face -> screen at tilted angle
-      const tiltQ = quatMul(quatAxisAngle(0.4, 0.9, -0.2, 0.55), q);
-      const tiltM = quatToMat(tiltQ);
-      const k = fitScale(s, vw, vh);
-      const cam = { x: 123.45, y: -678.9, zoom: 2.35 };
-      const sx0 = 612.5, sy0 = 418.25;
-      const uv = screenToFace(sx0, sy0, f, tiltM, k, vw, vh);
-      const wx = cam.x + uv.u / cam.zoom;
-      const wy = cam.y + uv.v / cam.zoom;
-      const back = faceToScreen((wx - cam.x) * cam.zoom, (wy - cam.y) * cam.zoom, f, tiltM, k, vw, vh);
-      assert.ok(Math.hypot(back.x - sx0, back.y - sy0) < 1e-9);
+      // Round trip screen -> face -> screen at a tilted angle
+      const tiltM = quatToMat(quatMul(quatAxisAngle(0.4, 0.9, -0.2, 0.55), q));
+      const at = projectFace(f, tiltM, 310, vw / 2, vh / 2);
+      const [u, v] = onFace(at, 612.5, 418.25);
+      assert.ok(Math.hypot(at.x + u * at.ux + v * at.vx - 612.5, at.y + u * at.uy + v * at.vy - 418.25) < 1e-9);
     }
   }
 
@@ -365,7 +353,7 @@ test('solid-state parses ?s=&f= links safely, preserves per-face cameras, and bu
   assert.equal(formatFaceLabel('flat', 0), '');
   assert.equal(formatFaceLabel('cube', 0), 'Cube · Front');
   assert.equal(formatFaceLabel('cube', 2), 'Cube · 3 of 6');
-  assert.equal(formatFaceKeyLabel(null), 'Origin');
+  assert.equal(formatFaceKeyLabel(null), 'Flat');
   assert.equal(formatFaceKeyLabel('cube-2'), 'Cube · 3 of 6');
 
   // Per-face camera memory & sheet map
@@ -375,13 +363,13 @@ test('solid-state parses ?s=&f= links safely, preserves per-face cameras, and bu
   assert.equal(st.solid, 'flat');
   assert.equal(st.activeSheetId(), 10);
 
-  // Move Origin camera, pick Cube -> Origin (face 0) keeps its camera!
+  // The front of the cube is a canvas of its own: own view, and no sheet until somebody draws on it
   cam.setView(150, -80, 2);
   st.setSolid('cube', cam, 0);
-  assert.equal(cam.x, 150);
-  assert.equal(cam.y, -80);
-  assert.equal(st.activeSheetId(), 10);
-  assert.equal(st.activeFaceKey(), null);
+  assert.deepEqual([cam.x, cam.y, cam.z], [0, 0, 0]);
+  assert.equal(st.activeSheetId(), null);
+  assert.equal(st.activeFaceKey(), 'cube-front');
+  cam.setView(33, 44, 1);
 
   // Switch to unvisited face 2 -> starts at (0,0,0), resolves sheet 42
   st.setFace(2, cam);
@@ -401,89 +389,8 @@ test('solid-state parses ?s=&f= links safely, preserves per-face cameras, and bu
   assert.equal(cam.x, -55);
   assert.equal(cam.y, 77);
   st.setFace(0, cam);
-  assert.equal(cam.x, 150);
-  assert.equal(cam.y, -80);
-});
-
-test('solid-view lifts, turns, snaps upright across every solid and face, and respects Safe Mode/live updates', () => {
-  const listeners = new Map();
-  const mockStage = {
-    addEventListener(k, fn) { listeners.set(k, fn); },
-    removeEventListener(k) { listeners.delete(k); },
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
-    setPointerCapture() {},
-  };
-  const prevWin = globalThis.window;
-  globalThis.window = {
-    addEventListener() {},
-    removeEventListener() {},
-    matchMedia: () => ({ matches: false }),
-  };
-  try {
-    let liftedFn = null;
-    let landedCalls = 0;
-    const cam = createCamera();
-    const st = createSolidState({ solid: 'cube', face: 0 });
-    st.setRootCanvas({ id: 1, sheets: [] });
-    const mockRenderer = {
-      size: { vw: 1280, vh: 800 },
-      canvasEl: null,
-      scheduleDraw() {},
-      setLiftedRenderer(fn) { liftedFn = fn; },
-      isNsfwFilterEnabled: () => true,
-      getMaxTime: () => null,
-    };
-    const sv = createSolidView({
-      stageEl: mockStage,
-      camera: cam,
-      renderer: mockRenderer,
-      solidState: st,
-      onLandFace() { landedCalls++; },
-    });
-
-    assert.equal(sv.isLifted, false);
-    assert.equal(liftedFn, null);
-
-    // Lift via toggleLiftOrLand
-    assert.equal(sv.toggleLiftOrLand(), true);
-    assert.equal(sv.isLifted, true);
-    assert.equal(typeof liftedFn, 'function');
-
-    // Rotate 90 deg about Y to face right side (cube face 2), check nearest face changes
-    sv.applyDeltaQ(quatAxisAngle(0, -1, 0, Math.PI / 2), false);
-    const hst = sv.getHandleState();
-    assert.equal(hst.lifted, true);
-    assert.notEqual(hst.activeFace, 0);
-
-    // Safe mode toggle and live remove drop snapshot cleanly without throwing
-    sv.setNsfwFilterEnabled(false);
-    sv.setNsfwFilterEnabled(true);
-    sv.onLiveEvent('remove', 1, { ids: [1], bboxes: [] });
-
-    // Switch back to flat frees lifted renderer
-    st.setSolid('flat', cam, 0);
-    sv.syncSolid();
-    assert.equal(sv.isLifted, false);
-    assert.equal(liftedFn, null);
-
-    // Every solid, every face: landing matrix puts (U, V, -n) upright to (X, Y, Z) after round-trip turn
-    for (const solidName of SOLIDS) {
-      const s = getSolid(solidName);
-      for (const f of s.faces) {
-        st.setSolid(solidName, cam, f.index);
-        sv.syncSolid();
-        const hs = sv.getHandleState();
-        assert.equal(hs.activeFace, f.index);
-        const uScreen = matMulVec(hs.M, f.U);
-        const vScreen = matMulVec(hs.M, f.V);
-        assert.ok(Math.abs(uScreen[0] - 1) < 1e-9 && Math.abs(uScreen[1]) < 1e-9, `${solidName} face ${f.index} upright U`);
-        assert.ok(Math.abs(vScreen[0]) < 1e-9 && Math.abs(vScreen[1] - 1) < 1e-9, `${solidName} face ${f.index} upright V`);
-      }
-    }
-    sv.destroy();
-    assert.ok(landedCalls >= 0);
-  } finally {
-    if (prevWin === undefined) delete globalThis.window;
-    else globalThis.window = prevWin;
-  }
+  assert.deepEqual([cam.x, cam.y], [33, 44]);
+  st.setSolid('flat', cam, 0);
+  assert.deepEqual([cam.x, cam.y, cam.z], [150, -80, 2], 'the flat canvas kept its own view');
+  assert.equal(st.activeSheetId(), 10);
 });

@@ -1,41 +1,16 @@
-// Slim bottom-center toolbar: 22-brush picker with rendered samples, color/opacity, size, ink level, undo, hand.
+// Bottom toolbar with the drawing tools, grouped by what they are for: how the brush looks, correcting,
+// drawing into the depth, and the ink that is left. Getting around lives in nav-bar.js.
 
-import { solidDisplayName } from './solid-state.js';
+import { icon } from './icons.js';
 import { BRUSHES, BRUSH_FAMILIES, getBrush, makeRng } from '../shared/brushes/index.js';
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 
-let solidPickerMod = null;
 let colorModsPromise = null;
-let solidModPromise = null;
-
-function makeFlatSolidSvg(size = 16) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.8');
-  svg.setAttribute('aria-hidden', 'true');
-  const r = document.createElementNS(ns, 'rect');
-  r.setAttribute('x', '4'); r.setAttribute('y', '4'); r.setAttribute('width', '16'); r.setAttribute('height', '16'); r.setAttribute('rx', '2');
-  svg.appendChild(r);
-  return svg;
-}
-
 function loadColorMods() {
   if (!colorModsPromise) {
     colorModsPromise = Promise.all([import('./color-picker.js'), import('./palette.js')]);
   }
   return colorModsPromise;
-}
-
-function loadSolidPickerMod() {
-  if (!solidModPromise) {
-    solidModPromise = import('./solid-picker.js').then((m) => { solidPickerMod = m; return m; });
-  }
-  return solidModPromise;
 }
 
 const DEFAULT_COLOR = '#18181b';
@@ -61,22 +36,11 @@ function renderBrushSample(canvas, brush, color) {
   brush.draw(ctx, pts, { color, opacity: 0.95, width: 5.5 }, makeRng(1337));
 }
 
-function makeIcon(pathD) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 20 20');
-  svg.setAttribute('width', '15');
-  svg.setAttribute('height', '15');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.8');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS(ns, 'path');
-  p.setAttribute('d', pathD);
-  svg.appendChild(p);
-  return svg;
+function group(name, ...els) {
+  const g = document.createElement('div');
+  g.className = `tb-group ${name}`;
+  g.append(...els);
+  return g;
 }
 
 export function createToolbar(containerEl, opts) {
@@ -87,7 +51,7 @@ export function createToolbar(containerEl, opts) {
     opacity: 1,
   };
   const recentColors = [DEFAULT_COLOR];
-  let openPanel = null; // null | 'brushes' | 'color' | 'solid'
+  let openPanel = null; // null | 'brushes' | 'color'
   let colorPickerCtrl = null;
   let isDarkTheme = false;
   let handActive = false;
@@ -97,8 +61,6 @@ export function createToolbar(containerEl, opts) {
   let sizeLocked = false;
   let lockedWorldSize = null;
   let currentZoom = 1;
-  let currentSolid = 'flat';
-  let currentFaceIndex = 0;
 
   const bar = document.createElement('div');
   bar.className = 'toolbar ui-adaptive';
@@ -121,7 +83,7 @@ export function createToolbar(containerEl, opts) {
   const pickerBtn = document.createElement('button');
   pickerBtn.type = 'button';
   pickerBtn.className = 'tb-btn';
-  pickerBtn.append(makeIcon('M14.5 3.5l2 2-1.8 1.8 1 1-1.2 1.2-1-1-5.8 5.8-3.2.7.7-3.2 5.8-5.8-1-1 1.2-1.2 1 1 1.8-1.8z'));
+  pickerBtn.append(icon('picker'));
   pickerBtn.setAttribute('aria-label', 'Pick color from canvas');
   pickerBtn.setAttribute('aria-pressed', 'false');
   pickerBtn.title = 'Pick color from canvas (I)';
@@ -139,12 +101,10 @@ export function createToolbar(containerEl, opts) {
   sizeVal.className = 'size-val';
   sizeWrap.append(sizeInput, sizeVal);
 
-  const lockIconUnlocked = 'M6.5 9V6.5a3.5 3.5 0 016.8-1.2M5 9h10a1.5 1.5 0 011.5 1.5v5A1.5 1.5 0 0115 17H5a1.5 1.5 0 01-1.5-1.5v-5A1.5 1.5 0 015 9z';
-  const lockIconLocked = 'M6.5 9V6.5a3.5 3.5 0 017 0V9M5 9h10a1.5 1.5 0 011.5 1.5v5A1.5 1.5 0 0115 17H5a1.5 1.5 0 01-1.5-1.5v-5A1.5 1.5 0 015 9z';
   const sizeLockBtn = document.createElement('button');
   sizeLockBtn.type = 'button';
   sizeLockBtn.className = 'tb-btn size-lock-btn';
-  sizeLockBtn.appendChild(makeIcon(lockIconUnlocked));
+  sizeLockBtn.append(icon('unlock'));
   sizeLockBtn.setAttribute('aria-label', 'Lock brush size to canvas when zooming');
   sizeLockBtn.setAttribute('aria-pressed', 'false');
   sizeLockBtn.title = 'Lock brush size to canvas when zooming (L)';
@@ -152,37 +112,24 @@ export function createToolbar(containerEl, opts) {
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
   undoBtn.className = 'tb-btn tb-icon-btn';
-  undoBtn.append(makeIcon('M7 7L3.5 10.5 7 14M4 10.5h7.5a4 4 0 010 8H9'), document.createTextNode('Undo'));
+  undoBtn.append(icon('undo'), document.createTextNode('Undo'));
   undoBtn.disabled = true;
   undoBtn.setAttribute('aria-label', 'Undo last stroke');
 
   const zAxisBtn = document.createElement('button');
   zAxisBtn.type = 'button';
   zAxisBtn.className = 'tb-btn z-axis-btn';
+  zAxisBtn.append(icon('depth'), document.createTextNode('Z-Axis'));
   zAxisBtn.setAttribute('aria-label', 'Draw along Z-axis so scale drops with zoom');
   zAxisBtn.setAttribute('aria-pressed', 'false');
 
   const eraserBtn = document.createElement('button');
   eraserBtn.type = 'button';
   eraserBtn.className = 'tb-btn tb-icon-btn';
-  eraserBtn.append(makeIcon('M12.5 4.5l4 4-6.5 6.5H6l-2.5-2.5 9-8zM8 15h8.5'), document.createTextNode('Erase'));
+  eraserBtn.append(icon('erase'), document.createTextNode('Erase'));
   eraserBtn.setAttribute('aria-label', 'Erase your own recent marks');
   eraserBtn.setAttribute('aria-pressed', 'false');
   eraserBtn.title = 'Erase your own recent marks (E)';
-
-  const handBtn = document.createElement('button');
-  handBtn.type = 'button';
-  handBtn.className = 'tb-btn tb-icon-btn';
-  handBtn.append(makeIcon('M10 3v8M7 5v6M13 5.5V11M15.5 8.5V12a5 5 0 01-5 5H9a4.5 4.5 0 01-4.5-4.5V9'), document.createTextNode('Hand'));
-  handBtn.setAttribute('aria-label', 'Hand tool');
-  handBtn.setAttribute('aria-pressed', 'false');
-
-  const shapeBtn = document.createElement('button');
-  shapeBtn.type = 'button';
-  shapeBtn.className = 'tb-btn shape-btn';
-  shapeBtn.setAttribute('aria-label', 'Choose canvas shape');
-  shapeBtn.setAttribute('aria-expanded', 'false');
-  shapeBtn.title = 'Canvas shape (T)';
 
   const inkMeter = document.createElement('div');
   inkMeter.className = 'ink-meter';
@@ -204,7 +151,11 @@ export function createToolbar(containerEl, opts) {
   inkPct.textContent = '100%';
   inkMeter.append(inkLabel, inkTrack, inkPct);
 
-  bar.append(brushBtn, colorBtn, pickerBtn, sizeWrap, sizeLockBtn, zAxisBtn, eraserBtn, undoBtn, handBtn, shapeBtn, inkMeter);
+  bar.append(
+    group('tb-look', brushBtn, colorBtn, pickerBtn, sizeWrap, sizeLockBtn),
+    group('tb-fix', eraserBtn, undoBtn),
+    group('tb-deep', zAxisBtn, inkMeter),
+  );
 
   const popover = document.createElement('div');
   popover.className = 'popover ui-adaptive hidden';
@@ -246,7 +197,7 @@ export function createToolbar(containerEl, opts) {
     sizeLockBtn.title = sizeLocked
       ? 'Brush size locked to canvas — click to unlock (L)'
       : 'Lock brush size to canvas when zooming (L)';
-    zAxisBtn.textContent = zAxisMode === 'in' ? 'Z In' : zAxisMode === 'out' ? 'Z Out' : 'Z-Axis';
+    zAxisBtn.lastChild.textContent = zAxisMode === 'in' ? 'Z In' : zAxisMode === 'out' ? 'Z Out' : 'Z-Axis';
     zAxisBtn.classList.toggle('active', zAxisMode !== 'off');
     zAxisBtn.classList.toggle('z-in', zAxisMode === 'in');
     zAxisBtn.classList.toggle('z-out', zAxisMode === 'out');
@@ -259,17 +210,6 @@ export function createToolbar(containerEl, opts) {
     brushBtn.classList.toggle('active', openPanel === 'brushes' || isDrawModeActive());
     brushBtn.setAttribute('aria-pressed', isDrawModeActive() ? 'true' : 'false');
     colorBtn.classList.toggle('active', openPanel === 'color');
-    shapeBtn.textContent = '';
-    const shapeLbl = document.createElement('span');
-    shapeLbl.className = 'shape-btn-lbl';
-    shapeLbl.textContent = solidDisplayName(currentSolid);
-    const svgEl = solidPickerMod ? solidPickerMod.makeSolidSvg(currentSolid, 16) : makeFlatSolidSvg(16);
-    shapeBtn.append(svgEl, shapeLbl);
-    if (!solidPickerMod && currentSolid !== 'flat') {
-      loadSolidPickerMod().then(() => syncLabels()).catch(() => {});
-    }
-    shapeBtn.classList.toggle('active', openPanel === 'solid' || currentSolid !== 'flat');
-    shapeBtn.setAttribute('aria-expanded', openPanel === 'solid' ? 'true' : 'false');
   }
 
   function setSizeLocked(next, zoom = currentZoom) {
@@ -277,7 +217,7 @@ export function createToolbar(containerEl, opts) {
     currentZoom = zoom > 0 ? zoom : currentZoom;
     lockedWorldSize = sizeLocked ? state.size / currentZoom : null;
     sizeLockBtn.textContent = '';
-    sizeLockBtn.appendChild(makeIcon(sizeLocked ? lockIconLocked : lockIconUnlocked));
+    sizeLockBtn.append(icon(sizeLocked ? 'lock' : 'unlock'));
     syncLabels();
   }
 
@@ -347,25 +287,6 @@ export function createToolbar(containerEl, opts) {
     });
   }
 
-  async function renderSolidPanel() {
-    const mod = await loadSolidPickerMod();
-    if (openPanel !== 'solid') return;
-    mod.renderSolidPickerPanel(popover, {
-      solid: currentSolid,
-      faceIndex: currentFaceIndex,
-      onSelectSolid(nextSolid) {
-        if (opts.onSelectSolid) opts.onSelectSolid(nextSolid);
-        closePanel();
-      },
-      onSelectFace(nextFace) {
-        if (opts.onSelectFace) opts.onSelectFace(nextFace);
-        closePanel();
-      },
-      onTurn: opts.onTurnSolid ? () => { closePanel(); opts.onTurnSolid(); } : null,
-      onFreeRoam: opts.onFreeRoam ? () => { closePanel(); opts.onFreeRoam(); } : null,
-    });
-  }
-
   function togglePanel(name) {
     if (openPanel === name) {
       closePanel();
@@ -375,7 +296,6 @@ export function createToolbar(containerEl, opts) {
     notifyPopoverOpen('toolbar');
     if (name === 'brushes') renderBrushPanel();
     else if (name === 'color') renderColorPanel();
-    else if (name === 'solid') renderSolidPanel();
     popover.classList.remove('hidden');
     syncLabels();
   }
@@ -421,15 +341,6 @@ export function createToolbar(containerEl, opts) {
     if (e.detail > 0) undoBtn.blur();
     if (opts.onUndo) opts.onUndo();
   });
-  handBtn.addEventListener('click', (e) => {
-    if (e.detail > 0) handBtn.blur();
-    if (opts.onToggleHand) opts.onToggleHand();
-  });
-  shapeBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (e.detail > 0) shapeBtn.blur();
-    togglePanel('solid');
-  });
   document.addEventListener('pointerdown', (e) => {
     if (openPanel && !containerEl.contains(e.target)) closePanel();
   });
@@ -440,8 +351,6 @@ export function createToolbar(containerEl, opts) {
     getState() { return { ...state }; },
     setHandActive(active) {
       handActive = Boolean(active);
-      handBtn.classList.toggle('active', handActive);
-      handBtn.setAttribute('aria-pressed', handActive ? 'true' : 'false');
       syncLabels();
     },
     setEraserActive(active) {
@@ -479,22 +388,11 @@ export function createToolbar(containerEl, opts) {
       inkMeter.title = pct <= 0 ? 'Out of ink — refilling' : `Ink remaining: ${pct}%`;
     },
     toggleBrushes() { togglePanel('brushes'); },
-    toggleShapePicker() { togglePanel('solid'); },
     closePanel,
-    setSolidState(solid, faceIndex = 0) {
-      currentSolid = solid || 'flat';
-      currentFaceIndex = faceIndex || 0;
-      syncLabels();
-      if (openPanel === 'solid') renderSolidPanel();
-    },
-    setLifted(lifted) {
-      bar.classList.toggle('is-lifted', Boolean(lifted));
-      if (lifted && openPanel && openPanel !== 'solid') closePanel();
-    },
     // The 3D brush uses the same tools, minus the ones that only make sense on a face.
     setInSpace(on) {
       bar.classList.toggle('in-space', Boolean(on));
-      if (!on || openPanel === 'solid') closePanel();
+      closePanel();
     },
     stepSize(dir) {
       let idx = SIZE_STEPS.findIndex((s) => s >= state.size);

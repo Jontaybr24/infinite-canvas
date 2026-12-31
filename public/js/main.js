@@ -10,7 +10,8 @@ import { createDepthHud } from './depth-echoes.js';
 import { bindNsfwToggle } from './safe-mode.js';
 import { initHudLayout } from './hud-layout.js';
 import { brushCursorDiameter, createBrushCursor } from './brush-cursor.js';
-import { createSolidState, parseSolidFromSearch } from './solid-state.js';
+import { createNavBar } from './nav-bar.js';
+import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 import { createStrokeOutbox } from './stroke-outbox.js';
 
@@ -45,6 +46,7 @@ const spaceHost = {
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   onStroke: (payload) => handleStrokeComplete(payload),
   erase(id) { if (ownStrokeIds.has(id)) eraseOwnStrokeById(id); },
+  undo: () => handleUndo(),
   hover(sx, sy) {
     const s = toolbar.getState();
     if (sx == null || spaceHost.tool() !== 'draw') brushCursor.hide();
@@ -63,17 +65,17 @@ const spaceHost = {
     else if (k === 'z') input.cycleZAxisMode();
     else if (k === '[' || k === ']') toolbar.stepSize(k === '[' ? -1 : 1);
     else return false;
+    if (solidCtrl) solidCtrl.refreshTools();
     return true;
   },
   onMode(on) {
-    toolbar.setInSpace(on);
     if (!on) { input.setHandMode(false); input.setEraserMode(false); input.setPickerMode(false); input.setZAxisMode('off'); }
     input.refreshCursor();
     if (on && !spaceHintShown) {
       spaceHintShown = true;
       showToast(matchMedia('(pointer: coarse)').matches
-        ? 'Paint in the air with one finger. Turn with two.'
-        : 'Paint in the air. Right-drag turns the view, scrolling while painting pushes the line deeper.', 6000);
+        ? 'Paint in the air with one finger. Turn the shape with two.'
+        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Right-drag turns the shape.', 7000);
     }
   },
   toast: (msg) => showToast(msg, 2600),
@@ -95,11 +97,14 @@ function ensureSolidController() {
           brushCursor.hide();
         },
         onLiftedChange(isLifted) {
-          toolbar.setLifted(isLifted);
-          if (isLifted) brushCursor.hide();
-          if (input && input.refreshCursor) input.refreshCursor();
-          if (coordsHud) coordsHud.sync();
+          toolbar.setInSpace(isLifted);
+          brushCursor.hide();
+          navBar.setVisible(Boolean(currentCanvas) && !isLifted);
+          input.refreshCursor();
+          updateZoomHint();
+          updateAdaptiveContrast();
         },
+        onSync: () => coordsHud && coordsHud.sync(),
         onLandFace(_faceIdx, announce) {
           syncActiveSheet(announce);
         },
@@ -121,12 +126,17 @@ const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const zoomHintEl = document.getElementById('zoom-hint');
 const topNav = document.querySelector('.top-nav');
-const galleryLink = document.getElementById('gallery-link');
 const whatsNewLink = document.getElementById('whats-new-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
 
 const camera = createCamera();
-const initialSolid = parseSolidFromSearch(window.location.search);
+const LAST_SHAPE_KEY = 'ic-last-shape';
+const bareVisit = !/[?&](s|x|y|z|v)=/.test(window.location.search);
+// Without a link to a place, a visitor starts on the shape they drew on last, at its origin.
+function lastShape() {
+  try { return parseSolidFromSearch(`?s=${localStorage.getItem(LAST_SHAPE_KEY) || ''}`); } catch { return { solid: 'flat', face: 0 }; }
+}
+const initialSolid = bareVisit ? lastShape() : parseSolidFromSearch(window.location.search);
 const solidState = createSolidState(initialSolid);
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
@@ -158,7 +168,7 @@ let currentCanvas = null;
 let eventStream = null;
 let localSeq = 1;
 const outbox = createStrokeOutbox({ post: postStroke, remove: deleteStroke });
-const ownStrokes = []; // { id (null until saved), at, sheetId, face, zGroupId, localId, sending }
+const ownStrokes = []; // { id (null until saved), at, sheetId, face, dive, localId, sending }
 const ownStrokeIds = new Set();
 const erasingInFlight = new Set();
 let eraserCursor = null; // { sx, sy, r } | null
@@ -169,10 +179,16 @@ let meState = { ink: 1_500_000, inkMax: 1_500_000, refillPerSec: 1_500_000 / 360
 
 let input = null;
 let solidCtrl = null;
+const navBar = createNavBar({
+  onMove: () => input.setHandMode(!input.handMode),
+  onZoom: (dir) => input.zoomStep(dir),
+  onSpin: () => spinShape(),
+  onShapes: () => showAllShapes(),
+});
+const spinShape = () => ensureSolidController().then((c) => c.spin());
+const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
+
 const toolbar = createToolbar(toolbarWrap, {
-  onToggleHand() {
-    if (input) input.setHandMode(!input.handMode);
-  },
   onToggleEraser() {
     if (input) input.setEraserMode(!input.eraserMode);
   },
@@ -195,27 +211,11 @@ const toolbar = createToolbar(toolbarWrap, {
     brushCursor.updateStyle(s.size, s.color, s.brush);
     if (input && input.refreshCursor) input.refreshCursor();
   },
-  onSelectSolid(nextSolid) {
-    ensureSolidController().then((c) => c.selectSolid(nextSolid, 0));
-  },
-  onSelectFace(nextFace) {
-    ensureSolidController().then((c) => c.snapToFace(nextFace));
-  },
-  onTurnSolid() {
-    ensureSolidController().then((c) => c.toggleLiftOrLand());
-  },
-  onFreeRoam() {
-    ensureSolidController().then((c) => c.toggleFreeRoam());
-  },
 });
-
-if (initialSolid.solid !== 'flat') ensureSolidController();
-
-toolbar.setSolidState(solidState.solid, solidState.faceIndex);
 
 function syncActiveSheet(announce = false) {
   renderer.setCanvasId(solidState.activeSheetId());
-  toolbar.setSolidState(solidState.solid, solidState.faceIndex);
+  try { localStorage.setItem(LAST_SHAPE_KEY, solidState.solid); } catch { /* private window */ }
   toolbar.syncZoom(camera.zoom);
   updateZoomHint();
   updateAdaptiveContrast();
@@ -234,14 +234,22 @@ const notices = createNotices(noticesWrap, {
   },
 });
 
+// Where the visitor is: a face, a shape they turn, or all shapes at once
+function placeLabel() {
+  const place = solidCtrl && solidCtrl.place;
+  if (place && !place.solid) return 'All Shapes';
+  const { solid, face } = place || { solid: solidState.solid, face: solidState.faceIndex };
+  return formatFaceLabel(solid, face) || solidDisplayName(solid);
+}
+
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
     getFaceInfo: () => ({
       solid: solidState.solid,
       face: solidState.faceIndex,
-      label: solidState.getFaceLabel(),
+      label: placeLabel(),
       shareSolid: solidState.getShareSolid(),
-      shareFace: solidCtrl ? solidCtrl.getShareFace() : solidState.getShareFace(),
+      shareFace: solidState.getShareFace(),
     }),
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
@@ -314,7 +322,7 @@ function formatRefusal(res) {
 setInterval(tickInkMeter, 1000);
 
 function updateZoomHint() {
-  if (!currentCanvas || currentCanvas.state !== 'open') {
+  if (!currentCanvas || currentCanvas.state !== 'open' || (solidCtrl && solidCtrl.isLifted)) {
     zoomHintEl.classList.add('hidden');
     return;
   }
@@ -329,25 +337,21 @@ function updateZoomHint() {
 
 function updateAdaptiveContrast() {
   const { vw, vh } = renderer.size;
-  const bottomLum = renderer.sampleLuminance(vw * 0.5, Math.max(0, vh - 40));
-  const topLeftLum = renderer.sampleLuminance(90, 30);
-  const topMidLum = renderer.sampleLuminance(vw * 0.5, 32);
-  const topRightLum = renderer.sampleLuminance(Math.max(0, vw - 50), 30);
-  const darkBottom = bottomLum < 0.45;
-  const darkTopLeft = topLeftLum < 0.45;
-  const darkTop = topMidLum < 0.45;
-  const darkTopRight = topRightLum < 0.45;
+  const inSpace = Boolean(solidCtrl && solidCtrl.isLifted);
+  const isDark = (x, y) => inSpace || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
+  const darkBottom = isDark(vw * 0.5, vh - 40);
+  const darkTopLeft = isDark(90, 30);
+  const darkTop = isDark(vw * 0.5, 32);
+  const darkTopRight = isDark(vw - 50, 30);
+  navBar.updateContrast(isDark(vw - 36, vh * 0.5));
   toolbar.updateContrast(darkBottom);
   zoomHintEl.classList.toggle('on-dark', darkBottom);
   notices.updateContrast(darkTop);
   if (hiddenNotice) hiddenNotice.updateContrast(darkTop);
   if (coordsHud) coordsHud.updateContrast(darkTopLeft);
   if (depthHud) depthHud.updateContrast(darkTopLeft);
-  if (galleryLink) galleryLink.classList.toggle('on-dark', darkTopRight);
-  if (whatsNewLink) whatsNewLink.classList.toggle('on-dark', darkTopRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
   if (accountHud) accountHud.updateContrast(darkTopRight);
-  if (solidCtrl) solidCtrl.updateContrast(darkBottom);
 }
 
 renderer.setContrastHandler(updateAdaptiveContrast);
@@ -365,9 +369,10 @@ function applyCanvas(canvas) {
   const isOpen = Boolean(canvas && canvas.state === 'open');
   emptyEl.classList.toggle('hidden', Boolean(canvas));
   toolbar.setVisible(isOpen);
+  navBar.setVisible(Boolean(canvas) && !(solidCtrl && solidCtrl.isLifted));
+  navBar.setMoveVisible(isOpen);
   if (input) input.setReadOnly(!isOpen);
   renderer.setCanvasId(solidState.activeSheetId(), { clearCache: switched });
-  toolbar.setSolidState(solidState.solid, solidState.faceIndex);
   notices.setCanvas(canvas);
   pruneOwnStrokes();
   updateZoomHint();
@@ -381,13 +386,12 @@ async function handleStrokeComplete(payload) {
   const inSpace = Boolean(payload.view); // painted in the air by the 3D brush
   const face = inSpace ? payload.face : solidState.activeFaceKey();
   const marks = inSpace ? solidCtrl.spaceMarks : renderer;
-  const { zGroupId, ...wirePayload } = payload;
-  const body = face ? { ...wirePayload, face } : wirePayload;
+  const body = face ? { ...payload, face } : payload;
   const localId = `local-${localSeq++}`;
-  marks.addOptimistic(localId, { id: -localSeq, ...wirePayload });
+  marks.addOptimistic(localId, { id: -localSeq, ...payload });
   if (hiddenNotice) hiddenNotice.postpone();
 
-  const own = { id: null, at: Date.now(), sheetId: null, face, zGroupId: zGroupId || 0, localId, marks };
+  const own = { id: null, at: Date.now(), sheetId: null, face, dive: payload.dive || 0, localId, marks };
   own.sending = outbox.submit(rootId, body);
   ownStrokes.push(own);
   if (ownStrokes.length > 100) ownStrokeIds.delete(ownStrokes.shift().id);
@@ -438,8 +442,8 @@ async function handleUndo() {
   if (!first) return;
   const batch = [first];
   ownStrokeIds.delete(first.id);
-  if (first.zGroupId) {
-    while (ownStrokes.length > 0 && ownStrokes[ownStrokes.length - 1].zGroupId === first.zGroupId) {
+  if (first.dive) {
+    while (ownStrokes.length > 0 && ownStrokes[ownStrokes.length - 1].dive === first.dive) {
       const next = ownStrokes.pop();
       ownStrokeIds.delete(next.id);
       batch.push(next);
@@ -469,8 +473,8 @@ async function handleUndo() {
     showToast(failure);
     renderer.onReconnect(); // load the true picture again
     if (solidCtrl) solidCtrl.onReconnect();
-  } else if (!solidCtrl?.isFreeRoam && batch.some((entry) => entry.face !== solidState.activeFaceKey())) {
-    showToast(first.marks === renderer ? 'Undone on another face' : 'Undone in free roam', 2600);
+  } else if (!solidCtrl?.isLifted && batch.some((entry) => entry.face !== solidState.activeFaceKey())) {
+    showToast(first.marks === renderer ? 'Undone on another face' : 'Undone in the air', 2600);
   }
 }
 
@@ -511,8 +515,7 @@ async function jumpToSpot({ solid, face, x, y, z }) {
   const targetSolid = solid || 'flat';
   const targetFace = targetSolid === 'flat' ? 0 : (face || 0);
   if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace || (solidCtrl && solidCtrl.isLifted)) {
-    const c = await ensureSolidController();
-    await c.selectSolid(targetSolid, targetFace);
+    await (await ensureSolidController()).openFace(targetSolid, targetFace);
   }
   camera.setView(x, y, z);
   solidState.saveCamera(camera);
@@ -619,13 +622,9 @@ input = createInput(stageEl, camera, renderer, {
   onStrokeComplete: handleStrokeComplete,
   onUndo: handleUndo,
   onToggleBrushes: () => toolbar.toggleBrushes(),
-  onToggleTurn: () => {
-    if (solidState.solid === 'flat') toolbar.toggleShapePicker();
-    else ensureSolidController().then((c) => c.toggleLiftOrLand());
-  },
-  onToggleFreeRoam: () => {
-    ensureSolidController().then((c) => c.toggleFreeRoam());
-  },
+  onSpin: spinShape,
+  onAllShapes: showAllShapes,
+  onZoomOutPastEnd: showAllShapes,
   onStepSize: (dir) => {
     toolbar.stepSize(dir);
   },
@@ -640,7 +639,10 @@ input = createInput(stageEl, camera, renderer, {
       brushCursor.show(sx, sy, s.size, s.color, s.brush);
     }
   },
-  onHandChange: (active) => toolbar.setHandActive(active),
+  onHandChange(active) {
+    toolbar.setHandActive(active);
+    navBar.setMoveActive(active);
+  },
   onZAxisChange: (mode) => toolbar.setZAxisMode(mode),
   onEraserChange: (active) => {
     if (active) ensureEraserMod();
@@ -776,7 +778,7 @@ async function loadInitialState() {
   openLinkedSpace();
 }
 
-// A link to a drawing in the air (?v=…) opens free roam where its artist stood.
+// A link to a drawing in the air (?v=…) shows it the way its artist saw it.
 let linkOpened = false;
 async function openLinkedSpace() {
   if (linkOpened || !currentCanvas || !initialCoords || !window.location.search.includes('v=')) return;
@@ -788,6 +790,7 @@ async function openLinkedSpace() {
 
 window.addEventListener('resize', () => {
   renderer.resize();
+  if (solidCtrl) solidCtrl.resize();
   updateAdaptiveContrast();
 });
 
@@ -815,7 +818,7 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
         return {
           canvasId: currentCanvas.id,
           solid: solidState.solid,
-          face: solidCtrl ? solidCtrl.getShareFace() : solidState.faceIndex,
+          face: solidState.faceIndex,
           x: c.x,
           y: c.y,
           z: c.z,
@@ -832,5 +835,7 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
     hiddenNotice.refreshSoon(800);
     updateAdaptiveContrast();
     visitGate.start();
+    // The way out of the canvas is fetched while nothing else is going on, so leaving never waits.
+    (window.requestIdleCallback || setTimeout)(() => ensureSolidController().then((c) => c.preload()), { timeout: 4000 });
   },
 ).catch(() => {});

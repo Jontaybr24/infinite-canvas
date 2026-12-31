@@ -1,21 +1,10 @@
-// Corner Account & Bookmarks HUD shown on public pages: anonymous drawing or optional signed-in account.
+// The one menu in the top right corner of every public page: the other pages, who is signed in (artist,
+// moderator or owner), the artwork credit and the bookmarks.
 
 import { formatCoordsQuery } from './camera.js';
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
-
-const SOLID_FACE_LABEL = {
-  cube: ['Front', 'Right', 'Back', 'Left', 'Top', 'Bottom'],
-  oct: null,
-  dodec: null,
-  ico: null,
-};
-
-function formatFaceLabelLite(solid, faceIndex) {
-  if (!solid || solid === 'flat') return '';
-  if (solid === 'cube') return `Cube · ${SOLID_FACE_LABEL.cube[faceIndex] || `Face ${faceIndex + 1}`}`;
-  const names = { oct: 'Octahedron', dodec: 'Dodecahedron', ico: 'Icosahedron' };
-  return `${names[solid] || solid} · Face ${Number(faceIndex || 0) + 1}`;
-}
+import { icon } from './icons.js';
+import { formatFaceLabel } from './solid-state.js';
 
 async function apiJson(url, method = 'GET', body) {
   const headers = {};
@@ -34,21 +23,24 @@ async function apiJson(url, method = 'GET', body) {
 export function createAccountHud(navEl, opts = {}) {
   if (!navEl) return { getUser: () => null, updateContrast() {} };
   let user = null;
+  let staff = null; // { name, home } for a moderator or the owner
   let bookmarks = [];
   let open = false;
   let isDark = false;
+  // The page links work before this script runs; from then on they live in the menu.
+  const links = opts.links || Array.from(navEl.querySelectorAll('a.nav-link:not(.keep)'));
+  for (const a of links) { a.classList.remove('nav-link', 'ui-adaptive', 'on-dark'); a.classList.add('account-link'); a.remove(); }
 
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'nav-link nav-toggle ui-adaptive account-corner-btn';
   btn.setAttribute('aria-expanded', 'false');
-  btn.textContent = 'Sign In';
   navEl.appendChild(btn);
 
   const pop = document.createElement('div');
   pop.className = 'popover ui-adaptive account-pop hidden';
   pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', 'Account and bookmarks');
+  pop.setAttribute('aria-label', 'Menu');
   document.body.appendChild(pop);
 
   function close() {
@@ -60,19 +52,19 @@ export function createAccountHud(navEl, opts = {}) {
 
   function syncBtn() {
     btn.textContent = '';
-    if (user) {
+    const name = user ? user.displayName || user.username : staff ? staff.name : '';
+    if (name) {
       const av = document.createElement('span');
       av.className = 'account-avatar';
-      av.textContent = (user.displayName || user.username).slice(0, 1).toUpperCase();
-      const lbl = document.createElement('span');
-      lbl.className = 'account-name';
-      lbl.textContent = user.username;
-      btn.append(av, lbl);
-      btn.title = `Signed in as ${user.displayName} (${user.signArt ? 'signing artwork' : 'drawing anonymously'})`;
-    } else {
-      btn.textContent = 'Sign In';
-      btn.title = 'Draw anonymously or sign in for Bookmarks & Artwork Credit';
-    }
+      av.textContent = name.slice(0, 1).toUpperCase();
+      btn.append(av);
+    } else btn.append(icon('menu'));
+    const lbl = document.createElement('span');
+    lbl.className = 'account-name';
+    lbl.textContent = user ? user.username : name || 'Menu';
+    btn.append(lbl);
+    btn.setAttribute('aria-label', name ? `Menu. Signed in as ${name}` : 'Menu');
+    btn.title = name ? `Signed in as ${name}` : 'Menu';
   }
 
   function bookmarkHref(b) {
@@ -80,9 +72,61 @@ export function createAccountHud(navEl, opts = {}) {
     return b.canvasState === 'closed' ? `/gallery/${b.canvasId}${q}` : `/${q}`;
   }
 
+  function menuLink(text, href, cls = '') {
+    const a = document.createElement('a');
+    a.className = `account-link ${cls}`.trim();
+    a.href = href;
+    a.textContent = text;
+    return a;
+  }
+
+  function signInBox() {
+    const box = document.createElement('div');
+    box.className = 'account-section';
+    const next = encodeURIComponent(window.location.pathname + window.location.search);
+    const hint = document.createElement('p');
+    hint.className = 'account-empty';
+    hint.textContent = 'Drawing works without an account. Sign in to keep bookmarks and put your name on your art.';
+    box.append(menuLink('Sign In', `/login?next=${next}`, 'primary'), hint);
+    return box;
+  }
+
+  function staffBox() {
+    const box = document.createElement('div');
+    box.className = 'account-section account-staff';
+    const who = document.createElement('strong');
+    who.textContent = staff.name;
+    const out = document.createElement('button');
+    out.type = 'button';
+    out.className = 'account-sm-btn';
+    out.textContent = 'Sign Out';
+    out.addEventListener('click', async () => {
+      out.disabled = true;
+      await fetch(`${staff.home}/logout`, { method: 'POST', credentials: 'same-origin', redirect: 'manual' }).catch(() => null);
+      await init();
+      close();
+    });
+    const row = document.createElement('div');
+    row.className = 'account-head';
+    row.append(who, out);
+    box.append(row, menuLink('Dashboard', staff.home, 'primary'));
+    return box;
+  }
+
   function renderPop() {
     pop.textContent = '';
-    if (!user) return;
+    if (links.length > 0) {
+      const box = document.createElement('nav');
+      box.className = 'account-links';
+      box.setAttribute('aria-label', 'Pages');
+      box.append(...links);
+      pop.append(box);
+    }
+    if (staff) pop.append(staffBox());
+    if (!user) {
+      if (!staff) pop.append(signInBox());
+      return;
+    }
 
     const head = document.createElement('div');
     head.className = 'account-head';
@@ -96,7 +140,7 @@ export function createAccountHud(navEl, opts = {}) {
     const outBtn = document.createElement('button');
     outBtn.type = 'button';
     outBtn.className = 'account-sm-btn';
-    outBtn.textContent = 'Sign out';
+    outBtn.textContent = 'Sign Out';
     outBtn.addEventListener('click', async () => {
       await apiJson('/api/auth/logout', 'POST', {});
       user = null;
@@ -216,7 +260,7 @@ export function createAccountHud(navEl, opts = {}) {
         const go = document.createElement('a');
         go.className = 'account-bm-link';
         go.href = bookmarkHref(b);
-        const faceTxt = b.solid && b.solid !== 'flat' ? ` · ${formatFaceLabelLite(b.solid, b.face)}` : '';
+        const faceTxt = b.solid && b.solid !== 'flat' ? ` · ${formatFaceLabel(b.solid, b.face)}` : '';
         go.textContent = `${b.label}${faceTxt}`;
         go.addEventListener('click', (e) => {
           const cur = opts.getCurrentSpot ? opts.getCurrentSpot() : null;
@@ -257,11 +301,6 @@ export function createAccountHud(navEl, opts = {}) {
 
   btn.addEventListener('click', async (e) => {
     e.stopPropagation();
-    if (!user) {
-      const next = encodeURIComponent(window.location.pathname + window.location.search);
-      window.location.href = `/login?next=${next}`;
-      return;
-    }
     if (open) { close(); return; }
     open = true;
     notifyPopoverOpen('account');
@@ -281,12 +320,16 @@ export function createAccountHud(navEl, opts = {}) {
     const r = await apiJson('/api/me');
     if (r.ok && r.data) {
       user = r.data.user || null;
+      staff = r.data.staff || null;
       syncBtn();
+      renderPop();
       if (opts.onUserChange) opts.onUserChange(user);
       if (user) loadBookmarks();
     }
   }
 
+  syncBtn();
+  renderPop();
   init();
 
   return {

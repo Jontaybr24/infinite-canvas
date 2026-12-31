@@ -2,6 +2,7 @@
 
 import { encodePoints, simplifyPoints, toBase64 } from '../shared/codec.js';
 import { brushCursorDiameter } from './brush-cursor.js';
+import { ZOOM_MIN } from './camera.js';
 import { createPenPressure } from './pen-pressure.js';
 
 const MAX_POINTS = 2000;
@@ -43,6 +44,8 @@ export function fitPointsToByteBudget(pts, ox, oy, q, baseTol, maxPoints = MAX_P
   return { simplified, bytes };
 }
 
+const newDive = () => (randomSeed() >>> 1) || 1;
+
 function randomSeed() {
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
     const buf = new Uint32Array(1);
@@ -70,8 +73,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
   let activePoints = null;
   let activeMeta = null;
-  let activeZGroupId = 0;
-  let zGroupSeq = 1;
+  let activeDive = 0; // shared by all slices of one stroke into the depth, 0 for an ordinary stroke
   let lastSliceAt = 0;
   let lastDrawScreen = null;
   let zDiveRaf = 0;
@@ -126,13 +128,13 @@ export function createInput(canvasEl, camera, renderer, opts) {
     stopZDiveLoop();
     activePoints = null;
     activeMeta = null;
-    activeZGroupId = 0;
+    activeDive = 0;
     lastDrawScreen = null;
     drawPointerId = null;
     renderer.setLiveStroke(null);
   }
 
-  function emitSlicePayload(pts, meta, zGroupId) {
+  function emitSlicePayload(pts, meta, dive) {
     const tol = 0.3 / meta.drawZoom;
     const ox = pts[0].x;
     const oy = pts[0].y;
@@ -150,7 +152,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pts: toBase64(bytes),
       startedAt: meta.startedAt,
     };
-    if (zGroupId) payload.zGroupId = zGroupId;
+    if (dive) payload.dive = dive;
     if (opts.onStrokeComplete) opts.onStrokeComplete(payload);
   }
 
@@ -162,10 +164,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
     }
     const pts = activePoints;
     const meta = activeMeta;
-    const grp = activeZGroupId;
+    const grp = activeDive;
     activePoints = null;
     activeMeta = null;
-    activeZGroupId = 0;
+    activeDive = 0;
     lastDrawScreen = null;
     drawPointerId = null;
     renderer.setLiveStroke(null);
@@ -188,12 +190,12 @@ export function createInput(canvasEl, camera, renderer, opts) {
       return;
     }
     if (shouldSliceZStroke(activeMeta.drawZoom, camera.zoom, now - lastSliceAt)) {
-      if (!activeZGroupId) activeZGroupId = zGroupSeq++;
+      if (!activeDive) activeDive = newDive();
       const finishPts = activePoints;
       const finishMeta = activeMeta;
       const nextZoom = camera.zoom;
       const nextWidth = Math.max(0.05, Math.min(400, finishMeta.baseScreenSize)) / nextZoom;
-      emitSlicePayload(finishPts, finishMeta, activeZGroupId);
+      emitSlicePayload(finishPts, finishMeta, activeDive);
       lastSliceAt = now;
       activePoints = [{ x: w.x, y: w.y, p }];
       activeMeta = {
@@ -230,6 +232,13 @@ export function createInput(canvasEl, camera, renderer, opts) {
       }
     };
     zDiveRaf = requestAnimationFrame(step);
+  }
+
+  // Zooming out further than the canvas goes leaves it. Never in the middle of a stroke.
+  function leftByZoomingOut(factor) {
+    if (!opts.onZoomOutPastEnd || factor >= 1 || mode === 'draw' || camera.zoom > ZOOM_MIN * 1.002) return false;
+    opts.onZoomOutPastEnd();
+    return true;
   }
 
   function onPointerDown(e) {
@@ -309,7 +318,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     drawPointerId = e.pointerId;
     lastDrawScreen = { sx, sy };
     lastSliceAt = now;
-    activeZGroupId = zAxisMode !== 'off' ? zGroupSeq++ : 0;
+    activeDive = zAxisMode !== 'off' ? newDive() : 0;
     activePoints = [{ x: w.x, y: w.y, p }];
     activeMeta = {
       brush: style.brush,
@@ -345,6 +354,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       const dist = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
       const { vw, vh } = renderer.size;
       camera.panByScreen(cx - pinchState.cx, cy - pinchState.cy);
+      if (leftByZoomingOut(dist / pinchState.dist)) return;
       camera.zoomAtScreen(dist / pinchState.dist, cx, cy, vw, vh);
       pinchState = { cx, cy, dist };
       renderer.scheduleDraw(true);
@@ -486,6 +496,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else if (e.ctrlKey) {
       // Trackpad pinch: 1:1 instant response
       const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      if (leftByZoomingOut(Math.exp(-dy * 0.01))) return;
       camera.zoomAtScreen(Math.exp(-dy * 0.01), sx, sy, vw, vh);
       if (mode === 'draw') onDrawZoomTick();
       renderer.scheduleDraw(true);
@@ -494,6 +505,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else {
       // Discrete mouse wheel ticks: silky smooth interpolation around cursor
       const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      if (leftByZoomingOut(Math.exp(-dy * 0.0018))) return;
       camera.smoothZoomAtScreen(Math.exp(-dy * 0.0018), sx, sy, vw, vh, {
         onFrame() {
           if (mode === 'draw') onDrawZoomTick();
@@ -524,10 +536,9 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
     const k = e.key.toLowerCase();
-    if (k === 't' && opts.onToggleTurn) { e.preventDefault(); opts.onToggleTurn(); return; }
-    if (k === 'r' && opts.onToggleFreeRoam) { e.preventDefault(); opts.onToggleFreeRoam(); return; }
     if (isLiftedNow()) return;
-    const { vw, vh } = renderer.size;
+    if (k === 't' && opts.onSpin) { e.preventDefault(); opts.onSpin(); return; }
+    if (k === 'o' && opts.onAllShapes) { e.preventDefault(); opts.onAllShapes(); return; }
     if (k === 'b' && opts.onToggleBrushes) { e.preventDefault(); opts.onToggleBrushes(); }
     else if (k === '[' && opts.onStepSize) { e.preventDefault(); opts.onStepSize(-1); }
     else if (k === ']' && opts.onStepSize) { e.preventDefault(); opts.onStepSize(1); }
@@ -545,29 +556,26 @@ export function createInput(canvasEl, camera, renderer, opts) {
       if (opts.onCameraChange) opts.onCameraChange();
     } else if (k === '+' || k === '=') {
       e.preventDefault();
-      const anchorX = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sx : vw * 0.5;
-      const anchorY = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sy : vh * 0.5;
-      camera.smoothZoomAtScreen(1.4, anchorX, anchorY, vw, vh, {
-        onFrame() {
-          if (mode === 'draw') onDrawZoomTick();
-          renderer.scheduleDraw(true);
-          updateCursor();
-          if (opts.onCameraChange) opts.onCameraChange();
-        },
-      });
+      zoomStep(1);
     } else if (k === '-') {
       e.preventDefault();
-      const anchorX = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sx : vw * 0.5;
-      const anchorY = mode === 'draw' && lastDrawScreen ? lastDrawScreen.sy : vh * 0.5;
-      camera.smoothZoomAtScreen(1 / 1.4, anchorX, anchorY, vw, vh, {
-        onFrame() {
-          if (mode === 'draw') onDrawZoomTick();
-          renderer.scheduleDraw(true);
-          updateCursor();
-          if (opts.onCameraChange) opts.onCameraChange();
-        },
-      });
+      zoomStep(-1);
     }
+  }
+
+  function zoomStep(dir) {
+    const factor = dir > 0 ? 1.4 : 1 / 1.4;
+    if (leftByZoomingOut(factor)) return;
+    const { vw, vh } = renderer.size;
+    const atPen = mode === 'draw' && lastDrawScreen;
+    camera.smoothZoomAtScreen(factor, atPen ? lastDrawScreen.sx : vw * 0.5, atPen ? lastDrawScreen.sy : vh * 0.5, vw, vh, {
+      onFrame() {
+        if (mode === 'draw') onDrawZoomTick();
+        renderer.scheduleDraw(true);
+        updateCursor();
+        if (opts.onCameraChange) opts.onCameraChange();
+      },
+    });
   }
 
   function onKeyUp(e) {
@@ -679,6 +687,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     setPickerMode,
     setZAxisMode,
     cycleZAxisMode,
+    zoomStep,
     finishBeforeLift() {
       if (mode === 'draw') {
         finishActiveStroke();

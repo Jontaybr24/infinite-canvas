@@ -39,6 +39,18 @@ function project(m, i, view, out) {
   return true;
 }
 
+// Dark ink would drown in the dark space: it gets a faint light rim.
+const rims = new Map();
+export function needsRim(color) {
+  if (!rims.has(color)) {
+    const n = parseInt(color.slice(1), 16);
+    if (rims.size > 500) rims.clear();
+    rims.set(color, 0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255) < 62);
+  }
+  return rims.get(color);
+}
+export const RIM = 'rgba(176, 200, 255, 0.4)';
+
 export function paintSpaceMark(ctx, m, view, alpha) {
   const runs = [];
   let run = null;
@@ -61,6 +73,17 @@ export function paintSpaceMark(ctx, m, view, alpha) {
     const pad = MARGIN_PX + widthAt(close) * 2;
     if (maxX < -pad || minX > view.vw + pad || maxY < -pad || minY > view.vh + pad) return;
     const style = { color: m.color, opacity: m.opacity * alpha, width: 1 };
+    if (needsRim(m.color)) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (const pt of pts) ctx.lineTo(pt.x, pt.y);
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.globalAlpha = style.opacity;
+      ctx.strokeStyle = RIM;
+      ctx.lineWidth = widthAt((far + close) / 2) + 2.6;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
     // See-through marks stay in one piece: overlapping ends would show as dark spots.
     if (far / close <= WIDTH_STEP || style.opacity < 0.97) {
       style.width = widthAt((far + close) / 2);

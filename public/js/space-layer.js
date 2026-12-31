@@ -1,5 +1,5 @@
-// The marks of the 3D brush around the fly camera: loading, live changes, and own marks that are still
-// on their way to the server. They belong to no face, so only the free view of a shape shows them.
+// The marks of the 3D brush around the shape that is being turned: loading, live changes, and own marks
+// that are still on their way to the server. They belong to no face, so only the space view shows them.
 
 import { decodePoints, drawZoomFromQ, fromBase64 } from '../shared/codec.js';
 import { SPACE_UNIT, placeInSpace, readDepths } from '../shared/space-math.js';
@@ -8,7 +8,7 @@ import { fetchSpace } from './net.js';
 const RETRY_MS = 1500;
 const FADE_MS = 260;
 
-// One mark, ready to paint. Positions are in fly-view units.
+// One mark, ready to paint. Positions are in units of SPACE_UNIT.
 export function makeSpaceMark(raw, points, depths) {
   const { xyz, center, radius } = placeInSpace(points, raw.view, depths);
   const p3 = new Float64Array(xyz.length);
@@ -41,7 +41,7 @@ function decodeMark(raw) {
   return makeSpaceMark(raw, points, readDepths(raw.view, raw.q, points.length));
 }
 
-export function createSpaceLayer({ solidState, onChange }) {
+export function createSpaceLayer({ sheetId, onChange }) {
   let marks = [];
   let lastKey = '';
   let loading = null; // AbortController of the request on its way
@@ -49,8 +49,6 @@ export function createSpaceLayer({ solidState, onChange }) {
   let retryTimer = 0;
   let version = 0;
   let live = false;
-
-  const sheetId = () => solidState.spaceSheetId();
 
   function changed() {
     version++;

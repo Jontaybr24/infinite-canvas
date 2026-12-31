@@ -35,15 +35,14 @@ function setup(strokes) {
     makeCanvas, getNsfwEnabled: () => true, getMaxTime: () => null,
     fetchFaceBatchFn: (items) => { requests.push(items); return new Promise((ok) => { answer = () => ok({ ok: true, data: items.map((it) => ({ key: it.key, tile: { rev: 1, strokes: strokes() } })) }); }); },
   });
-  const cam = { x: 0, y: 0, z: 0, getCoords: () => ({ x: 0, y: 0, z: 0 }) };
-  const state = { faceIndex: 0, sheetIdFor: (_s, f) => 10 + f, getSavedCamera: () => ({ x: 0, y: 0, z: 0 }) };
-  const frame = () => tex.prepareVisible(cube, [0, 1], state, cam, 500, 1, 1, 0);
+  const state = { sheetIdFor: (_s, f) => 10 + f };
+  const frame = () => tex.prepareVisible(cube, [0, 1], state, { unitPx: 500, hero: 0, now: 0 });
   const finish = () => { let n = 0; while (frame() && n++ < 200); return n; };
   const seen = (f) => tex.get(f, 'cube').canvas.ctx.log.slice();
   return { tex, requests, frame, finish, seen, reply: async () => { answer(); await new Promise((r) => setTimeout(r, 0)); } };
 }
 
-test('the face you came from is asked for in full detail and painted on a bigger canvas', async () => {
+test('the face looked at closely is asked for in full detail and painted on a bigger canvas', async () => {
   const t = setup(() => [raw(1, '#00aa00')]);
   t.frame();
   assert.deepEqual(t.requests[0].map((i) => i.hero), [true, false]);

@@ -35,6 +35,7 @@ const VISIBLE_FETCH_SLOTS = 8;
 const INGEST_CHUNK_THRESHOLD = 240;
 const INGEST_STROKES_PER_SLICE = 480;
 const HOLD_MAX_MS = 220;
+const MAX_LAYER_GAP = 3; // zoom levels between the old and the new picture of a crossfade
 const RETRY_FIRST_MS = 350;
 const RETRY_MAX_MS = 8000;
 const EMPTY_I32 = new Int32Array(0);
@@ -705,7 +706,9 @@ export function createTileStore(onTileReady, opts = {}) {
 
     if (zoomChanged && !noFade && now > 0) {
       const fromZ = (transition && !transition.ready) ? transition.fromZ : prevRenderedZ;
-      transition = fromZ !== z ? { fromZ, toZ: z, waitStart: now, startTime: 0, ready: false } : null;
+      // After a big jump the old layer would be millions of specks (or one blurry patch): start fresh.
+      const near = fromZ !== z && Math.abs(fromZ - z) <= MAX_LAYER_GAP;
+      transition = near ? { fromZ, toZ: z, waitStart: now, startTime: 0, ready: false } : null;
     } else if (noFade) {
       transition = null;
     }

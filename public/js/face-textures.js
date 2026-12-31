@@ -1,7 +1,6 @@
-// Direct binary face-overview texture cache shared by solid-view and free-roam-3d.
-// Asks for all newly visible faces in ONE binary /api/face-batch request, decodes each stroke once,
-// and paints every face onto its own small canvas. The hero face (the one the person came from) gets
-// a big canvas and many more strokes, so lifting shows the same picture as the flat view.
+// Pictures of the faces for the space view. Asks for all newly visible faces of a shape in ONE binary
+// /api/face-batch request, decodes each stroke once, and paints every face onto its own small canvas.
+// The hero face (the one looked at closely) gets a second, bigger canvas with many more strokes.
 import { backgroundAt } from '../shared/background.js';
 import { decodeRelativeCompact } from '../shared/codec.js';
 import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
@@ -47,7 +46,7 @@ function decodeFaceStroke(raw) {
 }
 
 export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchFaceBatchFn, makeCanvas }) {
-  const faces = new Map();       // `${solidName}:${fi}` -> texture entry
+  const faces = new Map();       // `${solidName}:${fi}` (hero: with `:h`) -> texture entry
   const snapCache = new Map();   // `${sid}|${snapKey}` -> { sid, strokes, rev, lastUsed }
   const inflightKeys = new Set();
   let lateEvents = [];           // live changes that arrive while face strokes are loading
@@ -106,16 +105,16 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
   }
 
   // Faces are painted off screen a few milliseconds at a time and shown only when finished.
-  function startJob(e, cam, zoom, spanW, strokes) {
+  function startJob(e, spanW, strokes, loaded) {
     if (!workCanvas) workCanvas = createCanvas(e.side, e.side);
     if (workCanvas.width !== e.side) { workCanvas.width = e.side; workCanvas.height = e.side; }
     const ctx = workCanvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    paintFaceBg(ctx, e.side, cam.x, cam.y, zoom, spanW);
+    paintFaceBg(ctx, e.side, 0, 0, 1, spanW);
     e.dirty = false;
     job = {
-      e, ctx, strokes, next: 0, maxTime: maxTimeVal, scale: e.side / spanW, ox: cam.x - spanW / 2, oy: cam.y - spanW / 2,
+      e, ctx, strokes, loaded, next: 0, maxTime: maxTimeVal, scale: e.side / spanW, ox: -spanW / 2, oy: -spanW / 2,
       clip: { minx: 0, miny: 0, maxx: e.side, maxy: e.side },
     };
   }
@@ -138,6 +137,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     e.ctx.globalAlpha = 1;
     e.ctx.drawImage(workCanvas, 0, 0);
     e.painted = true;
+    e.full = job.loaded;
     if (e.redo) { e.redo = false; e.dirty = true; }
     job = null;
     return true;
@@ -162,13 +162,15 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     if (freeTimer) { clearTimeout(freeTimer); freeTimer = 0; }
   }
 
-  function prepareVisible(solidObj, vis, solidState, activeCam, rPx, _k, _dpr, now, camOverrides = null) {
+  // Brings the pictures of the faces `vis` up to date; true while there is more to do. `unitPx` is how
+  // many canvas pixels one face unit shows around the middle of the face.
+  function prepareVisible(solidObj, vis, solidState, { unitPx, hero: heroFace = -1, now, budgetMs = PAINT_BUDGET_MS }) {
     cancelScheduledFree();
-    const keep = new Set(vis);
+    const keep = new Set();
     const batchItems = [];
     const batchMeta = new Map();
     const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    const deadline = clock() + PAINT_BUDGET_MS;
+    const deadline = clock() + budgetMs;
     const waiting = [];
     let more = false;
 
@@ -181,19 +183,11 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
         const d = Math.hypot(p[0], p[1]);
         if (d > polyMaxR) polyMaxR = d;
       }
-      const fKey = `${solidObj.name}:${fi}`;
-      const hero = fi === solidState.faceIndex;
+      const hero = fi === heroFace;
+      const fKey = `${solidObj.name}:${fi}${hero ? ':h' : ''}`;
       const side = pickFaceSide(solidObj, hero);
+      keep.add(fKey);
       let e = faces.get(fKey);
-      if (e && e.side !== side) {
-        totalBytes += (side * side - e.side * e.side) * 4;
-        e.canvas.width = side;
-        e.canvas.height = side;
-        e.side = side;
-        e.bytes = side * side * 4;
-        e.painted = false;
-        e.dirty = true;
-      }
       if (!e) {
         const c = createCanvas(side, side);
         e = {
@@ -208,11 +202,8 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
         if (e.sheetId !== sid) { e.sheetId = sid; e.dirty = true; }
       }
 
-      const camSrc = (camOverrides && camOverrides.get(fi))
-        || (fi === solidState.faceIndex ? activeCam.getCoords() : solidState.getSavedCamera(solidObj.name, fi));
-      const fz = 2 ** camSrc.z;
-      const spanW = (2 * polyMaxR * rPx) / fz;
-      const sk = sid != null ? snapKeyFor(sid, camSrc.x, camSrc.y, spanW, hero) : '';
+      const spanW = 2 * polyMaxR * unitPx;
+      const sk = sid != null ? snapKeyFor(sid, 0, 0, spanW, hero) : '';
       const ck = `${sk}|${e.side}`;
       if (e.camKey !== ck || e.epoch !== epoch) {
         e.camKey = ck;
@@ -225,16 +216,16 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       if (sk && (!cachedSnap || cachedSnap.stale) && !inflightKeys.has(sk) && !retryTimer) {
         inflightKeys.add(sk);
         const key = (nextReqKey++) >>> 0;
-        batchItems.push({ cid: sid, x: camSrc.x, y: camSrc.y, span: spanW, key, hero });
+        batchItems.push({ cid: sid, x: 0, y: 0, span: spanW, key, hero });
         batchMeta.set(key, { sk, sid });
       }
 
       if (!e.painted) {
-        paintFaceBg(e.ctx, e.side, camSrc.x, camSrc.y, fz, spanW);
+        paintFaceBg(e.ctx, e.side, 0, 0, 1, spanW);
         e.painted = true;
         if (!cachedSnap) e.dirty = false; // marked dirty again when its strokes arrive
       }
-      if (e.dirty) waiting.push({ e, camSrc, fz, spanW, strokes: cachedSnap ? cachedSnap.strokes : [], hero });
+      if (e.dirty) waiting.push({ e, spanW, strokes: cachedSnap ? cachedSnap.strokes : [], loaded: Boolean(cachedSnap) || sid == null, hero });
     }
 
     waiting.sort((a, b) => Number(b.hero) - Number(a.hero));
@@ -243,7 +234,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       if (!job) {
         const w = waiting.shift();
         if (!w.e.dirty) continue;
-        startJob(w.e, w.camSrc, w.fz, w.spanW, w.strokes);
+        startJob(w.e, w.spanW, w.strokes, w.loaded);
       }
       if (!stepJob(deadline, clock) || clock() >= deadline) break;
     }
@@ -285,7 +276,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
 
     if (totalBytes > MAX_BYTES) {
       const evict = Array.from(faces.entries())
-        .filter(([k]) => !k.startsWith(`${solidObj.name}:`) || !keep.has(Number(k.split(':')[1])))
+        .filter(([k, e]) => !keep.has(k) && e.lastUsed !== now)
         .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
       for (const [k, e] of evict) {
         if (totalBytes <= MAX_BYTES) break;
@@ -336,7 +327,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
 
   // The finished picture may hold art that must not be seen any more: show plain paper instead.
   function hideUntilRepainted(sid = null) {
-    for (const f of faces.values()) if (sid == null || f.sheetId === sid) f.painted = false;
+    for (const f of faces.values()) if (sid == null || f.sheetId === sid) { f.painted = false; f.full = false; }
   }
 
   function markAllDirty() {
@@ -358,10 +349,11 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
 
   return {
     prepareVisible,
-    get: (fi, solidName = null) => {
-      if (solidName) return faces.get(`${solidName}:${fi}`) || null;
-      for (const [k, v] of faces) if (k.endsWith(`:${fi}`)) return v;
-      return null;
+    // The best picture there is: the big one once it is finished and still in use
+    get(fi, solidName, wantHero = true) {
+      const base = faces.get(`${solidName}:${fi}`) || null;
+      const hero = wantHero ? faces.get(`${solidName}:${fi}:h`) : null;
+      return hero && ((hero.full && hero.painted) || !base) ? hero : base;
     },
     markAllDirty,
     setNsfwFilterEnabled(en) {
@@ -386,7 +378,6 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     freeAll,
     cancelScheduledFree,
     scheduleFreeAfterLanding() { cancelScheduledFree(); freeTimer = setTimeout(() => { freeTimer = 0; freeAll(); }, FREE_MS); },
-    scheduleFree() { cancelScheduledFree(); freeTimer = setTimeout(() => { freeTimer = 0; freeAll(); }, FREE_MS); },
     get totalBytes() { return totalBytes; },
   };
 }

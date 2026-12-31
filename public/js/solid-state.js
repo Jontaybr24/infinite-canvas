@@ -1,20 +1,21 @@
-// Per-solid, per-face sheet mapping, camera memory, and label helpers (zero geometry import on Flat).
+// Which shape and face is open, the sheet behind every face, camera memory and labels (no geometry here).
 
 const SOLIDS_LIST = Object.freeze(['tetrahedron', 'cube', 'octahedron', 'dodecahedron', 'icosahedron']);
 const FACE_COUNTS = Object.freeze({ flat: 1, tetrahedron: 4, cube: 6, octahedron: 8, dodecahedron: 12, icosahedron: 20 });
-const FACE_KEY_RE = /^(tetrahedron|cube|octahedron|dodecahedron|icosahedron)-([1-9][0-9]?)$/;
+const FACE_KEY_RE = /^(tetrahedron|cube|octahedron|dodecahedron|icosahedron)-(front|[1-9][0-9]?)$/;
 
 function faceCount(s) { return FACE_COUNTS[s] || 1; }
+// Every face of a shape has a sheet of its own; only Flat uses the root sheet.
 function faceKey(s, fi) {
-  if (!fi || !FACE_COUNTS[s] || s === 'flat') return null;
-  return fi > 0 && fi < FACE_COUNTS[s] ? `${s}-${fi}` : null;
+  if (!FACE_COUNTS[s] || s === 'flat' || !(fi >= 0 && fi < FACE_COUNTS[s])) return null;
+  return fi === 0 ? `${s}-front` : `${s}-${fi}`;
 }
 function parseFaceKey(raw) {
   if (typeof raw !== 'string') return null;
   const m = raw.match(FACE_KEY_RE);
   if (!m) return null;
-  const f = Number(m[2]);
-  return f >= 1 && f < FACE_COUNTS[m[1]] ? { solid: m[1], face: f } : null;
+  const f = m[2] === 'front' ? 0 : Number(m[2]);
+  return f < FACE_COUNTS[m[1]] ? { solid: m[1], face: f } : null;
 }
 
 const NAMES = { flat: 'Flat', tetrahedron: 'Tetrahedron', cube: 'Cube', octahedron: 'Octahedron', dodecahedron: 'Dodecahedron', icosahedron: 'Icosahedron' };
@@ -23,7 +24,7 @@ export const formatFaceLabel = (s, fi) => (!s || s === 'flat' ? '' : (!fi ? `${s
 export function formatFaceKeyLabel(key) {
   if (typeof key === 'string' && key.endsWith('-space')) return `${solidDisplayName(key.slice(0, -6))} · In the Air`;
   const p = key ? parseFaceKey(key) : null;
-  return p ? formatFaceLabel(p.solid, p.face) : 'Origin';
+  return p ? formatFaceLabel(p.solid, p.face) : 'Flat';
 }
 
 export function parseSolidFromSearch(search) {
@@ -42,7 +43,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
   let solid = SOLIDS_LIST.includes(initial.solid) ? initial.solid : 'flat';
   let faceIndex = solid === 'flat' ? 0 : Math.max(0, Math.min(faceCount(solid) - 1, initial.face || 0));
   const sheetMap = new Map(), cameras = new Map();
-  const keyFor = (s, f) => (!s || s === 'flat' || !f ? 'origin' : (faceKey(s, f) || 'origin'));
+  const keyFor = (s, f) => faceKey(s, f) || 'flat';
 
   function setRootCanvas(canvas) {
     const next = canvas ? canvas.id : null;
@@ -58,10 +59,14 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     cameras.set(keyFor(s, f), { x: c.x, y: c.y, z: c.z });
   }
   const getSavedCamera = (s, f) => cameras.get(keyFor(s, f)) || { x: 0, y: 0, z: 0 };
-  const hasSavedCamera = (s, f) => cameras.has(keyFor(s, f));
   const activeFaceKey = () => (solid === 'flat' ? null : faceKey(solid, faceIndex));
-  const sheetIdFor = (s, f) => (rootId == null ? null : (!s || s === 'flat' || !f ? rootId : (sheetMap.get(faceKey(s, f)) ?? null)));
-  const spaceSheetId = () => sheetMap.get(`${solid}-space`) ?? null; // marks of the 3D brush
+  const sheetIdFor = (s, f) => (rootId == null ? null : (!s || s === 'flat' ? rootId : (sheetMap.get(faceKey(s, f)) ?? null)));
+  const spaceSheetId = (s = solid) => sheetMap.get(`${s}-space`) ?? null; // marks of the 3D brush
+  function placeOf(sheetId) {
+    if (sheetId === rootId) return { solid: 'flat', face: 0 };
+    for (const [key, id] of sheetMap) if (id === sheetId) return parseFaceKey(key);
+    return null;
+  }
   const activeSheetId = () => sheetIdFor(solid, faceIndex);
 
   function setSolid(nextSolid, cam, targetFace = 0) {
@@ -73,15 +78,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     if (cam && prevK !== nextK) { const sv = getSavedCamera(solid, faceIndex); cam.setView(sv.x, sv.y, sv.z); }
     return prevK !== nextK;
   }
-  function setFace(nf, cam) {
-    if (solid === 'flat') return false;
-    const cl = Math.max(0, Math.min(faceCount(solid) - 1, nf));
-    if (cl === faceIndex) return false;
-    if (cam) saveCamera(cam, solid, faceIndex);
-    faceIndex = cl;
-    if (cam) { const sv = getSavedCamera(solid, faceIndex); cam.setView(sv.x, sv.y, sv.z); }
-    return true;
-  }
+  const setFace = (nf, cam) => (solid === 'flat' ? false : setSolid(solid, cam, nf));
 
   return {
     get rootId() { return rootId; },
@@ -89,7 +86,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     get faceIndex() { return faceIndex; },
     setRootCanvas,
     registerSheet(face, id) { if (face && Number.isInteger(id)) sheetMap.set(face, id); },
-    saveCamera, getSavedCamera, hasSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, spaceSheetId, setSolid, setFace,
+    saveCamera, getSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, spaceSheetId, placeOf, setSolid, setFace,
     isForActiveSheet(cid) { return cid == null ? true : (activeSheetId() != null && cid === activeSheetId()); },
     getFaceLabel: () => formatFaceLabel(solid, faceIndex),
     getShareSolid: () => (solid === 'flat' ? null : solid),

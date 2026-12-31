@@ -1,5 +1,6 @@
 // Dynamic non-overlapping HUD layout metrics (--hud-top-h / --hud-bottom-h) and popover mutual exclusion.
 
+export const LAYOUT_EVENT = 'ic:hud-layout';
 const POPOVER_EVENT = 'ic:popover-open';
 
 export function notifyPopoverOpen(id) {
@@ -41,6 +42,7 @@ export function initHudLayout() {
     }
     root.style.setProperty('--hud-top-h', `${topH}px`);
     root.style.setProperty('--hud-bottom-h', `${Math.max(16, bottomH)}px`);
+    window.dispatchEvent(new Event(LAYOUT_EVENT));
   }
 
   function schedule() {

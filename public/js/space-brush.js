@@ -1,10 +1,12 @@
-// The 3D brush: paints in the air of the fly view, on a plane that faces the painter. The plane goes
-// through the point the camera turns around, or through the mark the stroke starts on, so new marks join
-// old ones. Scrolling (or the Z-Axis tool) while painting pushes the line away or pulls it closer.
+// The 3D brush: paints in the air around a shape. The tip moves sideways and up; with Shift it moves
+// sideways and into the depth, with Ctrl up and into the depth. Without a depth of its own a stroke that
+// starts on a mark joins it. A line through the tip to the two nearest nested copies of the shape shows
+// where in space it is. Scrolling (or the Z-Axis tool) while painting pushes the line deeper.
 
 import { encodePoints, encodeSteps, toBase64 } from '../shared/codec.js';
 import { spaceKey } from '../shared/solids.js';
-import { SPACE_UNIT, spaceToPlane, viewBasis } from '../shared/space-math.js';
+import { FACE_UNIT, bodyOf, nearestLevels } from '../shared/space-layout.js';
+import { SPACE_UNIT, planeToSpace, viewBasis } from '../shared/space-math.js';
 import { fitPointsToByteBudget } from './input.js';
 import { createPenPressure } from './pen-pressure.js';
 import { makeSpaceMark } from './space-layer.js';
@@ -15,7 +17,8 @@ const MAX_MS = 59_000;
 const MAX_BYTES = 7900; // points and depths together
 const JOIN_PX = 9;
 const JOIN_TOUCH_PX = 16;
-const DEEPEN_PER_SEC = 0.9;
+const DEEPEN_PX_PER_SEC = 240;
+const MAX_DEPTH = FACE_UNIT * 8;
 const GLIDE_MS = 70; // scroll steps are spread out, so the line bends instead of making stairs
 const ZOOM_MIN = 2 ** -10.95;
 const ZOOM_MAX = 2 ** 11.9;
@@ -81,46 +84,63 @@ export function packStroke(meta, pts, solid) {
   };
 }
 
-export function createSpaceBrush({ getView, getMarks, getSolid, host, onChange }) {
+const INNER = '#22d3ee';
+const OUTER = '#c084fc';
+
+// Which two directions a pointer moves the tip in
+export const planeFor = (e, plane) => (e.shiftKey ? 'xz' : e.ctrlKey || e.metaKey ? 'yz' : plane);
+
+// `getFrame()` says where the shape is: { name, cx, cy, px, q, M, camera } (px = pixels per face unit).
+export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
   const pressure = createPenPressure();
+  let plane = 'xy';
+  let tip = null; // { sx, sy, d }: on the screen, and canvas units into it from the middle of the shape
+  let depth = 0; // stays from stroke to stroke
+  let ownDepth = false; // chosen by hand, so strokes do not jump to the marks they start on
+  let last = null; // last pointer spot
   let pts = null; // { x, y, p, z } on the plane of `meta.view`
   let meta = null;
-  let vz = 0; // distance of the brush from the camera
-  let last = null; // last screen spot
-  let tickAt = 0;
   let owed = 0; // depth from scrolling that still has to be given to the line
+  let tickAt = 0;
 
-  function place(sx, sy, p) {
-    const v = getView();
-    const k = vz / v.fLen;
-    const at = spaceToPlane(meta.M, v.pos); // the camera may fly on while painting
-    return {
-      x: (at[0] + (sx - v.halfW) * k) * SPACE_UNIT,
-      y: (at[1] + (sy - v.halfH) * k) * SPACE_UNIT,
-      z: (at[2] + vz) * SPACE_UNIT - meta.view.d,
-      p,
-    };
+  const setDepth = (d) => { depth = Math.max(-MAX_DEPTH, Math.min(MAX_DEPTH, d)); if (tip) tip.d = depth; };
+
+  // Moves the tip along with the pointer in the two directions of a plane.
+  function follow(sx, sy, way) {
+    const { px } = getFrame();
+    const dx = last ? sx - last.sx : 0, dy = last ? sy - last.sy : 0;
+    last = { sx, sy };
+    if (!tip) tip = { sx, sy, d: depth };
+    if (way === 'xy') { tip.sx += dx; tip.sy += dy; return; }
+    ownDepth = true;
+    if (way === 'xz') { tip.sx += dx; setDepth(depth - (dy / px) * FACE_UNIT); }
+    else { tip.sy += dy; setDepth(depth + (dx / px) * FACE_UNIT); }
   }
 
-  function push(sx, sy, p, minPx) {
-    const next = place(sx, sy, p);
+  function push(p, minPx) {
+    const { cx, cy } = getFrame();
+    const next = { x: (tip.sx - cx) / meta.zoom, y: (tip.sy - cy) / meta.zoom, z: tip.d - meta.view.d, p };
     const prev = pts[pts.length - 1];
     if (prev && Math.hypot(next.x - prev.x, next.y - prev.y, next.z - prev.z) * meta.zoom < minPx) return;
     pts.push(next);
   }
 
   function begin(e, sx, sy) {
-    const v = getView();
-    const style = host.getToolState();
-    const joined = marksAt(getMarks(), sx, sy, v, e.pointerType === 'touch' ? JOIN_TOUCH_PX : JOIN_PX)[0];
-    vz = joined ? Math.max(v.near * 2, joined.z) : v.camDist;
-    const zoom = v.fLen / (SPACE_UNIT * vz);
+    const f = getFrame();
+    const zoom = f.px / FACE_UNIT;
     if (zoom < ZOOM_MIN || zoom > ZOOM_MAX) {
       host.toast(zoom < ZOOM_MIN ? 'Zoom in a bit to paint here.' : 'Zoom out a bit to paint here.');
       return false;
     }
-    const r = v.q.map((n) => Number(n.toFixed(10)));
-    const M = viewBasis({ r });
+    const held = planeFor(e, 'xy') !== 'xy';
+    if (!held || !tip) tip = { sx, sy, d: depth };
+    last = { sx, sy };
+    if (!ownDepth) {
+      const joined = marksAt(getMarks(), tip.sx, tip.sy, f.camera, e.pointerType === 'touch' ? JOIN_TOUCH_PX : JOIN_PX)[0];
+      setDepth(joined ? (joined.z - f.camera.camDist) * SPACE_UNIT : 0);
+    }
+    const style = host.getToolState();
+    const r = f.q.map((n) => Number(n.toFixed(10)));
     meta = {
       brush: style.brush,
       color: style.color,
@@ -129,15 +149,14 @@ export function createSpaceBrush({ getView, getMarks, getSolid, host, onChange }
       seed: crypto.getRandomValues(new Uint32Array(1))[0],
       startedAt: Date.now(),
       zoom,
-      M,
-      view: { r, d: (spaceToPlane(M, v.pos)[2] + vz) * SPACE_UNIT },
+      view: { r, d: depth },
+      name: f.name,
     };
     pressure.reset();
     pts = [];
-    last = { sx, sy };
     owed = 0;
     tickAt = performance.now();
-    push(sx, sy, pressure.read(e, sx, sy, tickAt), 0);
+    push(pressure.read(e, sx, sy, tickAt), 0);
     onChange();
     return true;
   }
@@ -148,19 +167,18 @@ export function createSpaceBrush({ getView, getMarks, getSolid, host, onChange }
     const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
     for (const ce of list.length > 0 ? list : [e]) {
       const { sx, sy } = toLocal(ce);
-      last = { sx, sy };
-      push(sx, sy, pressure.read(ce, sx, sy, now), 0.7);
+      follow(sx, sy, planeFor(e, plane));
+      push(pressure.read(ce, sx, sy, now), 0.7);
       if (pts.length >= MAX_POINTS) { finish(); return; }
     }
     if (Date.now() - meta.startedAt > MAX_MS) { finish(); return; }
     onChange();
   }
 
-  function deepen(amount) {
-    if (!pts) return;
-    const v = getView();
-    vz = Math.max(v.near * 3, Math.min(v.camDist * 60, vz * Math.exp(amount)));
-    push(last.sx, last.sy, pts[pts.length - 1].p, 0.7);
+  function deepen(pixels) {
+    ownDepth = true;
+    setDepth(depth + pixels / meta.zoom);
+    push(pts[pts.length - 1].p, 0.7);
     if (pts.length >= MAX_POINTS) finish();
     else onChange();
   }
@@ -169,7 +187,7 @@ export function createSpaceBrush({ getView, getMarks, getSolid, host, onChange }
     const done = pts;
     const m = meta;
     cancel();
-    if (done && done.length > 0) host.onStroke(packStroke(m, done, getSolid()));
+    if (done && done.length > 0) host.onStroke(packStroke(m, done, m.name));
   }
 
   function cancel() {
@@ -180,26 +198,38 @@ export function createSpaceBrush({ getView, getMarks, getSolid, host, onChange }
 
   return {
     get painting() { return Boolean(pts); },
+    get plane() { return plane; },
+    get depth() { return depth; },
+    get tip() { return tip; },
+    setPlane(next) { plane = next; onChange(); },
+    resetDepth() { setDepth(0); ownDepth = false; onChange(); },
     begin,
     move,
-    scroll(amount) { owed += amount; onChange(); },
     finish,
     cancel,
+    // Without a button pressed the tip sits under the pointer, unless a key moves it into the depth.
+    hover(e, sx, sy) {
+      if (pts) return;
+      const way = planeFor(e, 'xy');
+      if (way === 'xy') { tip = { sx, sy, d: depth }; last = { sx, sy }; } else follow(sx, sy, way);
+      onChange();
+    },
+    leave() { if (!pts && tip) { tip = last = null; onChange(); } },
+    scroll(pixels) { owed += pixels; onChange(); },
     // The Z-Axis tool deepens the line by itself; returns true while it needs more frames.
     tick(now) {
       const dir = pts ? host.zAxis() : 'off';
       const dt = Math.min(0.05, (now - tickAt) / 1000);
       tickAt = now;
       if (!pts) return false;
-      if (Math.abs(owed) > 0.002) {
+      if (Math.abs(owed) > 0.5) {
         const step = owed * (1 - Math.exp((-dt * 1000) / GLIDE_MS));
         owed -= step;
         if (step !== 0) deepen(step);
         return Boolean(pts);
       }
-      if (dir === 'off') { push(last.sx, last.sy, pts[pts.length - 1].p, 0.7); return false; } // flying on
-      if (dt <= 0) return true;
-      deepen((dir === 'in' ? 1 : -1) * DEEPEN_PER_SEC * dt);
+      if (dir === 'off') return false;
+      if (dt > 0) deepen((dir === 'in' ? 1 : -1) * DEEPEN_PX_PER_SEC * dt);
       return Boolean(pts);
     },
     // The unfinished mark, for painting.
@@ -209,6 +239,38 @@ export function createSpaceBrush({ getView, getMarks, getSolid, host, onChange }
       return makeSpaceMark(
         { ...meta, id: 'live', q: 1 / (8 * meta.zoom) }, pts, deep ? pts.map((p) => p.z) : null,
       );
+    },
+    // The two nearest nested copies of the shape, and the line that ties the tip to them.
+    paintGuide(ctx, f, paintLevel) {
+      if (!tip) return;
+      const at = planeToSpace(f.M, (tip.sx - f.cx) / f.px, (tip.sy - f.cy) / f.px, tip.d / FACE_UNIT);
+      const near = nearestLevels(bodyOf(f.name), at);
+      if (!near) return;
+      const onScreen = (p) => [f.cx + (f.M[0] * p[0] + f.M[1] * p[1] + f.M[2] * p[2]) * f.px, f.cy + (f.M[3] * p[0] + f.M[4] * p[1] + f.M[5] * p[2]) * f.px];
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = 0.55;
+      paintLevel(ctx, f.name, f.M, f.px, f.cx, f.cy, near.inner, INNER, 1.2);
+      paintLevel(ctx, f.name, f.M, f.px, f.cx, f.cy, near.outer, OUTER, 1.2);
+      ctx.globalAlpha = 1;
+      const [x0, y0] = onScreen(near.from);
+      const [x1, y1] = onScreen(near.to);
+      for (const [color, width] of [['rgba(6, 8, 20, 0.75)', 4.5], ['#f8fafc', 1.6]]) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+      }
+      for (const [x, y, color, r] of [[x0, y0, INNER, 4], [x1, y1, OUTER, 4], [tip.sx, tip.sy, '#ffffff', 2.5]]) {
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, 7);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#060814';
+        ctx.stroke();
+      }
     },
   };
 }

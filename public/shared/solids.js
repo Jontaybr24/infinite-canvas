@@ -103,10 +103,6 @@ export function parseSpaceKey(key) {
 }
 
 export const faceInradiusPx = (vw, vh) => 0.5 * Math.hypot(vw, vh) + 2;
-export function fitScale(solidName, vw, vh) {
-  const s = typeof solidName === 'string' ? getSolid(solidName) : solidName;
-  return s ? (0.46 * Math.min(vw, vh)) / (faceInradiusPx(vw, vh) * s.radius) : 1;
-}
 export const landingMatrix = ({ U, V, n }) => [U[0], U[1], U[2], V[0], V[1], V[2], -n[0], -n[1], -n[2]];
 export const matMulVec = (M, v) => [M[0] * v[0] + M[1] * v[1] + M[2] * v[2], M[3] * v[0] + M[4] * v[1] + M[5] * v[2], M[6] * v[0] + M[7] * v[1] + M[8] * v[2]];
 export const quatNorm = (q) => { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; };
@@ -141,24 +137,6 @@ export function quatSlerp(a, b, t) {
   if (d > 0.999995) return quatNorm([a[0] + (bx - a[0]) * t, a[1] + (by - a[1]) * t, a[2] + (bz - a[2]) * t, a[3] + (bw - a[3]) * t]);
   const th = Math.acos(Math.min(1, d)), st = Math.sin(th), w0 = Math.sin((1 - t) * th) / st, w1 = Math.sin(t * th) / st;
   return quatNorm([a[0] * w0 + bx * w1, a[1] * w0 + by * w1, a[2] * w0 + bz * w1, a[3] * w0 + bw * w1]);
-}
-export function faceTransform(face, M, k, vw, vh) {
-  const r = faceInradiusPx(vw, vh), mu = matMulVec(M, face.U), mv = matMulVec(M, face.V), mc = matMulVec(M, face.c);
-  return { a: k * mu[0], b: k * mu[1], c: k * mv[0], d: k * mv[1], e: vw * 0.5 + k * r * mc[0], f: vh * 0.5 + k * r * mc[1] };
-}
-export function flatViewportTransform(face, M, k, vw, vh) {
-  const t = faceTransform(face, M, k, vw, vh), cx = vw * 0.5, cy = vh * 0.5;
-  return { a: t.a, b: t.b, c: t.c, d: t.d, e: t.e - t.a * cx - t.c * cy, f: t.f - t.b * cx - t.d * cy };
-}
-export function faceToScreen(u, v, face, M, k, vw, vh) {
-  const t = faceTransform(face, M, k, vw, vh);
-  return { x: t.a * u + t.c * v + t.e, y: t.b * u + t.d * v + t.f };
-}
-export function screenToFace(sx, sy, face, M, k, vw, vh) {
-  const t = faceTransform(face, M, k, vw, vh), det = t.a * t.d - t.b * t.c;
-  if (Math.abs(det) < 1e-12) return null;
-  const dx = sx - t.e, dy = sy - t.f;
-  return { u: (t.d * dx - t.c * dy) / det, v: (-t.b * dx + t.a * dy) / det };
 }
 export function pointInPoly(u, v, poly, scale = 1) {
   let inside = false;

@@ -8,43 +8,18 @@ import { createDepthHud } from './depth-echoes.js';
 import { bindNsfwToggle } from './safe-mode.js';
 import { initHudLayout, notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 import { createTimeBar } from './time-bar.js';
-import { createSolidState, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
+import { createNavBar } from './nav-bar.js';
+import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
 import { createVisitGate } from './visit-gate.js';
 import { createAccountHud } from './account-hud.js';
 import { initPwa } from './pwa.js';
 import { connectEvents, fetchCanvas } from './net.js';
-
-let solidPickerMod = null;
-let solidPickerPromise = null;
-function loadSolidPicker() {
-  if (!solidPickerPromise) {
-    solidPickerPromise = import('./solid-picker.js').then((m) => { solidPickerMod = m; return m; });
-  }
-  return solidPickerPromise;
-}
-
-function makeFlatSolidSvg(size = 15) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.8');
-  svg.setAttribute('aria-hidden', 'true');
-  const r = document.createElementNS(ns, 'rect');
-  r.setAttribute('x', '4'); r.setAttribute('y', '4'); r.setAttribute('width', '16'); r.setAttribute('height', '16'); r.setAttribute('rx', '2');
-  svg.appendChild(r);
-  return svg;
-}
 
 const stageEl = document.getElementById('stage');
 const titleEl = document.getElementById('viewer-title');
 const coordsWrap = document.getElementById('coords-wrap');
 const emptyEl = document.getElementById('empty-state');
 const topNav = document.querySelector('.top-nav');
-const galleryLink = document.getElementById('gallery-link');
 const liveLink = document.getElementById('live-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
 const timeBarWrap = document.getElementById('time-bar-wrap');
@@ -67,82 +42,19 @@ const renderer = createRenderer(stageEl, camera);
 let solidCtrl = null;
 let contribPanel = null;
 let accountHud = null;
-let shapeBtn = null;
-let shapePop = null;
-let shapeOpen = false;
 const faceChangeListeners = [];
 const liftedListeners = [];
 
-function syncShapeBtn() {
-  if (!shapeBtn) return;
-  shapeBtn.textContent = '';
-  const lbl = document.createElement('span');
-  lbl.className = 'shape-btn-lbl';
-  lbl.textContent = solidDisplayName(solidState.solid);
-  const svg = solidPickerMod ? solidPickerMod.makeSolidSvg(solidState.solid, 15) : makeFlatSolidSvg(15);
-  shapeBtn.append(svg, lbl);
-  if (!solidPickerMod && solidState.solid !== 'flat') {
-    loadSolidPicker().then(() => syncShapeBtn()).catch(() => {});
-  }
-  shapeBtn.classList.toggle('active', shapeOpen || solidState.solid !== 'flat');
-  shapeBtn.setAttribute('aria-expanded', String(shapeOpen));
-}
+const spinShape = () => ensureSolidController().then((c) => c.spin());
+const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
+const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onSpin: spinShape, onShapes: showAllShapes });
+const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
-function closeShapePop() {
-  shapeOpen = false;
-  if (shapePop) shapePop.classList.add('hidden');
-  syncShapeBtn();
-}
-
-async function renderShapePop() {
-  if (!shapePop) return;
-  const mod = await loadSolidPicker();
-  if (!shapeOpen) return;
-  mod.renderSolidPickerPanel(shapePop, {
-    solid: solidState.solid,
-    faceIndex: solidState.faceIndex,
-    onSelectSolid(nextSolid) {
-      closeShapePop();
-      ensureSolidController().then((c) => c.selectSolid(nextSolid, 0));
-    },
-    onSelectFace(nextFace) {
-      closeShapePop();
-      ensureSolidController().then((c) => c.snapToFace(nextFace));
-    },
-    onTurn: solidState.solid !== 'flat'
-      ? () => { closeShapePop(); ensureSolidController().then((c) => c.toggleLiftOrLand()); }
-      : null,
-    onFreeRoam: () => { closeShapePop(); ensureSolidController().then((c) => c.toggleFreeRoam()); },
-  });
-}
-
-function toggleShapePop() {
-  if (!shapePop) return;
-  if (shapeOpen) { closeShapePop(); return; }
-  shapeOpen = true;
-  notifyPopoverOpen('viewer-shape');
-  renderShapePop();
-  shapePop.classList.remove('hidden');
-  syncShapeBtn();
-}
-onOtherPopoverOpen('viewer-shape', () => { if (shapeOpen) closeShapePop(); });
-
-if (topNav) {
-  shapeBtn = document.createElement('button');
-  shapeBtn.type = 'button';
-  shapeBtn.className = 'nav-link nav-toggle ui-adaptive viewer-shape-btn';
-  shapeBtn.setAttribute('aria-label', 'Choose canvas shape');
-  shapeBtn.title = 'Canvas shape (T)';
-  shapeBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleShapePop(); });
-  topNav.insertBefore(shapeBtn, topNav.firstChild);
-
-  shapePop = document.createElement('div');
-  shapePop.className = 'popover ui-adaptive viewer-shape-pop hidden';
-  document.body.appendChild(shapePop);
-  document.addEventListener('pointerdown', (e) => {
-    if (shapeOpen && !shapePop.contains(e.target) && !shapeBtn.contains(e.target)) closeShapePop();
-  });
-  syncShapeBtn();
+function placeLabel() {
+  const place = solidCtrl && solidCtrl.place;
+  if (place && !place.solid) return 'All Shapes';
+  const { solid, face } = place || { solid: solidState.solid, face: solidState.faceIndex };
+  return formatFaceLabel(solid, face) || solidDisplayName(solid);
 }
 
 let nsfwCtl = null;
@@ -170,7 +82,7 @@ if (visitGate) {
       return {
         canvasId,
         solid: solidState.solid,
-        face: solidCtrl ? solidCtrl.getShareFace() : solidState.faceIndex,
+        face: solidState.faceIndex,
         x: c.x,
         y: c.y,
         z: c.z,
@@ -187,9 +99,9 @@ const coordsHud = coordsWrap
     getFaceInfo: () => ({
       solid: solidState.solid,
       face: solidState.faceIndex,
-      label: solidState.getFaceLabel(),
+      label: placeLabel(),
       shareSolid: solidState.getShareSolid(),
-      shareFace: solidCtrl ? solidCtrl.getShareFace() : solidState.getShareFace(),
+      shareFace: solidState.getShareFace(),
     }),
   })
   : null;
@@ -212,8 +124,6 @@ const timeBar = timeBarWrap
 
 function syncActiveFace(announce = false) {
   renderer.setCanvasId(solidState.activeSheetId());
-  syncShapeBtn();
-  if (shapeOpen) renderShapePop();
   if (coordsHud) {
     coordsHud.sync();
     if (announce) coordsHud.announceFace();
@@ -233,6 +143,11 @@ function ensureSolidController() {
         renderer,
         solidState,
         onLiftedChange() {
+          navBar.setVisible(!inSpace());
+          for (const fn of liftedListeners) fn();
+          updateContrast();
+        },
+        onSync() {
           for (const fn of liftedListeners) fn();
           if (coordsHud) coordsHud.sync();
         },
@@ -248,21 +163,18 @@ function ensureSolidController() {
   }
   return solidCtrlPromise;
 }
-if (initialSolid.solid !== 'flat') ensureSolidController();
 
 function updateContrast() {
   const { vw, vh } = renderer.size;
-  const darkLeft = renderer.sampleLuminance(80, 30) < 0.45;
-  const darkRight = renderer.sampleLuminance(Math.max(0, vw - 60), 30) < 0.45;
-  const darkBottom = renderer.sampleLuminance(vw * 0.5, Math.max(0, vh - 40)) < 0.45;
+  const isDark = (x, y) => inSpace() || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
+  const darkLeft = isDark(80, 30);
+  const darkRight = isDark(vw - 60, 30);
+  const darkBottom = isDark(vw * 0.5, vh - 40);
+  navBar.updateContrast(isDark(vw - 36, vh * 0.5));
   if (titleEl) titleEl.classList.toggle('on-dark', darkLeft);
   if (coordsHud) coordsHud.updateContrast(darkLeft);
   if (depthHud) depthHud.updateContrast(darkLeft);
   if (timeBar) timeBar.updateContrast(darkBottom);
-  if (shapeBtn) shapeBtn.classList.toggle('on-dark', darkRight);
-  if (shapePop) shapePop.classList.toggle('on-dark', darkRight);
-  if (solidCtrl) solidCtrl.updateContrast(darkBottom);
-  if (galleryLink) galleryLink.classList.toggle('on-dark', darkRight);
   if (liveLink) liveLink.classList.toggle('on-dark', darkRight);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkRight);
   if (contribBtn) contribBtn.classList.toggle('on-dark', darkRight);
@@ -272,16 +184,12 @@ function updateContrast() {
 
 renderer.setContrastHandler(updateContrast);
 
-createInput(stageEl, camera, renderer, {
+const input = createInput(stageEl, camera, renderer, {
   readOnly: true,
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
-  onToggleTurn: () => {
-    if (solidState.solid === 'flat') toggleShapePop();
-    else ensureSolidController().then((c) => c.toggleLiftOrLand());
-  },
-  onToggleFreeRoam: () => {
-    ensureSolidController().then((c) => c.toggleFreeRoam());
-  },
+  onSpin: spinShape,
+  onAllShapes: showAllShapes,
+  onZoomOutPastEnd: showAllShapes,
   onCameraChange() {
     if (coordsHud) coordsHud.sync();
   },
@@ -294,8 +202,7 @@ async function jumpTo({ x, y, z, solid, face, view, bbox }) {
   const targetSolid = solid || 'flat';
   const targetFace = targetSolid === 'flat' ? 0 : (face || 0);
   if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace || (solidCtrl && solidCtrl.isLifted)) {
-    const c = await ensureSolidController();
-    await c.selectSolid(targetSolid, targetFace);
+    await (await ensureSolidController()).openFace(targetSolid, targetFace);
   }
   camera.setView(x, y, z);
   solidState.saveCamera(camera);
@@ -362,7 +269,7 @@ async function init() {
     if (contribClose) contribClose.addEventListener('click', () => setContribOpen(false));
     if (new URLSearchParams(window.location.search).get('contributors') === '1') setContribOpen(true);
   }
-  syncShapeBtn();
+  navBar.setVisible(!inSpace());
   if (coordsHud) coordsHud.sync();
   updateContrast();
 
@@ -423,6 +330,7 @@ async function init() {
 
 window.addEventListener('resize', () => {
   renderer.resize();
+  if (solidCtrl) solidCtrl.resize();
   updateContrast();
 });
 
