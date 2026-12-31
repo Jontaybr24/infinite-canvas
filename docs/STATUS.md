@@ -99,6 +99,10 @@
   - Anybody can report a drawing; moderators get a Reports tab and a bar over the canvas (approve, deny, hide, mark safe, X to close). Lists stay where they are after an answer.
   - Changed on the owner's wish, so tests for the old behavior were rewritten: `test/space-view.test.js` (free turning in the dark space became the volume; the depth of the 3D brush is a part of the wall distance).
   - `scripts/e2e.mjs`: about 60 checks in a real browser (drawing, volume, leaving, reports and moderation, pages, phone).
+- v1.2.1 (by Claude Opus 5.6, after two independent second reviews of v1.2.0; do not run v1.2.0 in public):
+  - Safe Mode: words by several people are no longer looked for on crowded spots (a line touching lines of more than 8 others). Before, the scan could take minutes and each undo there seconds.
+  - Volume: strokes of others landed on the wrong face after leaving Free through All Shapes; 3D marks stayed behind when X, Y, Z was typed in; memory of the walls is really bounded now (65 MB); sorting and unpacking are split over frames; trackpad scrolling pans.
+  - Reports: an answer of a signed-out moderator stays open, unseen marks cannot be answered, a deleted drawing brought back within an hour keeps its report.
 - v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining
@@ -124,6 +128,8 @@
 - Per owner direction (`v0.9.2`–`v1.0.0`), expanded zoom range symmetrically to `2^-12..2^12` (`-11..+11` draw range), kept `public/shared/background.js` untouched, added 3D Turning Solids (`BLUEPRINT-3D.md`), anonymous drawing stats, Gallery Contributors, Master fresh-visit posts & `/whats-new`, 18+ prompt, PWA install support, optional user accounts/bookmarks/artwork credit, and unified flowing ASCII infinity sign-in screens.
 
 ## Known Problems
+- **Reports:** the list shows the oldest 200 open ones; clearing cookies lets one network raise a count (at most 30 reports an hour per network).
+- **Volume:** it repaints while it waits for the server, which costs battery offline.
 - **Speed measured without a graphics card only:** a headless Chrome now covers screenshots, layout at six sizes, and frame times (turning solids 17 ms median, worst 33 ms; free roam 17 ms median, 33 ms fully zoomed out). Real phones have not been measured.
 - **Safe Mode misses some handwriting:** on 2,574 rude words in eleven made-up hands (the ones it was tuned on) 97% are caught and 0.1% of 3,476 harmless words are hidden; before v1.1.1 it was 60% and 1.5%. Weakest is joined-up cursive. On "Opus's Playspace" (real strokes, 5,823 harmless drawings) 32 harmless ones are hidden, 404 before v1.1.1; of 176 swear words in many hands and tricks 93 are found (SH17H3AD, "HOLY SH*T" in brackets, 7he, S-H-I-T in a bubble and the like are missed). A rude word at the end of a longer harmless one is hidden when another person wrote the beginning ("CL" + "ASS").
 - **Safe Mode knows few pictures:** explicit shapes, hate symbols and splattered blood. Severed limbs, joints, pills and other drug pictures look too much like harmless drawings to a program, so they stay visible until somebody reports them or a moderator hides them. Drug names are hidden as words.
