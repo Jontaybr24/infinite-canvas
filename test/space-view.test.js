@@ -367,7 +367,8 @@ test('the volume in between: Free picked while it turns, the canvas moved by som
     camera.setView(700, -200, 1);
     page.frame();
     const { at } = view.frame();
-    const { U, V } = getShape('cube').faces[3];
+    // (one X and Y is one place in the volume, whichever face is in front: the first face says which)
+    const { U, V } = getShape('cube').faces[0];
     const M = quatToMat(view.turn);
     const p = [0, 1, 2].map((k) => U[k] * 700 - V[k] * 200);
     assert.ok(Math.hypot(...matMulVec(M, p).map((v, i) => v - [at.x, at.y, at.d][i])) < 1e-6);

@@ -93,7 +93,7 @@ export function createVolumeScene({ dives, isHidden }) {
   }
 
   return {
-    // `sets(face)` -> [{ set, alpha }] pictures of a face; `inside` = { behind(ctx), front(ctx), over(ctx) }
+    // `sets(face)` -> [{ set, alpha }] pictures of a face; `inside` = { marks(ctx), over(ctx) }
     paint(ctx, look, { dpr, now, sets, cover = null, inside = null, lit = -1 }) {
       const { name, M, wall, cx, cy, open, dark } = look;
       const shape = getShape(name);
@@ -137,7 +137,6 @@ export function createVolumeScene({ dives, isHidden }) {
       };
 
       for (const f of faces) if (f.at.facing <= 0) paintFace(f);
-      if (inside && inside.behind) inside.behind(ctx);
       if (open > 0.02) {
         ctx.globalAlpha = open * (dark ? 0.32 : 0.26);
         paintLevel(ctx, name, M, wall, cx, cy, 0.5, dark ? '#c4b5fd' : '#7c5cd6', 1);
@@ -145,7 +144,7 @@ export function createVolumeScene({ dives, isHidden }) {
         ctx.globalAlpha = 1;
       }
       for (const f of faces) if (f.at.facing > 0) paintFace(f);
-      if (inside && inside.front) inside.front(ctx);
+      if (inside && inside.marks) inside.marks(ctx); // after the walls, or a painted wall would hide them from some sides
       if (inside && inside.over) inside.over(ctx);
       return more;
     },
