@@ -20,6 +20,7 @@ const IN_USE_MS = 150; // looked at so recently that it is still needed
 const PER_CHECK = 12;
 const SORT_CHECK = 64;
 const RETRY_MS = 1200;
+const ASK_MS = 150; // a view that races past asks the server no more often than this
 
 function outlineOf(s, x, y) {
   const rel = s._relPts;
@@ -56,8 +57,8 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
     && set.scale * 2 ** (set.z - at.z) >= at.scale * 0.62;
   // Not what is needed any more, but closer than the old picture: made to the end, or a long move would show
   // nothing new until it is over, and ask the server for every bit of the way.
-  const helps = (set, sid, at) => set && set.sid === sid && !set.stale && Math.abs(set.z - at.z) <= 1.5
-    && Math.hypot(set.x - at.x, set.y - at.y) <= at.half && set.half * 2 ** (set.z - at.z) >= at.half * 0.92;
+  const near = (set, at) => Math.abs(set.z - at.z) <= 1.5 && Math.hypot(set.x - at.x, set.y - at.y) <= at.half;
+  const helps = (set, sid, at) => set && set.sid === sid && !set.stale && near(set, at) && set.half * 2 ** (set.z - at.z) >= at.half * 0.92;
   const spanOf = (name, face, at) => Math.min(at.crop, at.half * SPARE * getShape(name).faces[face].poly.reduce((m, [u, v]) => Math.max(m, Math.abs(u), Math.abs(v)), 1));
   const covers = (data, at, span) => Math.abs(data.z - at.z) <= Z_STEP && data.half - Math.max(Math.abs(data.x - at.x), Math.abs(data.y - at.y)) >= span * 0.86;
 
@@ -66,7 +67,7 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
     free(entry.next);
     const span = spanOf(name, face, at);
     const data = old && old.data && old.sid === sid && !old.data.stale && (old.data.fine || !at.fine) && covers(old.data, at, span) ? old.data : null;
-    entry.next = { ...at, sid, name, face, span, data, sheets: null, made: 0, read: 0, stale: false };
+    entry.next = { ...at, sid, name, face, span, data, sheets: null, made: 0, read: 0, askedAt: -Infinity, stale: false };
     if (!data && sid == null) entry.next.data = dataOf(entry.next, []);
     return entry.next;
   }
@@ -79,6 +80,7 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
       const key = asked++;
       byKey.set(key, set);
       set.loading = true;
+      set.askedAt = performance.now();
       set.late = [];
       return { cid: set.sid, x: set.x, y: set.y, span: set.span * 2, key, hero: set.fine };
     });
@@ -229,6 +231,8 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
         entry.used = now;
         const sid = solidState.sheetIdFor(name, face);
         if (fits(entry.shown, sid, at, face === fine)) { free(entry.next); entry.next = null; continue; }
+        const { next } = entry;
+        if (next && next.sid === sid && now - next.askedAt < ASK_MS && !near(next, at)) continue;
         const set = helps(entry.next, sid, at) ? entry.next : begin(entry, name, face, sid, { ...at, fine: face === fine || list.length <= 6, most, room: roomOf(face) });
         if (set.data || set.raw) todo.push(entry); else if (!set.loading) wanting.push(set);
       }

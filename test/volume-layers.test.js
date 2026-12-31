@@ -104,6 +104,9 @@ test('a long move asks once at a time and shows something new on the way', async
   await t.reply();
   for (let i = 0; i < 50 && t.frame({ ...AT, x: 400 }); i++);
   assert.equal(t.layers.get('cube', 0).x, 400, 'and ends where it should');
+  const before = t.requests.length;
+  for (let i = 1; i <= 20; i++) t.frame({ ...AT, x: i * 9000 }); // a place far away was typed in
+  assert.equal(t.requests.length, before + 1);
 });
 
 test('the walls keep to their memory, and never show the canvas that was there before', async () => {
