@@ -74,7 +74,7 @@ const spaceHost = {
       spaceHintShown = true;
       showToast(matchMedia('(pointer: coarse)').matches
         ? 'Paint in the air with one finger. Turn the shape with two.'
-        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Right-drag turns the shape.', 7000);
+        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Turn the shape with the small one in the corner.', 7000);
     }
   },
   toast: (msg) => showToast(msg, 2600),
@@ -181,10 +181,9 @@ let solidCtrl = null;
 const navBar = createNavBar({
   onMove: () => input.setHandMode(!input.handMode),
   onZoom: (dir) => input.zoomStep(dir),
-  onSpin: () => spinShape(),
   onShapes: () => showAllShapes(),
 });
-const spinShape = () => ensureSolidController().then((c) => c.spin());
+const goFree = () => ensureSolidController().then((c) => c.setFree(true));
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
 
 const toolbar = createToolbar(toolbarWrap, {
@@ -343,6 +342,7 @@ function updateAdaptiveContrast() {
   const darkTop = isDark(vw * 0.5, 32);
   const darkTopRight = isDark(vw - 50, 30);
   navBar.updateContrast(isDark(vw - 36, vh * 0.5));
+  if (solidCtrl) solidCtrl.updateContrast(isDark(vw - 50, vh - 130));
   toolbar.updateContrast(darkBottom);
   zoomHintEl.classList.toggle('on-dark', darkBottom);
   notices.updateContrast(darkTop);
@@ -621,7 +621,7 @@ input = createInput(stageEl, camera, renderer, {
   onStrokeComplete: handleStrokeComplete,
   onUndo: handleUndo,
   onToggleBrushes: () => toolbar.toggleBrushes(),
-  onSpin: spinShape,
+  onFree: goFree,
   onAllShapes: showAllShapes,
   onZoomOutPastEnd: showAllShapes,
   onStepSize: (dir) => {

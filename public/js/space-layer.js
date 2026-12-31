@@ -2,19 +2,24 @@
 // that are still on their way to the server. They belong to no face, so only the space view shows them.
 
 import { decodePoints, drawZoomFromQ, fromBase64 } from '../shared/codec.js';
+import { cutToShape } from '../shared/shape-bounds.js';
+import { FACE_UNIT } from '../shared/space-layout.js';
 import { SPACE_UNIT, placeInSpace, readDepths } from '../shared/space-math.js';
 import { fetchSpace } from './net.js';
 
 const RETRY_MS = 1500;
 const FADE_MS = 260;
+const PER_FACE = FACE_UNIT / SPACE_UNIT;
 
-// One mark, ready to paint. Positions are in units of SPACE_UNIT.
-export function makeSpaceMark(raw, points, depths) {
+// One mark, ready to paint. Positions are in units of SPACE_UNIT. With `shape` only what lies inside it stays.
+export function makeSpaceMark(raw, points, depths, shape = null) {
   const { xyz, center, radius } = placeInSpace(points, raw.view, depths);
-  const p3 = new Float64Array(xyz.length);
-  const p = new Float32Array(points.length);
+  let p3 = new Float64Array(xyz.length);
+  let p = new Float32Array(points.length);
   for (let i = 0; i < xyz.length; i++) p3[i] = xyz[i] / SPACE_UNIT;
   for (let i = 0; i < points.length; i++) p[i] = points[i].p;
+  const cut = shape && cutToShape(shape, p3, p, PER_FACE);
+  if (cut) { p3 = cut.xyz; p = cut.p; }
   return {
     id: raw.id,
     brush: raw.brush,
@@ -27,7 +32,8 @@ export function makeSpaceMark(raw, points, depths) {
     f: raw.f || 0,
     p3,
     p,
-    count: points.length,
+    count: p.length,
+    starts: cut ? cut.starts : null, // 1 where the line comes back into the shape
     cx: center[0] / SPACE_UNIT,
     cy: center[1] / SPACE_UNIT,
     cz: center[2] / SPACE_UNIT,
@@ -36,12 +42,12 @@ export function makeSpaceMark(raw, points, depths) {
   };
 }
 
-function decodeMark(raw) {
+function decodeMark(raw, shape) {
   const points = decodePoints(fromBase64(raw.pts), raw.ox, raw.oy, raw.q);
-  return makeSpaceMark(raw, points, readDepths(raw.view, raw.q, points.length));
+  return makeSpaceMark(raw, points, readDepths(raw.view, raw.q, points.length), shape);
 }
 
-export function createSpaceLayer({ sheetId, onChange }) {
+export function createSpaceLayer({ sheetId, shape = () => null, onChange }) {
   let marks = [];
   let lastKey = '';
   let loading = null; // AbortController of the request on its way
@@ -57,7 +63,7 @@ export function createSpaceLayer({ sheetId, onChange }) {
 
   function add(raw) {
     if (marks.some((m) => m.id === raw.id)) return;
-    try { marks.push(decodeMark(raw)); } catch { /* damaged stroke */ }
+    try { marks.push(decodeMark(raw, shape())); } catch { /* damaged stroke */ }
   }
 
   function apply(type, p) {
@@ -146,7 +152,7 @@ export function createSpaceLayer({ sheetId, onChange }) {
     // Same names as in the flat view, so both kinds of marks are sent by the same code.
     addOptimistic(localId, raw) {
       if (!live) return;
-      try { marks.push(decodeMark({ ...raw, id: localId })); } catch { return; }
+      try { marks.push(decodeMark({ ...raw, id: localId }, shape())); } catch { return; }
       changed();
     },
     confirmOptimistic(localId, saved) {

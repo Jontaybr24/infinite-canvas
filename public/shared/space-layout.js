@@ -2,7 +2,7 @@
 // "units"; one face unit (the inner radius of a face) shows FACE_UNIT canvas pixels in each direction.
 // The space camera looks straight on: { x, y } is the unit at the middle of the screen, `s` pixels per unit.
 
-import { SOLIDS, getSolid, landingMatrix, matMulVec, matToQuat, quatAxisAngle, quatMul } from './solids.js';
+import { SOLIDS, getSolid, landingMatrix, matMulVec, matToQuat, quatAxisAngle, quatMul, quatToMat } from './solids.js';
 
 export const FACE_UNIT = 720;
 export const SHAPES = Object.freeze(['flat', ...SOLIDS]); // by number of faces
@@ -59,6 +59,15 @@ export function faceCamera(layout, name, unitPx) {
   return { x, y, s: unitPx / shapeScale(name) };
 }
 
+// Where to land on a face so that its picture lies exactly like its canvas at { x, y, z }. Far beside the
+// face or very close up there is no picture, so there the middle of the face has to do.
+export function landingCamera(layout, name, { x, y, z }) {
+  const near = Math.max(Math.abs(x), Math.abs(y)) < FACE_UNIT && z > -1.5 && z < 3;
+  const cam = faceCamera(layout, name, near ? FACE_UNIT * 2 ** z : FACE_UNIT);
+  if (near) { cam.x += (x / FACE_UNIT) * shapeScale(name); cam.y += (y / FACE_UNIT) * shapeScale(name); }
+  return cam;
+}
+
 // Camera flight at an even pace: every point of the scene moves along a straight line on the screen.
 export function glideCamera(a, b, t) {
   const s = a.s * (b.s / a.s) ** t;
@@ -112,6 +121,17 @@ export function frontFace(name, M) {
     if (d < z - 1e-9) { z = d; best = f.index; }
   }
   return best;
+}
+
+// The face that comes to the front when the shape is turned from `face` around an axis.
+export function faceToward(name, face, axis) {
+  let q = facing(name, face);
+  for (let i = 0; i < 40; i++) {
+    q = quatMul(quatAxisAngle(...axis, 0.08), q);
+    const next = frontFace(name, quatToMat(q));
+    if (next !== face) return next;
+  }
+  return face;
 }
 
 // How big the copy of the body is whose skin goes through a point: 1 = the shape itself, 0 = its center.

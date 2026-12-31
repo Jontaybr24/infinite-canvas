@@ -58,7 +58,7 @@ export function paintSpaceMark(ctx, m, view, alpha) {
   for (let i = 0; i < m.count; i++) {
     const pt = pointAt(i);
     if (!project(m, i, view, pt)) { run = null; continue; }
-    if (!run) { run = []; runs.push(run); }
+    if (!run || m.starts?.[i]) { run = []; runs.push(run); }
     run.push(pt);
     if (pt.x < minX) minX = pt.x;
     if (pt.x > maxX) maxX = pt.x;
@@ -115,7 +115,7 @@ export function traceMark(ctx, m, view) {
     let open = false;
     for (let i = 0; i < m.count; i++) {
       if (!project(m, i, view, A)) { open = false; continue; }
-      if (open) ctx.lineTo(A.x, A.y);
+      if (open && !m.starts?.[i]) ctx.lineTo(A.x, A.y);
       else { ctx.moveTo(A.x, A.y); ctx.lineTo(A.x + 0.01, A.y); }
       open = true;
     }
@@ -131,6 +131,7 @@ const B = { x: 0, y: 0, p: 0, z: 0 };
 export function marksAt(marks, sx, sy, view, reach) {
   const hits = [];
   for (const m of marks) {
+    if (m.count === 0) continue; // all of it is outside the shape
     const vz = spaceDepth(m, view);
     if (vz + m.radius < view.near) continue;
     const { M, pos, fLen, halfW, halfH } = view;
@@ -146,7 +147,7 @@ export function marksAt(marks, sx, sy, view, reach) {
     if (had && m.count === 1) { gap = Math.hypot(A.x - sx, A.y - sy); depth = A.z; }
     for (let i = 1; i < m.count; i++) {
       const has = project(m, i, view, B);
-      if (had && has) {
+      if (had && has && !m.starts?.[i]) {
         const dx = B.x - A.x, dy = B.y - A.y;
         const len = dx * dx + dy * dy;
         const t = len > 0 ? Math.max(0, Math.min(1, ((sx - A.x) * dx + (sy - A.y) * dy) / len)) : 0;

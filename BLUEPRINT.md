@@ -54,13 +54,15 @@ public/shared/solids.js   exact Platonic solid geometry and face keys (see BLUEP
 public/shared/space-layout.js  where the shapes float, the space camera, landing and snapping (pure math)
 public/js/solid-state.js  which shape and face is open, its sheet, a camera per face; remembers the last shape
 public/js/solid-controller.js loads the space view on first use
-public/js/space-view.js   the dark space: flights, spinning, Snap / Unlocked   space-scene.js paints it
+public/js/space-view.js   the dark space: flights, free turning, face to face   space-scene.js paints it
+public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Free | Face switch
+public/shared/shape-bounds.js  where a shape ends, so that 3D drawings stay inside it
 public/js/space-controls.js pointer, wheel and keys there   space-hud.js its bottom bar
 public/js/space-air.js    everything in the air around the front shape   space-layer.js loads the 3D marks
 public/js/space-paint.js  paints 3D marks and finds the one under a finger
 public/js/space-brush.js  the 3D brush, its movement planes and guide lines   pen-pressure.js shared with input.js
 public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
-public/js/nav-bar.js      move, zoom, Spin, All Shapes   icons.js toolbar icons
+public/js/nav-bar.js      move, zoom, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
 public/js/face-textures.js bounded <=38 MB face cache
 public/js/contributors-panel.js Gallery Contributors drawer   public/js/whats-new.js What's New feed & unread badges
 public/js/visit-gate.js   18+ prompt (only when turning Safe Mode off) & Master fresh-visit announcements   public/js/pwa.js SW registration & install prompt

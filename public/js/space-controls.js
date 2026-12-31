@@ -1,5 +1,5 @@
 // Pointer, wheel and keyboard for the dark space. A drag on a shape turns it, a drag beside it moves the
-// view, a click goes in. With the 3D brush on, one finger or the left button paints instead.
+// view, a click goes into the face. With the 3D brush on, one finger or the left button paints instead.
 
 const CLICK_PX = 6;
 const SPIN_FROM = 0.35; // part of the shape that has to be under the finger to turn it while in front
@@ -151,10 +151,8 @@ export function createSpaceControls({ stageEl, view, renderer, solidState, getBr
     if (!name || view.flying) return;
     const [x, y] = ARROWS[k];
     const axis = [x, -y, 0]; // the pressed direction comes to the front
-    if (!view.locked || name === 'flat') { view.rotate(name, axis, 0.26); view.release(name); return; }
-    const from = view.faceOf(name);
-    for (let i = 0; i < 40 && view.faceOf(name) === from; i++) view.rotate(name, axis, 0.08);
-    view.snapTo(name, view.faceOf(name));
+    view.rotate(name, axis, 0.26);
+    view.release(name);
   }
 
   function step(dir) {
@@ -174,8 +172,7 @@ export function createSpaceControls({ stageEl, view, renderer, solidState, getBr
     else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; view.enter(view.focus || solidState.solid); }
     else if (k === 'escape') { if (painting) onToggleBrush(); else view.goBack(); }
     else if (k === 'o') view.showAll();
-    else if (k === 't') { if (view.focus) view.goBack(); else view.focusOn(solidState.solid); }
-    else if (k === 'l') view.setLocked(!view.locked);
+    else if (k === 't') { if (view.focus) view.enter(view.focus); else view.focusOn(solidState.solid); }
     else if (k === 'b' && onToggleBrush) onToggleBrush();
     else if (ARROWS[k]) arrow(k);
     else if (!painting && k === '[') step(-1);

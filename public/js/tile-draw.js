@@ -55,6 +55,7 @@ let probe = null;
 // Browsers only note down strokes and paint them later, all in one go. Looking at one pixel makes them
 // paint now, so the clock counts the real work.
 function flush(canvas) {
+  if (typeof document === 'undefined') return; // tests run without a page
   if (!probe) {
     const c = document.createElement('canvas');
     c.width = 1; c.height = 1;

@@ -857,7 +857,7 @@ html:has(body.gallery-page) {
 .nav-bar {
   position: fixed;
   right: max(12px, env(safe-area-inset-right));
-  bottom: calc(var(--hud-bottom-h, 76px) + 12px);
+  bottom: calc(var(--hud-bottom-h, 76px) + 20px + var(--volume-h));
   z-index: 28;
   display: flex;
   flex-direction: column;
@@ -879,10 +879,146 @@ html:has(body.gallery-page) {
   line-height: 1.2;
 }
 
+/* The volume spinner with its Free | Face switch keeps its corner, on a face and in space */
+:root {
+  --volume-size: 84px;
+  --volume-h: 152px;
+}
+
+.volume-box {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: calc(var(--hud-bottom-h, 76px) + 12px);
+  z-index: 29;
+  box-sizing: border-box;
+  width: 104px;
+  height: var(--volume-h);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px;
+  border-radius: 22px;
+}
+
+.in-space .volume-box {
+  bottom: calc(max(var(--hud-bottom-h, 76px), var(--space-bar-h, 76px)) + 12px);
+}
+
+.volume-spinner {
+  width: var(--volume-size);
+  height: var(--volume-size);
+  border-radius: 50%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.volume-spinner:active {
+  cursor: grabbing;
+}
+
+.volume-face {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
+  padding: 0 7px;
+  border-radius: 7px;
+}
+
+.volume-face.picking {
+  background: #0284c7;
+  color: #fff;
+}
+
+.volume-mode {
+  display: flex;
+  width: 100%;
+  border-radius: 17px;
+  background: rgba(100, 116, 139, 0.2);
+}
+
+.volume-mode button {
+  flex: 1;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 17px;
+  background: none;
+  color: inherit;
+  font: 600 12px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.volume-mode button.active {
+  background: #0369a1;
+  color: #fff;
+}
+
+.size-loupe {
+  position: fixed;
+  z-index: 60;
+  transform: translateX(-50%) scale(0.92);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms, transform 120ms, visibility 120ms;
+}
+
+.size-loupe.open {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%);
+}
+
+.size-loupe canvas {
+  display: block;
+  border-radius: 50%;
+  border: 4px solid #0f172a;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 10px 30px rgba(2, 6, 23, 0.4);
+}
+
+.size-loupe-text {
+  padding: 3px 10px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .size-loupe {
+    transition: none;
+  }
+}
+
 /* Fingers pinch to zoom, so small screens keep the room for drawing */
 @media (max-height: 500px), (max-width: 540px) {
+  :root {
+    --volume-size: 64px;
+    --volume-h: 130px;
+  }
+  .volume-box {
+    width: 92px;
+    right: 8px;
+  }
   .nav-tool.nav-zoom {
     display: none;
+  }
+}
+
+/* A phone held sideways has no room for one above the other */
+@media (max-height: 500px) {
+  .nav-bar {
+    right: 106px;
+    bottom: calc(var(--hud-bottom-h, 76px) + 12px);
   }
 }
 
@@ -955,11 +1091,11 @@ html:has(body.gallery-page) {
 }
 
 .space-turn:not(.painting) .space-planes,
-.space-turn:not(.painting) .space-go > :not(:nth-child(2)),
+.space-turn:not(.painting) .space-go > :nth-child(2),
 .space-turn.painting .space-nav,
 .space-turn.painting .space-faces,
 .space-turn.painting .space-mode,
-.space-turn.painting .space-go > :nth-child(2) {
+.space-turn.painting .space-go > :first-child {
   display: none;
 }
 

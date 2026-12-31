@@ -2,6 +2,7 @@
 // them, their names, and the nested levels the 3D brush measures its depth with.
 
 import { pointInPoly } from '../shared/solids.js';
+import { silhouette } from '../shared/shape-bounds.js';
 import { FACE_UNIT, bodyOf, getShape, lookRadius, onFace, projectFace, shapeScale, toScreen } from '../shared/space-layout.js';
 import { solidDisplayName } from './solid-state.js';
 
@@ -147,7 +148,17 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
         ctx.stroke();
       }
     }
-    if (inside) inside.behind(ctx);
+    // Nothing that is drawn in 3D leaves the shape into the space around it.
+    const within = (paint) => {
+      ctx.save();
+      ctx.beginPath();
+      silhouette(name, M).forEach(([x, y], i) => ctx[i === 0 ? 'moveTo' : 'lineTo'](cx + x * px, cy + y * px));
+      ctx.closePath();
+      ctx.clip();
+      paint();
+      ctx.restore();
+    };
+    if (inside && inside.behind) within(() => inside.behind(ctx));
 
     for (const { face, at } of seen) {
       const tex = textures.get(face.index, name, face.index === hero);
@@ -178,17 +189,20 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
       }
     }
 
-    // Seen square-on a Z-Axis line lies on its own picture; it leaves the paper as the shape turns.
+    // Seen square-on a Z-Axis line lies on its own picture; it runs into the shape as that turns.
     const lines = dives.lines(name);
     if (lines.length > 0 && (!cover || cover.alpha < 0.5)) {
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      for (const { face, at } of flat ? seen.concat(back) : seen) { // around the square they hang free
-        const strength = Math.min(1, (Math.abs(at.facing) - 0.05) / 0.25);
-        if (strength > 0.02) dives.paint(ctx, lines, face.index, at, px, strength, hidden);
-      }
+      within(() => {
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (const { face, at } of flat ? seen.concat(back) : seen) { // the square is a window from both sides
+          const strength = Math.min(1, (Math.abs(at.facing) - 0.05) / 0.25);
+          if (strength > 0.02) dives.paint(ctx, lines, face.index, at, px, strength, hidden);
+        }
+      });
     }
-    if (inside) inside.front(ctx);
+    if (inside && inside.front) within(() => inside.front(ctx));
+    if (inside) inside.over(ctx);
     return more;
   }
 

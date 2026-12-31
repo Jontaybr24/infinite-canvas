@@ -1,7 +1,7 @@
-// Everything that floats in the air around the shape in front: the marks of the 3D brush, the brush
+// Everything that floats inside the shape in front: the marks of the 3D brush, the brush
 // itself with its tools, the frame around a drawing somebody was sent to, and what a moderator picked.
 
-import { FACE_UNIT, getShape, toScreen } from '../shared/space-layout.js';
+import { FACE_UNIT, toScreen } from '../shared/space-layout.js';
 import { SPACE_UNIT, spaceToPlane, viewBasis } from '../shared/space-math.js';
 import { quatToMat } from '../shared/solids.js';
 import { createSpaceLayer } from './space-layer.js';
@@ -13,7 +13,7 @@ const SPOT_MS = 5000;
 
 export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   const redraw = () => { if (view.isOn) renderer.scheduleDraw(); };
-  const layer = createSpaceLayer({ sheetId: () => (view.focus ? solidState.spaceSheetId(view.focus) : null), onChange: redraw });
+  const layer = createSpaceLayer({ sheetId: () => (view.focus ? solidState.spaceSheetId(view.focus) : null), shape: () => view.focus, onChange: redraw });
   let shown = null; // the shape whose marks are loaded
   let brush = null;
   let on = false;
@@ -81,11 +81,11 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     if (!view.flying) layer.loadAround([0, 1, 2].map((k) => (M[k] * (vw / 2 - cx) + M[3 + k] * (vh / 2 - cy)) / px * PER_FACE), reach / px);
     else if (!view.landing) layer.loadAround([0, 0, 0], reach / view.restPx(name)); // ready when the shape arrives
     const busy = (brush && on && brush.tick(now)) | layer.tick(now);
-    const list = visible().map((m) => ({ m, z: spaceDepth(m, cam) }));
+    const list = visible().filter((m) => m.count > 0).map((m) => ({ m, z: spaceDepth(m, cam) }));
     const live = brush && brush.live();
     if (live) list.push({ m: live, z: spaceDepth(live, cam) });
     list.sort((a, b) => b.z - a.z);
-    inside = list.some(({ m }) => Math.hypot(m.cx, m.cy, m.cz) < getShape(name).radius * PER_FACE);
+    inside = list.length > 0;
     const paintPart = (ctx, isFront) => {
       for (const { m, z } of list) {
         if ((z < FAR) !== isFront) continue;
@@ -97,9 +97,9 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     };
     if (busy) redraw();
     return {
-      behind: (ctx) => paintPart(ctx, false),
-      front(ctx) {
-        paintPart(ctx, true);
+      behind: list.some(({ z }) => z >= FAR) ? (ctx) => paintPart(ctx, false) : null,
+      front: list.some(({ z }) => z < FAR) ? (ctx) => paintPart(ctx, true) : null,
+      over(ctx) { // guides may reach past the shape, drawings never do
         if (spot) paintSpot(ctx, M, cx, cy, px, now);
         if (on && brush && host.tool() === 'draw') brush.paintGuide(ctx, { name, M, cx, cy, px }, scene.paintLevel);
       },

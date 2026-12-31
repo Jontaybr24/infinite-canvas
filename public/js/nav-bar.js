@@ -1,4 +1,4 @@
-// Getting around, apart from the drawing tools: move, zoom, turn the shape, see all shapes.
+// Getting around, apart from the drawing tools: move, zoom, see all shapes. volume-spinner.js turns the shape.
 
 import { icon } from './icons.js';
 
@@ -19,7 +19,7 @@ function navButton(glyph, label, title, onClick) {
   return b;
 }
 
-export function createNavBar({ onMove = null, onZoom, onSpin, onShapes }) {
+export function createNavBar({ onMove = null, onZoom, onShapes }) {
   const bar = document.createElement('div');
   bar.className = 'nav-bar ui-adaptive hidden';
   bar.setAttribute('role', 'toolbar');
@@ -27,11 +27,10 @@ export function createNavBar({ onMove = null, onZoom, onSpin, onShapes }) {
   const move = onMove ? navButton('hand', 'Move', 'Move the canvas instead of drawing (H, or hold Space)', onMove) : null;
   const zoomIn = navButton('plus', 'Zoom In', 'Zoom in (+)', () => onZoom(1));
   const zoomOut = navButton('minus', 'Zoom Out', 'Zoom out (−)', () => onZoom(-1));
-  const spin = navButton('spin', 'Spin', 'Turn this shape in 3D (T)', onSpin);
   const shapes = navButton('shapes', 'Shapes', 'Fly out to all shapes (O)', onShapes);
   zoomIn.classList.add('nav-zoom');
   zoomOut.classList.add('nav-zoom');
-  bar.append(...(move ? [move] : []), zoomIn, zoomOut, spin, shapes);
+  bar.append(...(move ? [move] : []), zoomIn, zoomOut, shapes);
   document.body.append(bar);
   return {
     setMoveActive(on) {

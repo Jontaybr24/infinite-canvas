@@ -1,10 +1,10 @@
 // The dark space around the canvases. Zoomed out, every shape floats here; one shape can be brought to
-// the front and turned in place; going into a face lands on its canvas. This file holds the state and the
-// flights between those three; space-scene.js paints, space-controls.js listens to pointer and keyboard.
+// the front and turned freely; going into a face lands on its canvas. This file holds the state and the
+// flights between those three, and the turn from one face straight to another; space-scene.js paints, space-controls.js listens to pointer and keyboard.
 
 import { faceInradiusPx, quatAxisAngle, quatMul, quatNorm, quatSlerp, quatToMat } from '../shared/solids.js';
 import {
-  FACE_UNIT, SHAPES, facing, faceCamera, focusCamera, frontFace, getShape, glideCamera, layoutSpace, shapeScale, tilted, zoomCameraAt,
+  FACE_UNIT, SHAPES, facing, faceCamera, focusCamera, frontFace, getShape, glideCamera, landingCamera, layoutSpace, shapeScale, tilted, zoomCameraAt,
 } from '../shared/space-layout.js';
 import { Z_MIN } from './camera.js';
 import { createDiveLayer } from './dive-layer.js';
@@ -13,16 +13,16 @@ import { createSpaceScene, takeCover } from './space-scene.js';
 const FLY_MS = 760;
 const PAINT_MS = 4; // of each frame, for pictures of faces that are not ready yet
 const ENTER_MS = 900;
+const TURN_MS = 640;
 const SNAP_MS = 380;
 const FADE_MS = 280;
 const IDLE_MS = 30_000;
 const BOB_FRAME_MS = 34;
-const LOCK_KEY = 'ic-space-lock';
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function createSpaceView({ stageEl, camera, renderer, solidState, textures, onChange, onLeave, onLand }) {
+export function createSpaceView({ stageEl, camera, renderer, solidState, textures, onChange, onLeave, onLand, onTurn = null }) {
   const dives = createDiveLayer({ solidState, onChange: () => renderer.scheduleDraw() });
   const filter = { hideFlagged: renderer.isNsfwFilterEnabled(), maxTimeMs: renderer.getMaxTime() };
   const scene = createSpaceScene({ textures, dives, solidState, getFilter: () => filter });
@@ -31,13 +31,12 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   let focus = null; // the shape in front, or null with all shapes in sight
   let layout = null;
   let cam = null;
-  let flight = null; // { a, b, qa, qb, name, face, start, ms, landing }
+  let flight = null; // { a, b, qa, qb, name, start, ms, landing, dip }
   let settle = null; // { name, qa, qb, start }
   let inertia = null; // { name, axis, speed, at }
   let zoomGoal = null; // { s, sx, sy }
   let home = null; // where the person came from: { name, face, view }
   let cover = null; // last look at that canvas
-  let locked = localStorage.getItem(LOCK_KEY) !== 'off';
   let glass = 0;
   let dim = 0;
   let hovered = null;
@@ -67,11 +66,11 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   const touch = () => { seenAt = performance.now(); redraw(); };
   const aimFrom = (name) => aim.set(name, frontFace(name, quatToMat(turn.get(name))));
 
-  function fly(to, { name = null, q = null, ms = FLY_MS, landing = false } = {}) {
+  function fly(to, { name = null, q = null, ms = FLY_MS, landing = false, dip = 0 } = {}) {
     settle = null;
     inertia = null;
     zoomGoal = null;
-    flight = { a: { ...cam }, b: to, name, qa: name && turn.get(name), qb: q, start: performance.now(), ms: calm() ? 1 : ms, landing };
+    flight = { a: { ...cam }, b: to, name, qa: name && turn.get(name), qb: q, start: performance.now(), ms: calm() ? 1 : ms, landing, dip };
     touch();
   }
 
@@ -119,10 +118,13 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   }
 
   // Into a face: its canvas is chosen first, so that its tiles load while the camera is on its way.
-  function enter(name, face = aim.get(name)) {
+  // Another face of the same shape opens at the same X, Y and Z.
+  function enter(name, face = aim.get(name), turning = false) {
     if (!on || (flight && flight.landing)) return;
-    const back = home && home.name === name && home.face === face && home.view.z > Z_MIN + 0.5;
-    if (!back) { home = { name, face, view: { x: 0, y: 0, z: 0 } }; cover = null; }
+    const keep = home && home.name === name && (turning || home.view.z > Z_MIN + 0.5);
+    const back = keep && home.face === face;
+    if (!back && !turning) cover = null;
+    home = { name, face, view: keep ? home.view : { x: 0, y: 0, z: 0 } };
     const { x, y, z } = home.view;
     solidState.setSolid(name, null, face);
     camera.setView(x, y, z);
@@ -132,8 +134,17 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     aim.set(name, face);
     focus = name;
     hovered = null;
-    fly(faceCamera(layout, name, back && cover ? cover.unitPx : FACE_UNIT), { name, q: facing(name, face), ms: ENTER_MS, landing: true });
+    const goal = back && cover ? faceCamera(layout, name, cover.unitPx) : landingCamera(layout, name, home.view);
+    // A turn from face to face steps back far enough to show the shape turning.
+    fly(goal, { name, q: facing(name, face), ms: turning ? TURN_MS : ENTER_MS, landing: true, dip: turning ? focusCam(name).s * 1.1 : 0 });
     onChange();
+  }
+
+  // From the canvas on screen straight to another face of the shape.
+  function turnTo(face) {
+    if (on || face === solidState.faceIndex || !getShape(solidState.solid).faces[face]) return;
+    leave(solidState.solid);
+    enter(solidState.solid, face, true);
   }
 
   function goBack() {
@@ -174,12 +185,11 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     onChange();
   }
 
-  // Letting go of a shape: snapping turns the nearest face to the front, otherwise it swings out.
+  // Letting go: the shape in front swings out and stays as it is; among the others it turns back to a face.
   function release(name, axis = null, speed = 0) {
     aimFrom(name);
-    const free = !locked && !calm() && axis && speed > 0.0004;
-    if (free) inertia = { name, axis, speed: Math.min(speed, 0.0028), at: performance.now() };
-    else if (locked) snapTo(name, aim.get(name));
+    if (focus !== name) snapTo(name, aim.get(name));
+    else if (!calm() && axis && speed > 0.0004) inertia = { name, axis, speed: Math.min(speed, 0.0028), at: performance.now() };
     touch();
     onChange();
   }
@@ -194,6 +204,8 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   }
 
   function rotate(name, axis, angle) {
+    if (flight && flight.landing) return;
+    if (flight && flight.name === name) flight.qb = null; // the hand is stronger than the flight
     settle = inertia = null;
     turn.set(name, quatNorm(quatMul(quatAxisAngle(...axis, angle), turn.get(name))));
     const before = aim.get(name);
@@ -208,6 +220,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       const t = Math.min(1, (now - flight.start) / flight.ms);
       const k = ease(t);
       cam = glideCamera(flight.a, flight.b, k);
+      if (flight.dip && cam.s > flight.dip) cam.s *= (flight.dip / cam.s) ** Math.sin(Math.PI * k);
       if (flight.qb) turn.set(flight.name, quatNorm(quatSlerp(flight.qa, flight.qb, flight.landing ? ease(Math.min(1, t * 1.25)) : k)));
       moving = true;
       if (t >= 1) {
@@ -253,18 +266,17 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       moving = true;
       return v + (goal - v) * (1 - Math.exp(-dt / ms));
     };
-    glass = near(glass, !focus || (flight && flight.landing) ? 0 : (extra?.glass ? 1 : locked && !extra?.inside ? 0 : 0.42), 110);
+    glass = near(glass, !focus || (flight && flight.landing) ? 0 : (extra?.glass ? 1 : extra?.inside ? 0.42 : 0), 110);
     dim = near(dim, focus ? 1 : 0, 140);
     for (const n of SHAPES) glow.set(n, near(glow.get(n), hovered === n || (!focus && !flight && n === solidState.solid) ? 1 : 0, 90));
     return moving;
   }
 
-  // Zooming in on a shape goes into it, zooming far out brings all shapes back.
+  // Zooming in on one of all shapes goes into it, zooming far out brings all shapes back.
   function zoomedTo() {
     const { vw, vh } = size();
-    const stay = focus && (extra?.glass || !locked);
-    const name = focus || shapeNear(vw / 2, vh / 2);
-    if (!stay && name && facePx(name) > Math.min(0.62 * fullPx(), 520)) { enter(name); return; }
+    const name = focus ? null : shapeNear(vw / 2, vh / 2);
+    if (name && facePx(name) > Math.min(0.62 * fullPx(), 520)) { enter(name); return; }
     if (focus && cam.s < restCam().s * 0.62) showAll();
   }
 
@@ -286,6 +298,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   function draw(ctx, vw, vh, dpr, now) {
     const moving = advance(now);
     if (!on) return false;
+    if (focus && onTurn) onTurn(turn.get(focus));
     const view = { ...cam, at: layout.centers };
     scene.paintStars(ctx, vw, vh, dpr, view);
     ctx.imageSmoothingEnabled = true;
@@ -333,24 +346,17 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     get isOn() { return on; },
     dives,
     get focus() { return focus; },
-    get locked() { return locked; },
     get flying() { return Boolean(flight); },
+    get turning() { return Boolean(flight && flight.dip); }, // on the way from face to face
     get landing() { return Boolean(flight && flight.landing); },
     get camera() { return cam; },
     get layout() { return layout; },
     faceOf: (name) => aim.get(name),
     turnOf: (name) => turn.get(name),
-    facePx, restPx: (name) => shapeScale(name) * focusCam(name).s, shapeNear, touch, showAll, focusOn, enter, goBack, rotate, release, snapTo,
+    facePx, restPx: (name) => shapeScale(name) * focusCam(name).s, shapeNear, touch, showAll, focusOn, enter, turnTo, goBack, rotate, release, snapTo,
     faceAt(name, sx, sy) { const { vw, vh } = size(); return scene.faceAt(name, quatToMat(turn.get(name)), { ...cam, at: layout.centers }, vw, vh, sx, sy); },
     setHover(name) { if (hovered !== name) { hovered = name; redraw(); } },
     setExtra(e) { extra = e; },
-    setLocked(next) {
-      locked = next;
-      try { localStorage.setItem(LOCK_KEY, locked ? 'on' : 'off'); } catch { /* private window */ }
-      if (locked && focus && !flight) snapTo(focus, aim.get(focus));
-      touch();
-      onChange();
-    },
     pan(dx, dy) {
       if (flight) return;
       zoomGoal = null;
@@ -405,7 +411,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       if (!on) return;
       relayout();
       forget();
-      if (flight && flight.landing) { flight.b = faceCamera(layout, focus, FACE_UNIT); return; }
+      if (flight && flight.landing) { flight.b = landingCamera(layout, focus, home.view); flight.dip = 0; return; }
       flight = zoomGoal = null;
       cam = { ...restCam() };
       redraw();

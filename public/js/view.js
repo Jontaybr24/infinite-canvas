@@ -45,9 +45,9 @@ let accountHud = null;
 const faceChangeListeners = [];
 const liftedListeners = [];
 
-const spinShape = () => ensureSolidController().then((c) => c.spin());
+const goFree = () => ensureSolidController().then((c) => c.setFree(true));
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
-const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onSpin: spinShape, onShapes: showAllShapes });
+const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes });
 const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
 function placeLabel() {
@@ -171,6 +171,7 @@ function updateContrast() {
   const darkRight = isDark(vw - 60, 30);
   const darkBottom = isDark(vw * 0.5, vh - 40);
   navBar.updateContrast(isDark(vw - 36, vh * 0.5));
+  if (solidCtrl) solidCtrl.updateContrast(isDark(vw - 50, vh - 130));
   if (titleEl) titleEl.classList.toggle('on-dark', darkLeft);
   if (coordsHud) coordsHud.updateContrast(darkLeft);
   if (depthHud) depthHud.updateContrast(darkLeft);
@@ -187,7 +188,7 @@ renderer.setContrastHandler(updateContrast);
 const input = createInput(stageEl, camera, renderer, {
   readOnly: true,
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
-  onSpin: spinShape,
+  onFree: goFree,
   onAllShapes: showAllShapes,
   onZoomOutPastEnd: showAllShapes,
   onCameraChange() {

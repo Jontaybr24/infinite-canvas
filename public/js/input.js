@@ -537,7 +537,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     const k = e.key.toLowerCase();
     if (isLiftedNow()) return;
-    if (k === 't' && opts.onSpin) { e.preventDefault(); opts.onSpin(); return; }
+    if (k === 't' && opts.onFree) { e.preventDefault(); opts.onFree(); return; }
     if (k === 'o' && opts.onAllShapes) { e.preventDefault(); opts.onAllShapes(); return; }
     if (k === 'b' && opts.onToggleBrushes) { e.preventDefault(); opts.onToggleBrushes(); }
     else if (k === '[' && opts.onStepSize) { e.preventDefault(); opts.onStepSize(-1); }

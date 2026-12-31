@@ -63,6 +63,20 @@ const RELEASE_NOTES = [
       '- Fixed: 3D drawings no longer stay on screen when you turn to an empty face.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.1.0',
+    title: 'Free Roam Is Back',
+    showOnVisit: false,
+    body: [
+      'Turning shapes is simpler now:',
+      '- Free | Face: switch in the corner. Free lets you turn the whole shape any way you like, Face is for drawing on one side.',
+      '- Volume Spinner: drag the small shape in the corner. In Free the big shape turns along. In Face it lights up the side it will snap to and goes there when you let go.',
+      '- Same Spot: a new side opens at the same X, Y and Z you came from.',
+      '- 3D Drawings: they stay inside their shape and no longer stick out into space.',
+      '- Magnifying Glass: shows how thick your brush is while you pick its size.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {
