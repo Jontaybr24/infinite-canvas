@@ -579,7 +579,7 @@ if (wantsSpace) {
 // "Claim a Space", or the settings of the one the person has
 async function openSpace() {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
-  if (!accountHud.getUser()) {
+  if (!accountHud.isSignedIn()) {
     const url = new URL(window.location.href);
     url.searchParams.set('claim', '1');
     window.location.href = `/login?next=${encodeURIComponent(url.pathname + url.search)}`;
@@ -832,7 +832,7 @@ function attachEvents(canvasId) {
     },
     claims(news) {
       if (claimPanel && news?.claim && news.claim.id === claims.own?.id) return; // the panel knows better: it is changing it
-      claims.onNews(news, Boolean(accountHud && accountHud.getUser()));
+      claims.onNews(news, Boolean(accountHud && accountHud.isSignedIn()));
     },
     'my-flags': () => { if (hiddenNotice) hiddenNotice.refreshSoon(); },
     status(data) {
@@ -922,10 +922,10 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
         };
       },
       onJumpBookmark: jumpToSpot,
-      onUserChange(user) {
-        if (!user && claimPanel) claimPanel.close();
+      onUserChange(who) {
+        if (!who && claimPanel) claimPanel.close();
         claims.load();
-        if (user && wantsSpace) /* the list tells whether there is one already */ currentReady.then(() => claims.load()).then(openSpace);
+        if (who && wantsSpace) /* the list tells whether there is one already */ currentReady.then(() => claims.load()).then(openSpace);
         wantsSpace = false;
       },
       spaceLabel: () => (!currentCanvas || currentCanvas.state !== 'open' ? '' : claims.own ? 'My Space' : 'Claim a Space'),

@@ -497,6 +497,27 @@ export function createAuth(config, nowFn) {
     return mod ? { name: mod.username, home: '/mod' } : null;
   }
 
+  // The account things on the canvas belong to. The owner and the moderators sign in without an artist account,
+  // so they get one of their own the first time they need it (`create`). Nobody can sign in to it, and it shows a
+  // public name, never the one they sign in with.
+  function getAccount(req, dbCtx, create = false) {
+    const user = getUser(req, dbCtx);
+    if (user) return user;
+    const mod = isMaster(req) ? null : masterEnabled && getModerator(req, dbCtx);
+    if (!mod && !isMaster(req)) return null;
+    const { stmts } = dbCtx;
+    const key = `staff_account:${mod ? mod.id : 'owner'}`;
+    let id = Number(stmts.getMeta.get(key)?.value) || null;
+    if (!id && create) {
+      id = dbCtx.tx(() => {
+        const row = stmts.insertUser.run(`~${mod ? mod.id : 'owner'}`, mod ? 'Canvas Team' : 'Infinite Canvas', 'none', 0, nowFn());
+        stmts.setMeta.run(key, String(row.lastInsertRowid));
+        return Number(row.lastInsertRowid);
+      });
+    }
+    return id ? formatPublicUser(stmts.getUserById.get(id)) : null;
+  }
+
   return {
     masterEnabled,
     getIpKey(req) {
@@ -521,6 +542,7 @@ export function createAuth(config, nowFn) {
     revokeModSessions,
     createUserSession,
     getUser,
+    getAccount,
     logoutUser,
     checkAuthLockout,
     recordAuthFailure,

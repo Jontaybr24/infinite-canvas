@@ -35,8 +35,9 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
     if (m) {
       const root = getRootCanvasById(dbCtx, Number(m[1]));
       if (!root) return answer(404, { error: 'Canvas not found' });
-      const user = auth.getUser(req, dbCtx);
-      if (!m[2] && method === 'GET') {
+      const isList = !m[2] && method === 'GET';
+      const user = auth.getAccount(req, dbCtx, !isList);
+      if (isList) {
         return answer(200, { claims: claims.list(root.id).map((c) => claims.publicClaim(c, user?.id)) });
       }
       if (method !== (m[2] ? 'GET' : 'POST')) return false;
@@ -81,7 +82,7 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
     const allowed = isGuests ? (m[2] ? ['DELETE'] : ['POST']) : ['PATCH', 'DELETE'];
     if (!allowed.includes(method)) return false;
     if (!auth.checkSameOrigin(req)) return answer(403, { error: 'Origin mismatch' });
-    const user = auth.getUser(req, dbCtx);
+    const user = auth.getAccount(req, dbCtx);
     if (!user) return answer(401, { error: 'Sign in required' });
     if (tooFast()) return true;
     const body = method === 'DELETE' ? null : await readJsonBody(req, limits.BODY_MAX_BYTES);

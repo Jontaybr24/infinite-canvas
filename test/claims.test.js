@@ -118,6 +118,30 @@ test('the people of a space erase everything in it, however old, and nothing out
   assert.equal((await bob.erase(byAnn)).status, 200, 'guests may do that, too');
 }));
 
+test('the owner and moderators claim a space too, without a second account', () => site(async ({ app, visitor }) => {
+  const spot = { solid: 'cube', x: 40000, y: 0, r: CLAIM_SIZES[0] };
+  const inside = line([[39990, 0], [40010, 5]], { face: 'cube-front' });
+  const boss = await visitor(null);
+  assert.equal((await boss.claim(spot)).status, 401);
+  const signedIn = await boss.call('POST', '/api/auth/login', { username: 'master', password: 'pw' });
+  assert.equal(signedIn.status, 200);
+  assert.equal((await boss.check(spot)).status, 200);
+  const mine = await boss.claim(spot);
+  assert.equal(mine.status, 201);
+  assert.equal(mine.claim.role, 'owner');
+  assert.equal(mine.claim.owner, 'Infinite Canvas'); // never the name they sign in with
+  assert.equal((await boss.claims())[0].role, 'owner');
+  assert.equal((await boss.claim({ ...spot, x: 50000 })).status, 409); // one each, like everybody
+  assert.equal((await boss.draw(inside)).status, 201);
+  assert.equal((await boss.call('PATCH', `/api/claims/${mine.claim.id}`, { bg: { type: 'color', colors: ['#ffeeaa'] } })).status, 200);
+  assert.equal((await boss.call('GET', '/api/me')).user, null);
+  const other = await visitor('someone');
+  assert.equal((await other.draw(inside)).status, 403);
+  assert.equal((await other.claims())[0].role, undefined);
+  assert.equal(app.dbCtx.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 2);
+  for (const username of ['~owner', 'owner']) assert.equal((await other.call('POST', '/api/auth/login', { username, password: 'none' })).status, 401);
+}));
+
 test('nobody claims a place with drawings of others; the check says what is in the way', () => site(async ({ visitor }) => {
   const [ann, bob] = [await visitor('ann'), await visitor('bob')];
   const place = at('cube', 6000, 0, 256);
