@@ -58,6 +58,16 @@ test('an outage that never ends gives up and drops an outdated start time on the
   assert.equal(t.sent.at(-1).startedAt, undefined);
 });
 
+test('a visitor whose clock is slow can still draw', async () => {
+  const t = setup((n, body) => (body.startedAt != null
+    ? { ok: false, status: 400, data: { reason: 'clock', error: 'Stroke duration exceeded' } } : ok(n)));
+  const first = await t.box.submit(1, { name: 'a', startedAt: 1_000_000 }).done;
+  const second = await t.box.submit(1, { name: 'b', startedAt: 1_000_000 }).done;
+  assert.deepEqual([first.status, second.status], ['saved', 'saved']);
+  assert.deepEqual(t.sent.map((b) => b.name), ['a', 'a', 'b'], 'learned once, not asked again');
+  assert.deepEqual(t.waits, []);
+});
+
 test('Undo right after drawing takes back that stroke, whether or not it was sent already', async () => {
   const t = setup((n) => ok(n));
   const a = t.box.submit(1, { name: 'a' });

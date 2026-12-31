@@ -112,6 +112,17 @@ test('optional user accounts, bookmarks, artwork attribution choice, isolated lo
     assert.equal(anonDrawing.contributors[0].label, 'Artist 1');
     assert.equal(anonDrawing.contributors[0].isSigned, false);
 
+    // The list of artists keeps the two apart as well, also what she draws after signing out in the same browser
+    assert.equal((await alice.req('PATCH', '/api/me', { body: { signArt: true }, headers: { origin } })).status, 200);
+    assert.equal((await alice.req('POST', `/api/canvases/${rootId}/strokes`, { body: makeStroke(90, 90, 160, 90) })).status, 201);
+    assert.equal((await alice.req('POST', '/api/auth/logout', { headers: { origin } })).status, 200);
+    assert.equal((await alice.req('POST', `/api/canvases/${rootId}/strokes`, { body: makeStroke(4000, 4000, 4070, 4020) })).status, 201);
+    const { artists, drawings } = (await bob.req('GET', `/api/canvases/${rootId}/contributors?safe=1`)).json;
+    assert.deepEqual(artists.map((a) => [a.label, a.isSigned, a.strokeCount]), [['Luna', true, 2], ['Artist 1', false, 2]]);
+    const lunas = artists[0].artistNumber;
+    for (const d of drawings) assert.equal(d.contributors.some((c) => c.artistNumber === lunas), d.x < 1000, `at ${d.x}`);
+    assert.equal((await alice.req('POST', '/api/auth/login', { body: { username: 'alice_art', password: 'password-1234' }, headers: { origin } })).status, 200);
+
     // Alice saves a 3D bookmark and lists it; Bob cannot delete Alice's bookmark
     const bm = await alice.req('POST', '/api/bookmarks', {
       body: { canvasId: rootId, solid: 'cube', face: 3, x: 50, y: 50, z: 1.5, label: 'My Luna Star' },

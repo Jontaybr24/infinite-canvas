@@ -17,6 +17,13 @@ const SCAN_CHUNK_SIZE = 2000;
 const CLUSTER_YIELD_EVERY = 1000;
 const PK_PREVIEW_CHUNK = 400;
 
+// What somebody drew under a name and what the same browser drew without one are two artists here: one signed mark
+// must never put a name on the anonymous ones, also not after signing out.
+function artistKeyOf(r) {
+  const who = r.painter_key || r.session_id;
+  return r.author_name ? `${who}\n${r.author_name}` : who;
+}
+
 function cellKeyNum(cx, cy) {
   if (cx >= -16777216 && cx < 16777216 && cy >= -16777216 && cy < 16777216) {
     return (cx + 16777216) * 33554432 + (cy + 16777216);
@@ -66,7 +73,7 @@ export async function clusterSheetRows(rows) {
     widths[i] = r.width || 1;
     times[i] = r.created_at;
     exts[i] = Math.max(r.maxx - r.minx, r.maxy - r.miny, widths[i], 1e-4);
-    const pk = r.painter_key || r.session_id;
+    const pk = artistKeyOf(r);
     let id = artistIds.get(pk);
     if (id === undefined) { id = artistIds.size; artistIds.set(pk, id); }
     artists[i] = id;
@@ -180,6 +187,7 @@ export function createContributorsAnalyzer(dbCtx, limits) {
 
   async function computeCanvas(root, sheets, safe, sig) {
     const artistMap = new Map();
+    let unnamed = 0;
     const sheetRowsList = [];
 
     for (let si = 0; si < sheets.length; si++) {
@@ -194,13 +202,13 @@ export function createContributorsAnalyzer(dbCtx, limits) {
           const r = chunk[i];
           if (safe && flagCodeFromRow(r) !== 0) continue;
           kept.push(r);
-          const pk = r.painter_key || r.session_id;
+          const pk = artistKeyOf(r);
           let a = artistMap.get(pk);
           if (!a) {
-            const num = artistMap.size + 1;
             a = {
-              artistNumber: num,
-              label: `Artist ${num}`,
+              artistNumber: artistMap.size + 1,
+              label: r.author_name || `Artist ${unnamed += 1}`,
+              isSigned: Boolean(r.author_name),
               strokes: 0,
               ink: 0,
               drawingCount: 0,
@@ -255,15 +263,10 @@ export function createContributorsAnalyzer(dbCtx, limits) {
           if (r.created_at > maxAt) maxAt = r.created_at;
           inkSum += Number(r.ink || 0);
           zSum += Math.log2(drawZoomFromQ(r.q));
-          const pk = r.painter_key || r.session_id;
+          const pk = artistKeyOf(r);
           let entry = perArtist.get(pk);
-          if (!entry) { entry = { count: 0, signedName: null }; perArtist.set(pk, entry); }
+          if (!entry) { entry = { count: 0 }; perArtist.set(pk, entry); }
           entry.count += 1;
-          if (r.author_name) {
-            entry.signedName = r.author_name;
-            const art = artistMap.get(pk);
-            if (art) art.signedName = r.author_name;
-          }
         }
 
         const isCollab = perArtist.size > 1;
@@ -275,8 +278,8 @@ export function createContributorsAnalyzer(dbCtx, limits) {
           if (isCollab) artist.collabCount += 1;
           contributors.push({
             artistNumber: artist.artistNumber,
-            label: entry.signedName || artist.label,
-            isSigned: Boolean(entry.signedName),
+            label: artist.label,
+            isSigned: artist.isSigned,
             strokeCount: entry.count,
             sharePct: Math.max(1, Math.round((entry.count / g.length) * 100)),
           });
@@ -376,8 +379,8 @@ export function createContributorsAnalyzer(dbCtx, limits) {
       if (repeatVisits > 1) returningArtists += 1;
       return {
         artistNumber: a.artistNumber,
-        label: a.signedName || a.label,
-        isSigned: Boolean(a.signedName),
+        label: a.label,
+        isSigned: a.isSigned,
         strokeCount: a.strokes,
         ink: Math.round(a.ink),
         drawingCount: a.drawingCount,

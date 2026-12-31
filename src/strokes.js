@@ -110,7 +110,7 @@ export function addStroke(dbCtx, opts) {
       return { ok: false, status: 400, error: 'Invalid startedAt' };
     }
     if (nowMs - payload.startedAt > limits.STROKE_MAX_DURATION_MS) {
-      return { ok: false, status: 400, error: 'Stroke duration exceeded' };
+      return { ok: false, status: 400, reason: 'clock', error: 'Stroke duration exceeded' };
     }
     startedAt = Math.min(nowMs, Math.floor(payload.startedAt));
   }

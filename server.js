@@ -79,7 +79,12 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     rootDir: ROOT_DIR,
   });
 
+  let toldAboutProxy = config.trustProxy;
   const server = http.createServer((req, res) => {
+    if (!toldAboutProxy && req.headers['x-forwarded-for']) {
+      toldAboutProxy = true;
+      console.warn('Requests come through a proxy, but TRUST_PROXY is not 1: all visitors share one ink tank and one daily limit.');
+    }
     handler(req, res);
   });
 
