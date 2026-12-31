@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
-import { CURRENT_SAFETY_VERSION, classifyRows, classifySpaceRows } from './safety.js';
+import { CURRENT_SAFETY_VERSION, classifyAll, classifySpaceRows } from './safety.js';
 import { attachViews, isSpaceFace } from './space-strokes.js';
 
 const SMALL_DB_STROKES = 2000; // small enough to scan at once during startup
@@ -19,9 +19,13 @@ if (!isMainThread && workerData && workerData.safetyScan) {
   const load = db.prepare(LOAD_SQL);
   const views = { stmts: { getSpaceStroke: db.prepare('SELECT * FROM strokes_space WHERE id = ?') } };
   for (const { id: canvasId, face } of workerData.sheets) {
-    const rows = attachViews(views, load.all(canvasId), face);
-    const maxId = rows.length > 0 ? rows[rows.length - 1].id : 0;
-    const flags = Array.from(isSpaceFace(face) ? classifySpaceRows(rows) : classifyRows(rows), ([id, v]) => [id, v.flag, v.reason, v.score]);
+    let found;
+    if (isSpaceFace(face)) {
+      const rows = attachViews(views, load.all(canvasId), face);
+      found = { map: classifySpaceRows(rows), maxId: rows.length > 0 ? rows[rows.length - 1].id : 0 };
+    } else found = classifyAll(load.iterate(canvasId));
+    const { map, maxId } = found;
+    const flags = Array.from(map, ([id, v]) => [id, v.flag, v.reason, v.score]);
     parentPort.postMessage({ canvasId, maxId, flags });
   }
   db.close();
@@ -68,7 +72,9 @@ export function startSafetyScan(dbCtx, safety, { onFlags = () => {}, log = () =>
     }
   }
 
+  // With a limit of its own the worker cleans up in time, and at worst only the check fails, never the site.
   const worker = new Worker(fileURLToPath(import.meta.url), {
+    resourceLimits: { maxOldGenerationSizeMb: 900 },
     workerData: { safetyScan: true, dbPath: dbCtx.dbPath, sheets: sheets.map((c) => ({ id: c.id, face: c.face })) },
   });
   worker.unref();

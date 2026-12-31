@@ -136,11 +136,16 @@ function letterAt(strokes, from, n, tall) {
   return cell && cell.h >= tall * 0.27 && cell.best > 0.72 ? cell : null;
 }
 
+// Written words need a few dozen steps. Rows of parallel lines can be split into letters in millions of ways.
+const MAX_STEPS = 400;
+
 // The best way to lay `code` over the strokes from `at`; `end` asks for a word that ends exactly there.
 // Only listed words are also looked for drawn out or with a star for a vowel.
 function layWord(cells, code, at, end, floor, listed) {
   let best = null;
+  let steps = 0;
   const walk = (i, k, sum, count, path) => {
+    if (++steps > MAX_STEPS) return;
     if (k === code.length) {
       if (end >= 0 && i !== end) return;
       const mean = sum / count;
@@ -241,7 +246,7 @@ export function readRun(run, focus = null) {
     if (letters.length < run.length) hits = readLevel(letters, turn, false, focus);
   }
   // The letters are worth keeping where people are drawing, not in a scan of a whole canvas
-  if (!focus) for (const f of run) f._level = null;
+  if (!focus) for (const f of run) f.letGo();
   return hits;
 }
 

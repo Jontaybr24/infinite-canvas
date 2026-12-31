@@ -181,3 +181,17 @@ test('marks around a word do not save it: "!?", dashes, dots, a frame, a line be
 
   assert.ok(allHidden([...write('SHIT'), ...write('SHIT', { x0: 1 })]), 'drawn over twice');
 });
+
+// Hatching looks like rows of the letter I; it can be split into letters in millions of ways.
+test('hatching next to letters never holds up the server', () => {
+  const lines = (n, gap, wobble) => Array.from({ length: n }, (_, i) => stroke(
+    Array.from({ length: 6 }, (_, k) => [70 + i * gap + Math.sin(i * 1.7 + k) * wobble, k * 14]),
+  ));
+  for (const [word, n, gap, wobble] of [['SH', 26, 0.5, 0], ['D', 30, 3, 1.2], ['F', 40, 2, 0.6]]) {
+    const records = [...write(word), ...lines(n, gap, wobble)];
+    const from = performance.now();
+    analyzeStrokesForNsfw(records, { focusIds: new Set([records.at(-1).id]) });
+    analyzeStrokesForNsfw(records);
+    assert.ok(performance.now() - from < 1500, `${word} and ${n} lines took ${Math.round(performance.now() - from)} ms`);
+  }
+});

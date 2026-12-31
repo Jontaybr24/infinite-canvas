@@ -47,7 +47,7 @@ function findWords(feats, focus) {
   const all = [];
   for (const own of byArtist(feats).values()) {
     if (focus && !own.some((f) => focus.has(f.id))) continue;
-    for (const run of writingLines(own)) all.push(...readRun(run, focus));
+    for (const run of writingLines(own.filter((f) => !f.empty))) all.push(...readRun(run, focus));
   }
   return clearest(all);
 }
@@ -238,7 +238,9 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     if (!rec) continue;
     const f = rec._nsfwFeat || extractStrokeFeatures(rec);
     f.drawZ = rec.q > 0 ? Math.log2(drawZoomFromQ(rec.q)) : 0;
+    f.empty = f.pts.length === 0;
     items.push(f);
+    if (!focus) f.letGo();
   }
   if (items.length === 0) return [];
 
@@ -257,7 +259,10 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
   };
   addWords(findWords(items, focus));
 
-  for (const feats of clusterByScaleAndSpace(items.filter((f) => !used.has(f.id)))) {
+  let last = [];
+  for (const feats of clusterByScaleAndSpace(items.filter((f) => !used.has(f.id) && !f.empty))) {
+    if (!focus) for (const f of last) f.letGo();
+    last = feats;
     if (focus && !feats.some((f) => focus.has(f.id))) continue;
     if (feats.some((f) => f.nsfw)) {
       addRegion(feats, { score: 1, category: 'nsfw', reason: 'flagged' });

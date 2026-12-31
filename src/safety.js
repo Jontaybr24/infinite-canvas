@@ -50,6 +50,17 @@ export function classifyRows(rows, focusIds = null, records = null) {
   return map;
 }
 
+// The same for a whole canvas, row by row, so that the rows need no room of their own.
+export function classifyAll(rows) {
+  const store = createStrokeStore();
+  const recs = [];
+  let maxId = 0;
+  for (const r of rows) { recs.push(rowToRecord(store, r)); maxId = r.id; }
+  const map = classifyRows(null, null, recs);
+  store.clear();
+  return { map, maxId };
+}
+
 // Strokes floating in 3D are judged per viewing direction.
 export function classifySpaceRows(rows) {
   const map = new Map();
