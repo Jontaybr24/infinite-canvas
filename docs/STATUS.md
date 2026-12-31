@@ -87,6 +87,7 @@
   - Browser without a graphics card: moving 58 -> 2 ms per frame, shapes 37 -> 7 ms (95% of frames). Painting budgets count the real painting now.
 - v1.0.0: a second reviewer checked everything since v0.1.6; fixed: a removed or hidden artist name stayed in the contributors list, a hidden stroke brought back on a closed canvas was shown in Safe Mode, 3D marks of the last face stayed on undrawn faces, face pictures that never finished in All Shapes, half-written backup files after a full disk.
 - v1.0.1: contributor lists of a full canvas are made one at a time (several removals in a row ran the worker out of memory); shapes share the painting time fairly.
+- v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.
@@ -112,7 +113,7 @@
 
 ## Known Problems
 - **Speed measured without a graphics card only:** a headless Chrome now covers screenshots, layout at six sizes, and frame times (turning solids 17 ms median, worst 33 ms; free roam 17 ms median, 33 ms fully zoomed out). Real phones have not been measured.
-- **Safe Mode misses some handwriting:** on 85 words drawn as separate letters, capitals 93 / 89 / 70% caught (neat / normal / messy) and lowercase 90 / 91 / 70%, with 0-0.5% of harmless words and 0% of harmless doodles hidden. Joined-up cursive is still missed. A word written over a drawing: 88-97% caught when the artist or color differs, 63-72% with the same artist and the same pen, with at most 2% of the drawing hidden along with it.
+- **Safe Mode misses some handwriting:** on 85 words drawn as separate letters, capitals 93 / 89 / 70% caught (neat / normal / messy) and lowercase 90 / 91 / 70%, with 0-0.5% of harmless words and 0% of harmless doodles hidden. Joined-up cursive is still missed. A word written over a drawing: 88-97% caught when the artist or color differs, 63-72% with the same artist and the same pen, with at most 2% of the drawing hidden along with it. On the 5,898 harmless and 176 swearing drawings of "Opus's Playspace" it does worse: 6.8% of the harmless ones are hidden (mostly balloons, cactus, ramen, flowers; a few as hate text), and 25 of the swearing ones are caught. About 60 of those contain a word from the list; SHIT, DAMN, CRAP and the like are allowed on purpose.
 - **File sizes above ~300-line guideline:** Several modules exceed ~300 lines (`tiles.js`, `input.js`, `moderate.js`, `spatial-index.js`, `admin.js`, `mod-routes.js`, `main.js`, `strokes.js`, `auth.js`, `toolbar.js`, `safety.js`, `solid-view.js`, `user-routes.js`, `contributors.js`).
 - **First contributors list of a full canvas** takes about 4 s in the background (a worker), then it is kept. The first statistics after a restart take up to 0.5 s, also in the worker.
 - **Hate Symbols / slurs live seed:** Slurs and swastikas are tested in automated unit/HTTP tests and detected on existing Canvas #2 (`NiggA`, `Faggot`), but were intentionally NOT auto-seeded onto live Canvas #3.

@@ -631,7 +631,7 @@ export function openDb(dataDir) {
       WHERE painter_key = ? AND root_id = ? AND seen_at IS NULL AND state != 'pending'
     `),
     // Z-Axis strokes, which the turning shapes show as lines going inward
-    insertDive: db.prepare(`INSERT INTO strokes_dive (id, sheet_id, dive) VALUES (?, ?, ?)`),
+    insertDive: db.prepare(`INSERT OR IGNORE INTO strokes_dive (id, sheet_id, dive) VALUES (?, ?, ?)`),
     listDives: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts,
              s.created_at, s.flag, s.flag_override, d.dive
