@@ -56,10 +56,15 @@ const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
 const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes });
 const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
+// The face in front of the visitor, also while they turn a shape
+function faceInFront() {
+  const place = solidCtrl && solidCtrl.place;
+  return place && place.solid ? place : { solid: solidState.solid, face: solidState.faceIndex };
+}
 function placeLabel() {
   const place = solidCtrl && solidCtrl.place;
   if (place && !place.solid) return 'All Shapes';
-  const { solid, face } = place || { solid: solidState.solid, face: solidState.faceIndex };
+  const { solid, face } = faceInFront();
   return formatFaceLabel(solid, face) || solidDisplayName(solid);
 }
 
@@ -87,8 +92,7 @@ if (visitGate) {
       const c = camera.getCoords();
       return {
         canvasId,
-        solid: solidState.solid,
-        face: solidState.faceIndex,
+        ...faceInFront(),
         x: c.x,
         y: c.y,
         z: c.z,
@@ -104,13 +108,10 @@ if (visitGate) {
 
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
-    getFaceInfo: () => ({
-      solid: solidState.solid,
-      face: solidState.faceIndex,
-      label: placeLabel(),
-      shareSolid: solidState.getShareSolid(),
-      shareFace: solidState.getShareFace(),
-    }),
+    getFaceInfo() {
+      const { solid, face } = faceInFront();
+      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face };
+    },
     onOrigin: goOrigin,
   })
   : null;

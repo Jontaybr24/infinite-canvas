@@ -242,23 +242,25 @@ const notices = createNotices(noticesWrap, {
   },
 });
 
+// The face in front of the visitor, also while they turn a shape
+function faceInFront() {
+  const place = solidCtrl && solidCtrl.place;
+  return place && place.solid ? place : { solid: solidState.solid, face: solidState.faceIndex };
+}
 // Where the visitor is: a face, a shape they turn, or all shapes at once
 function placeLabel() {
   const place = solidCtrl && solidCtrl.place;
   if (place && !place.solid) return 'All Shapes';
-  const { solid, face } = place || { solid: solidState.solid, face: solidState.faceIndex };
+  const { solid, face } = faceInFront();
   return formatFaceLabel(solid, face) || solidDisplayName(solid);
 }
 
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
-    getFaceInfo: () => ({
-      solid: solidState.solid,
-      face: solidState.faceIndex,
-      label: placeLabel(),
-      shareSolid: solidState.getShareSolid(),
-      shareFace: solidState.getShareFace(),
-    }),
+    getFaceInfo() {
+      const { solid, face } = faceInFront();
+      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face };
+    },
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
       updateZoomHint();
@@ -420,7 +422,7 @@ async function handleStrokeComplete(payload, line = 0) {
       }
     }
     if (inSpace) {
-      marks.confirmOptimistic(localId, res.data.stroke);
+      marks.confirmOptimistic(localId, res.data.stroke, sheetId);
       if (res.data.flagUpdates) solidCtrl.onLiveEvent('flags', sheetId, { updates: res.data.flagUpdates });
     } else if (solidState.isForActiveSheet(sheetId)) {
       renderer.confirmOptimistic(localId, res.data.stroke);
@@ -828,8 +830,7 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
         const c = camera.getCoords();
         return {
           canvasId: currentCanvas.id,
-          solid: solidState.solid,
-          face: solidState.faceIndex,
+          ...faceInFront(),
           x: c.x,
           y: c.y,
           z: c.z,
