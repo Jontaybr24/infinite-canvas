@@ -20,8 +20,7 @@ export function createLeaveGuard({ onWarn, onLeave, clock = () => performance.no
       sum = Math.min(1, sum * factor);
       if (sum > ENOUGH) return false;
       if (ready) { this.reset(); onLeave(); return true; }
-      if (now - warnedAt > ARMED_MS) onWarn(true);
-      warnedAt = now;
+      if (now - warnedAt > ARMED_MS) { onWarn(true); warnedAt = now; } // counts for as long as it can be read
       return false;
     },
     // Back inside, or gone some other way

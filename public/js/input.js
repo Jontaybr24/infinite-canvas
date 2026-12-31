@@ -245,6 +245,11 @@ export function createInput(canvasEl, camera, renderer, opts) {
     return isLiftedNow();
   }
 
+  function startPinch() {
+    const [p1, p2] = Array.from(pointers.values());
+    pinchState = { cx: (p1.x + p2.x) * 0.5, cy: (p1.y + p2.y) * 0.5, dist: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)) };
+  }
+
   function onPointerDown(e) {
     if (isLiftedNow()) return;
     if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
@@ -270,13 +275,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
         pickPointerId = null;
         if (opts.onPickCancel) opts.onPickCancel();
       }
-      const [p1, p2] = Array.from(pointers.values());
       mode = 'pinch';
-      pinchState = {
-        cx: (p1.x + p2.x) * 0.5,
-        cy: (p1.y + p2.y) * 0.5,
-        dist: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
-      };
+      startPinch();
       updateCursor();
       return;
     }
@@ -450,6 +450,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else if (mode === 'pinch' && pointers.size < 2) {
       mode = 'idle';
       pinchState = null;
+    } else if (mode === 'pinch') {
+      startPinch(); // of three fingers another two may be left
     } else if (mode === 'pan' && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
@@ -473,6 +475,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else if (mode === 'pinch' && pointers.size < 2) {
       mode = 'idle';
       pinchState = null;
+    } else if (mode === 'pinch') {
+      startPinch(); // of three fingers another two may be left
     } else if (mode === 'pan' && pointers.size === 0) {
       mode = 'idle';
       panLast = null;

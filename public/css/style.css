@@ -1075,7 +1075,7 @@ html:has(body.gallery-page) {
 .in-space .coords-wrap,
 .in-space .zoom-hint,
 .in-volume .zoom-hint,
-.in-volume .depth-hud,
+.in-volume .depth-pill,
 .in-space .toolbar-wrap,
 .in-volume:not(.air-brush) .toolbar-wrap {
   display: none !important;

@@ -272,7 +272,7 @@ const coordsHud = coordsWrap
 
 const depthHud = coordsWrap
   ? createDepthHud(coordsWrap, stageEl, camera, renderer, {
-    canClickGlint: () => Boolean(!currentCanvas || currentCanvas.state !== 'open' || (input && input.handMode)),
+    canClickGlint: () => !(solidCtrl && solidCtrl.isLifted) && Boolean(!currentCanvas || currentCanvas.state !== 'open' || (input && input.handMode)),
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
       updateZoomHint();
