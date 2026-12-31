@@ -86,6 +86,7 @@
   - Safe Mode check 3.5 times faster, same verdicts. Contributors and flagged lists are kept ready (`src/answers.js`).
   - Browser without a graphics card: moving 58 -> 2 ms per frame, shapes 37 -> 7 ms (95% of frames). Painting budgets count the real painting now.
 - v1.0.0: a second reviewer checked everything since v0.1.6; fixed: a removed or hidden artist name stayed in the contributors list, a hidden stroke brought back on a closed canvas was shown in Safe Mode, 3D marks of the last face stayed on undrawn faces, face pictures that never finished in All Shapes, half-written backup files after a full disk.
+- v1.0.1: contributor lists of a full canvas are made one at a time (several removals in a row ran the worker out of memory); shapes share the painting time fairly.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.

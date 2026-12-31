@@ -282,6 +282,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     return best;
   }
 
+  let frames = 0;
   function draw(ctx, vw, vh, dpr, now) {
     const moving = advance(now);
     if (!on) return false;
@@ -297,6 +298,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     const front = focus || (flight && flight.name) || (home && home.name);
     let more = Boolean(moving);
     const paintUntil = performance.now() + PAINT_MS; // for the pictures of all shapes together
+    const served = SHAPES[frames++ % SHAPES.length]; // gets a moment even when the others used up the time
     const paint = (name) => {
       const M = quatToMat(turn.get(name));
       const px = facePx(name);
@@ -304,7 +306,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       const [cx, cy] = [vw / 2 + (view.at[name][0] - cam.x) * cam.s, vh / 2 + (view.at[name][1] - cam.y) * cam.s];
       const bob = floats ? Math.sin(now / 1400 + view.at[name][0] * 1.7) * 0.025 : 0;
       if (scene.paintShape(ctx, name, {
-        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name), budgetMs: Math.max(1, paintUntil - performance.now()),
+        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name), budgetMs: Math.max(name === served ? 1 : 0, paintUntil - performance.now()),
         hero: isFront && px > 300 ? aim.get(name) : -1,
         glass: isFront ? glass : 0,
         inside: isFront && extra ? extra.paint({ name, M, q: turn.get(name), cx, cy, px, vw, vh, now, filter, scene }) : null,
