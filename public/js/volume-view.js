@@ -6,7 +6,7 @@
 import { quatAxisAngle, quatMul, quatNorm, quatSlerp, quatToMat } from '../shared/solids.js';
 import { FACE_UNIT, bodyOf, facing, frontFace, getShape, projectFace, tilted } from '../shared/space-layout.js';
 import { planeToSpace } from '../shared/space-math.js';
-import { glideView, middleDrawing, middleOf, slideMiddle, volumeSize } from '../shared/volume-math.js';
+import { glideView, middleDrawing, middleOf, volumeSize } from '../shared/volume-math.js';
 import { Z_MAX, Z_MIN } from './camera.js';
 import { createVolumeScene } from './volume-scene.js';
 
@@ -47,7 +47,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   let zoomGoal = null; // { z, sx, sy }
   let cover = null; // the canvas as it was on the screen, until its own pictures are ready
   let seen = null; // the view of the canvas as this file left it
-  let extra = null; // 3D brush: { paint(frame) -> { behind, front, over }, ready, warm(mid, zoom) }
+  let extra = null; // 3D brush: { paint(frame) -> { marks, over }, ready, warm(mid, zoom) }
   let melting = null;
   let movedAt = 0;
   let paintAt = 0;
@@ -124,7 +124,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     const strokes = renderer.getStrokesInSight() || []; // of what was painted last, so after the line above
     off = findMiddle(strokes);
     const p = pivotOf();
-    mid = middleOf(name, face, p.x, p.y);
+    mid = middleOf(name, p.x, p.y);
     seen = camera.getCoords();
     if (strokes.length > 0) layers.give(name, face, windowAt(camera.getCoords(), 0), strokes);
     solidState.saveCamera(camera);
@@ -165,7 +165,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     renderer.prefetchView(at.x, at.y, at.z);
     const end = view ? [0, 0] : off;
     const p = { x: at.x + end[0] / 2 ** at.z, y: at.y + end[1] / 2 ** at.z };
-    fly({ q: facing(name, face), open: 0, view, off: end, mid: middleOf(name, face, p.x, p.y) }, ms, { landing: true, bump, needs: view ? [from] : [from, face] });
+    fly({ q: facing(name, face), open: 0, view, off: end, mid: middleOf(name, p.x, p.y) }, ms, { landing: true, bump, needs: view ? [from] : [from, face] });
   }
 
   // From the canvas on screen straight to another face. A face picked on the way comes next.
@@ -246,8 +246,10 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     const det = at.ux * at.vy - at.vx * at.uy;
     if (Math.abs(det) < l.k * l.k * 0.05) return;
     const { x, y, z } = camera.getCoords();
-    camera.setView(x - (dx * at.vy - dy * at.vx) / det, y - (dy * at.ux - dx * at.uy) / det, z);
-    mid = slideMiddle(mid, q, dx, dy, l.k);
+    const mx = -(dx * at.vy - dy * at.vx) / det, my = -(dy * at.ux - dx * at.uy) / det;
+    camera.setView(x + mx, y + my, z);
+    const to = middleOf(name, mx, my);
+    mid = mid.map((v, i) => v + to[i]);
     changedView();
   }
   function changedView() {
@@ -261,7 +263,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     const v = camera.getCoords();
     if (v.x === seen.x && v.y === seen.y && v.z === seen.z) return;
     const p = pivotOf();
-    mid = middleOf(name, face, p.x, p.y);
+    mid = middleOf(name, p.x, p.y);
     movedAt = performance.now();
   }
 
@@ -424,7 +426,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
       dropCover();
       mid = planeToSpace(quatToMat(q), x, y, d);
       face = home = frontFace(name, quatToMat(q));
-      const { U, V } = getShape(name).faces[face];
+      const { U, V } = getShape(name).faces[0]; // see middleOf
       const { vw, vh } = renderer.size;
       camera.setView(dot(U, mid), dot(V, mid), z - Math.log2(volumeSize(name, vw, vh, 1, room()).lens));
       changedView();
@@ -440,7 +442,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         name = solidState.solid;
         off = findMiddle(renderer.getStrokesInSight() || []);
         const at = windowAt(camera.getCoords(), 0);
-        if (extra) extra.warm(middleOf(name, solidState.faceIndex, at.x, at.y), zoom());
+        if (extra) extra.warm(middleOf(name, at.x, at.y), zoom());
         const here = solidState.faceIndex;
         const strokes = renderer.getStrokesInSight();
         if (strokes && !layers.get(name, here)) layers.give(name, here, at, strokes);

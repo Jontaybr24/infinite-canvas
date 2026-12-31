@@ -204,7 +204,7 @@ CREATE INDEX IF NOT EXISTS idx_reviews_painter
 export const REPORT_SQL = Object.freeze({
   getLatestCanvas: `
       SELECT * FROM canvases
-      WHERE parent_id IS NULL
+      WHERE parent_id IS NULL AND (state = 'open' OR closed_at IS NOT NULL)
       ORDER BY CASE WHEN state = 'open' THEN 0 ELSE 1 END, id DESC
       LIMIT 1
     `,
@@ -398,14 +398,15 @@ export function openDb(dataDir) {
   }
 
   const stmts = {
-    // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly)
+    // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly).
+    // Closed without a closing time: a canvas that is still being imported (canvas-file.js).
     getOpenCanvas: db.prepare(`SELECT * FROM canvases WHERE state = 'open' AND parent_id IS NULL LIMIT 1`),
     getLatestCanvas: db.prepare(REPORT_SQL.getLatestCanvas),
     getCanvasById: db.prepare(REPORT_SQL.getCanvasById),
     listClosedCanvases: db.prepare(`
-      SELECT * FROM canvases WHERE state = 'closed' AND parent_id IS NULL ORDER BY closed_at DESC, id DESC
+      SELECT * FROM canvases WHERE closed_at IS NOT NULL AND state = 'closed' AND parent_id IS NULL ORDER BY closed_at DESC, id DESC
     `),
-    listAllCanvases: db.prepare(`SELECT * FROM canvases WHERE parent_id IS NULL ORDER BY id DESC`),
+    listAllCanvases: db.prepare(`SELECT * FROM canvases WHERE parent_id IS NULL AND (state = 'open' OR closed_at IS NOT NULL) ORDER BY id DESC`),
     listAllCanvasRows: db.prepare(`SELECT * FROM canvases ORDER BY id DESC`),
     listChildSheets: db.prepare(REPORT_SQL.listChildSheets),
     getChildSheet: db.prepare(`SELECT * FROM canvases WHERE parent_id = ? AND face = ?`),

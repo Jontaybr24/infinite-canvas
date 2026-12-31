@@ -82,7 +82,9 @@ function encodeCompactTile(tile) {
   });
 }
 
-export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter, safety, nowFn, rootDir }) {
+export function createRouter({
+  dbCtx, config, auth, reports, events, rateLimiter, safety, importer, checkSheets, nowFn, rootDir,
+}) {
   const publicDir = path.join(rootDir, 'public');
   const adminDir = path.join(rootDir, 'admin');
   const limits = config.limits;
@@ -140,6 +142,8 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
     safety: safetyMgr,
     flagEvents,
     moderation,
+    importer,
+    checkSheets,
     nowFn,
     adminDir,
     maybeCheckSchedule,

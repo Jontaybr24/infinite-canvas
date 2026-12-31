@@ -90,9 +90,8 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     const live = brush && brush.live();
     if (live) list.push({ m: live, z: spaceDepth(live, cam) });
     list.sort((a, b) => b.z - a.z);
-    const paintPart = (ctx, isFront) => {
+    const marks = (ctx) => {
       for (const { m, z } of list) {
-        if ((z < FAR) !== isFront) continue;
         const strength = spaceStrength(m, z, cam, (m.width3D * cam.fLen) / z);
         if (strength > 0.01) paintSpaceMark(ctx, m, cam, strength, view.dark);
         if (picked.has(m.id)) traceMark(ctx, m, cam);
@@ -101,8 +100,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     };
     if (busy) redraw();
     return {
-      behind: (ctx) => paintPart(ctx, false),
-      front: (ctx) => paintPart(ctx, true),
+      marks,
       over(ctx) {
         if (spot) paintSpot(ctx, frame, now);
         if (on && brush && host.tool() === 'draw') brush.paintGuide(ctx, frame, paintLevel);

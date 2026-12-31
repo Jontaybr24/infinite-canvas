@@ -3,7 +3,6 @@
 // square on all six faces of the cube closes to a cube, and smaller drawings nest inside bigger ones.
 // The person looks straight on (no vanishing point), so a face seen square-on is exactly its flat canvas.
 
-import { quatToMat } from './solids.js';
 import { getShape } from './space-layout.js';
 
 const JOIN_Z = 0.75; // drawings made at zooms further apart than this are not taken for one
@@ -160,9 +159,10 @@ export function middleDrawing(items, near, size) {
   return best;
 }
 
-// Which point of space is in the middle of the volume when a face shows (x, y) of its canvas.
-export function middleOf(name, face, x, y) {
-  const { U, V } = getShape(name).faces[face];
+// Which point of space is in the middle of the volume when the canvases show (x, y). The same for every face,
+// so that a 3D drawing stays where it is when the person turns to another one.
+export function middleOf(name, x, y) {
+  const { U, V } = getShape(name).faces[0];
   return [0, 1, 2].map((k) => U[k] * x + V[k] * y);
 }
 
@@ -172,10 +172,4 @@ export function glideView(a, b, t) {
   const s0 = 2 ** a.z, s1 = 2 ** b.z;
   const k = Math.abs(a.z - b.z) < 1e-4 ? 1 - t : (1 / 2 ** z - 1 / s1) / (1 / s0 - 1 / s1);
   return { x: b.x + (a.x - b.x) * k, y: b.y + (a.y - b.y) * k, z };
-}
-
-// Moves the middle by pixels of the screen, for a volume turned by `q` and shown `scale` px per canvas pixel.
-export function slideMiddle(c, q, dx, dy, scale) {
-  const M = quatToMat(q);
-  return c.map((v, k) => v - (M[k] * dx + M[3 + k] * dy) / scale);
 }

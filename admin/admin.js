@@ -3,6 +3,7 @@
 import { createFlaggedPanel } from './flagged-panel.js';
 import { createStatsPanel } from './stats-panel.js';
 import { createPostsPanel } from './posts-panel.js';
+import { exportLink, setupImport } from './canvas-files.js';
 
 const PORTAL_BASE = window.location.pathname.startsWith('/master') ? '/master' : '/admin';
 
@@ -315,6 +316,7 @@ async function refresh() {
     modLink.href = `${PORTAL_BASE}/canvas/${c.id}`;
     modLink.textContent = 'Moderate';
     tdAct.appendChild(modLink);
+    tdAct.append(' · ', exportLink(PORTAL_BASE, c));
     if (c.state === 'closed') {
       tdAct.append(' · ');
       const viewLink = document.createElement('a');
@@ -366,6 +368,14 @@ startForm.addEventListener('submit', async (e) => {
   newClosesInput.value = '';
   setBanner(`Deployed "${res.data.canvas.title}" — live now.`, { showOpen: true });
   refresh();
+});
+
+setupImport({
+  button: document.getElementById('import-btn'),
+  input: document.getElementById('import-file'),
+  portalBase: PORTAL_BASE,
+  onStatus: (msg, isError) => setBanner(msg, { isError: Boolean(isError) }),
+  onDone: refresh,
 });
 
 copyLiveBtn.addEventListener('click', async () => {

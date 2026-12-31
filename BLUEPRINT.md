@@ -25,6 +25,7 @@ src/spatial-grid.js       extent-tiered 2D spatial hash accelerator for 150k+ st
 src/safety.js             authoritative server-side Safe Mode & Hate Symbol classifier + moderator Mark Safe / Mark NSFW overrides
 src/space-strokes.js      3D brush strokes: save, load around a point, sort by viewing direction for Safe Mode
 src/reports.js            dashboard numbers and the contributors list, worked out in a worker thread on a big canvas
+src/canvas-file.js        one canvas as a file: export, and import as a closed canvas
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
@@ -112,7 +113,8 @@ public/shared/background.js   DONE and tested. Do not change its look or its tes
 public/shared/brushes/    index.js (list + metadata), one file per brush family
 admin/                    outside public/: master-init.html, mod-invite.html, index.html, mod.html, canvas.html, admin.js, mod.js,
                           moderate.js, mod-hit.js, flagged-panel.js, review-cards.js, review-list.js (lists and answers, no DOM),
-                          inspect-bar.js (bar over the canvas for the drawing under review), stats-panel.js, posts-panel.js, admin.css
+                          inspect-bar.js (bar over the canvas for the drawing under review), stats-panel.js, posts-panel.js,
+                          canvas-files.js (export and import), admin.css
 test/*.test.js
 scripts/backup.js         WAL-safe SQLite backup script
 scripts/forget-master-name.js  opens /master/init again when the owner forgot their username
@@ -322,6 +324,8 @@ POST /master/api/moderators/invite       create one-time moderator invite link
 DELETE /master/api/moderators/invite/:hash | POST /master/api/moderators/:id/revoke
 POST /mod/login | /mod/logout | /mod/invite/:token
 GET  /master/api/canvases/:id/flagged    (and /mod/api/canvases/:id/flagged) saved server flags & previews (with face & linkQuery)
+GET  /master/api/canvases/:id/export     (one canvas as a gzipped file, nothing about its visitors)
+POST /master/api/canvases/import         (such a file becomes a closed canvas of its own)
 POST /master/api/strokes/remove | restore | mark-safe | mark-nsfw  (and /mod/api/strokes/*, /admin/api/strokes/*)
 ```
 GET  /master/api/strokes/:id/drawing     every mark of the same drawing by the same artist (and /mod/...)

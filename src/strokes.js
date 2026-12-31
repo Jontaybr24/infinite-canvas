@@ -8,8 +8,8 @@ import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
 import { attachViews, readSpacePart, saveSpacePart } from './space-strokes.js';
 
-const MAX_CHILD_SHEETS_PER_ROOT = 56; // 50 faces and the 3D space of six shapes
-const MAX_DIVE_ID = 2 ** 31 - 1;
+export const MAX_CHILD_SHEETS_PER_ROOT = 56; // 50 faces and the 3D space of six shapes
+export const MAX_DIVE_ID = 2 ** 31 - 1;
 
 export { extractTileEchoes };
 
@@ -42,6 +42,20 @@ export function formatPublicStroke(row) {
   if (row.view) out.view = row.view;
   if (row.dive) out.dive = row.dive;
   return out;
+}
+
+// Writes a checked stroke into a sheet, in the middle of a transaction. The people in `who` must be known already.
+export function saveStroke(dbCtx, sheetId, who, parsed, { space, dive, at }) {
+  const { stmts } = dbCtx;
+  const id = Number(stmts.insertStrokeWithAuthor.run(
+    sheetId, who.sessionId, who.ipKey, who.painterKey, who.userId ?? null, who.authorName ?? null,
+    parsed.brush, parsed.color, parsed.opacity, parsed.width, parsed.seed,
+    parsed.ox, parsed.oy, parsed.q, parsed.ptsBytes, parsed.extent, parsed.bytes, parsed.ink, at,
+  ).lastInsertRowid);
+  stmts.insertStrokeRt.run(id, parsed.minx, parsed.maxx, parsed.miny, parsed.maxy, sheetId);
+  if (space) saveSpacePart(dbCtx, id, sheetId, space);
+  if (dive !== null) stmts.insertDive.run(id, sheetId, dive);
+  return id;
 }
 
 export function addStroke(dbCtx, opts) {
@@ -198,38 +212,8 @@ export function addStroke(dbCtx, opts) {
     if (budgetPlan) commitBudget(dbCtx, budgetPlan);
 
     dbCtx.stmts.addPeople.run(sessionId, ipKey, painterKey || sessionId);
-    const ins = dbCtx.stmts.insertStrokeWithAuthor.run(
-      sheet.id,
-      sessionId,
-      ipKey,
-      painterKey || sessionId,
-      userId,
-      authorName,
-      parsed.brush,
-      parsed.color,
-      parsed.opacity,
-      parsed.width,
-      parsed.seed,
-      parsed.ox,
-      parsed.oy,
-      parsed.q,
-      parsed.ptsBytes,
-      parsed.extent,
-      parsed.bytes,
-      parsed.ink,
-      nowMs,
-    );
-    const strokeId = Number(ins.lastInsertRowid);
-    dbCtx.stmts.insertStrokeRt.run(
-      strokeId,
-      parsed.minx,
-      parsed.maxx,
-      parsed.miny,
-      parsed.maxy,
-      sheet.id,
-    );
-    if (space) saveSpacePart(dbCtx, strokeId, sheet.id, space);
-    if (dive !== null) dbCtx.stmts.insertDive.run(strokeId, sheet.id, dive);
+    const who = { sessionId, ipKey, painterKey: painterKey || sessionId, userId, authorName };
+    const strokeId = saveStroke(dbCtx, sheet.id, who, parsed, { space, dive, at: nowMs });
     dbCtx.stmts.addCanvasBytes.run(parsed.bytes, sheet.id);
     dbCtx.stmts.addRootTotals.run(parsed.bytes, 1, root.id);
 

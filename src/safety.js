@@ -160,6 +160,7 @@ export function createSafetyManager(dbCtx) {
   // While a scan of everything runs: strokeId -> when it was last judged here. The scan reads a sheet once and
   // saves later, so what was drawn or erased in between is only known here.
   let judged = null;
+  let scans = 0;
 
   function cacheRowEntry(row) {
     let entry = rowCache.get(row.id);
@@ -484,7 +485,10 @@ export function createSafetyManager(dbCtx) {
   return {
     evaluateNeighborhood,
     applyEvaluatedRows,
-    watch(on) { judged = on ? new Map() : null; },
+    watch(on) {
+      scans += on ? 1 : -1;
+      judged = scans > 0 ? judged ?? new Map() : null;
+    },
     judgedSince: (id, time) => Boolean(judged) && judged.get(id) >= time,
     backfillCanvas,
     markStrokesSafe,

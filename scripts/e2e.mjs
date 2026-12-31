@@ -183,6 +183,28 @@ const parts = {
     await p.waitForTimeout(1600);
     check(!(await p.place()).body.includes('in-'), 'Face goes back to a flat canvas');
     await p.done();
+    // A 3D drawing far from the middle is there on every face
+    const d = await visit('/?s=cube&f=0&x=31000&y=30500&z=2');
+    await d.click('.volume-mode button:has-text("Free")');
+    await d.waitForTimeout(1500);
+    await d.click('button:has-text("3D Brush")');
+    await d.waitForTimeout(700);
+    await d.drag([600, 360], [690, 440]);
+    await d.waitForTimeout(800);
+    await d.keyboard.press('b');
+    const seen = [];
+    for (const face of [2, 5]) {
+      const other = await visit(`/?s=cube&f=${face}&x=31000&y=30500&z=2`, { context: d.context() });
+      await other.click('.volume-mode button:has-text("Free")');
+      await other.waitForTimeout(1800);
+      seen.push([other, await other.patch(500, 260, 280, 280)]);
+    }
+    await d.keyboard.press('Control+z');
+    await d.waitForTimeout(1200);
+    let gone = 0;
+    for (const [other, was] of seen) { if (await other.patch(500, 260, 280, 280) !== was) gone++; await other.close(); }
+    check(gone === 2, 'a 3D drawing is seen from the other faces too', `${gone} of 2`);
+    await d.done();
   },
 
   async leaving() {

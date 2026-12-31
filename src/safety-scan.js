@@ -33,14 +33,20 @@ if (!isMainThread && workerData && workerData.safetyScan) {
   parentPort.postMessage({ done: true });
 }
 
-export function startSafetyScan(dbCtx, safety, { onFlags = () => {}, log = () => {} } = {}) {
+// After a start: every sheet, if the rules are not the ones of the last check.
+export function startSafetyScan(dbCtx, safety, opts) {
   const { stmts } = dbCtx;
   if (stmts.getMeta.get('safety_version')?.value === CURRENT_SAFETY_VERSION) {
     return { done: Promise.resolve(false), stop() {} };
   }
-  const sheets = stmts.listAllCanvasRows.all();
+  return scanSheets(dbCtx, safety, stmts.listAllCanvasRows.all(), {
+    ...opts, finish: () => stmts.setMeta.run('safety_version', CURRENT_SAFETY_VERSION),
+  });
+}
+
+export function scanSheets(dbCtx, safety, sheets, { onFlags = () => {}, log = () => {}, finish = () => {} } = {}) {
+  const { stmts } = dbCtx;
   const total = sheets.reduce((n, c) => n + c.stroke_count, 0);
-  const finish = () => stmts.setMeta.run('safety_version', CURRENT_SAFETY_VERSION);
   if (dbCtx.dbPath === ':memory:' || total <= SMALL_DB_STROKES) {
     for (const c of sheets) safety.backfillCanvas(c.id);
     finish();

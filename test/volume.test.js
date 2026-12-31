@@ -10,7 +10,7 @@ import { insideOf, makeSpaceMark } from '../public/js/space-layer.js';
 import { SPACE_UNIT } from '../public/shared/space-math.js';
 import { SHAPES, getShape, projectFace } from '../public/shared/space-layout.js';
 import { quatAxisAngle, quatToMat } from '../public/shared/solids.js';
-import { glideView, middleOf, reachOf, slideMiddle, sortIntoSheets, volumeSize } from '../public/shared/volume-math.js';
+import { glideView, middleOf, reachOf, sortIntoSheets, volumeSize } from '../public/shared/volume-math.js';
 
 const item = (pts, z = 0, id = 0) => {
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
@@ -79,17 +79,24 @@ test('one face fills the screen from inside; opened up the whole volume is in si
   }
 });
 
-test('views glide from place to place, and the middle follows the hand', () => {
+test('views glide from place to place', () => {
   const a = { x: 100, y: -50, z: 3 }, b = { x: 0, y: 0, z: -2 };
   for (const [t, end] of [[0, a], [1, b]]) {
     const v = glideView(a, b, t);
     for (const k of ['x', 'y', 'z']) assert.ok(Math.abs(v[k] - end[k]) < 1e-9);
   }
   assert.deepEqual(glideView({ x: 0, y: 0, z: 1 }, { x: 10, y: 4, z: 1 }, 0.5), { x: 5, y: 2, z: 1 });
-  const c = middleOf('cube', 2, 30, 40);
-  const { U, V } = getShape('cube').faces[2];
-  assert.ok(Math.abs(U[0] * c[0] + U[1] * c[1] + U[2] * c[2] - 30) < 1e-9 && Math.abs(V[0] * c[0] + V[1] * c[1] + V[2] * c[2] - 40) < 1e-9);
-  assert.deepEqual(slideMiddle([0, 0, 0], [0, 0, 0, 1], 10, 20, 2), [-5, -10, 0]);
+});
+
+test('a 3D drawing is in the volume of its X and Y, whichever face it is seen from', () => {
+  for (const name of ['cube', 'tetrahedron', 'octahedron', 'dodecahedron', 'icosahedron']) {
+    const { U, V } = getShape(name).faces[0];
+    const c = middleOf(name, 4000, 3000);
+    assert.ok(Math.abs(U[0] * c[0] + U[1] * c[1] + U[2] * c[2] - 4000) < 1e-6 && Math.abs(V[0] * c[0] + V[1] * c[1] + V[2] * c[2] - 3000) < 1e-6);
+    // Moving the canvas moves the middle by as much, wherever it is
+    const d = middleOf(name, 4010, 2990), e = middleOf(name, 10, -10);
+    for (let k = 0; k < 3; k++) assert.ok(Math.abs(d[k] - c[k] - e[k]) < 1e-6);
+  }
 });
 
 test('3D strokes end at the walls of the volume around the place looked at', () => {

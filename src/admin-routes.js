@@ -2,10 +2,15 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
 import { sendPacked } from './answers.js';
 import { hashInviteToken } from './auth.js';
 import {
   closeCanvas,
+  formatRootCanvas,
+  getRootCanvasById,
   listAllCanvases,
   startCanvas,
   updateCanvas,
@@ -15,6 +20,7 @@ import {
   removeStrokes,
   restoreStrokes,
 } from './strokes.js';
+import { canvasFileName, exportCanvas } from './canvas-file.js';
 import { createMasterInit } from './master-init.js';
 import { archivePost, createPost, listPublicPosts } from './posts.js';
 import {
@@ -51,6 +57,8 @@ export function createAdminHandler({
   safety,
   flagEvents,
   moderation,
+  importer,
+  checkSheets,
   nowFn,
   adminDir,
   maybeCheckSchedule,
@@ -208,6 +216,32 @@ export function createAdminHandler({
     if (m && method === 'GET') {
       const count = countBySessionOf(dbCtx, Number(m[1]), Number(m[2]));
       sendJson(req, res, 200, { count });
+      return;
+    }
+
+    m = sub.match(/^\/api\/canvases\/(\d+)\/export$/);
+    if (m && method === 'GET') {
+      const root = getRootCanvasById(dbCtx, Number(m[1]));
+      if (!root) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${canvasFileName(root)}"` });
+      // When it fails halfway the connection breaks, and the browser says that the download failed
+      await pipeline(Readable.from(exportCanvas(dbCtx, root)), createGzip(), res).catch((err) => {
+        if (err.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error(`Export failed: ${err.message}`);
+      });
+      return;
+    }
+
+    if (sub === '/api/canvases/import' && method === 'POST') {
+      let done;
+      try {
+        done = await importer.run(req.iterator({ destroyOnReturn: false }));
+      } catch (err) {
+        req.resume(); // so that the browser gets to read the answer
+        throw err;
+      }
+      if (done.needsCheck) checkSheets(done.sheetIds);
+      const canvas = formatRootCanvas(dbCtx, getRootCanvasById(dbCtx, done.rootId), nowFn(), limits);
+      sendJson(req, res, 201, { canvas, checking: done.needsCheck });
       return;
     }
 

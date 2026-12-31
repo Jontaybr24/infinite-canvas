@@ -399,7 +399,7 @@ export function validateAndDecodeStroke(raw, limits = CODEC_LIMITS) {
     throw err;
   }
   const { brush, color, opacity, width, seed, ox, oy, q, pts } = raw;
-  const meta = typeof brush === 'string' ? BRUSH_META_MAP[brush] : null;
+  const meta = typeof brush === 'string' && Object.hasOwn(BRUSH_META_MAP, brush) ? BRUSH_META_MAP[brush] : null;
   if (!meta) {
     const err = new Error('Unknown brush');
     err.status = 400;
