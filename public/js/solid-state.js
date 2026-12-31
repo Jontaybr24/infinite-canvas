@@ -62,10 +62,13 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
   const activeFaceKey = () => (solid === 'flat' ? null : faceKey(solid, faceIndex));
   const sheetIdFor = (s, f) => (rootId == null ? null : (!s || s === 'flat' ? rootId : (sheetMap.get(faceKey(s, f)) ?? null)));
   const spaceSheetId = (s = solid) => sheetMap.get(`${s}-space`) ?? null; // marks of the 3D brush
+  function keyOfSheet(sheetId) {
+    for (const [key, id] of sheetMap) if (id === sheetId) return key;
+    return null;
+  }
   function placeOf(sheetId) {
     if (sheetId === rootId) return { solid: 'flat', face: 0 };
-    for (const [key, id] of sheetMap) if (id === sheetId) return parseFaceKey(key);
-    return null;
+    return parseFaceKey(keyOfSheet(sheetId));
   }
   const activeSheetId = () => sheetIdFor(solid, faceIndex);
 
@@ -86,7 +89,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     get faceIndex() { return faceIndex; },
     setRootCanvas,
     registerSheet(face, id) { if (face && Number.isInteger(id)) sheetMap.set(face, id); },
-    saveCamera, getSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, spaceSheetId, placeOf, setSolid, setFace,
+    saveCamera, getSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, spaceSheetId, keyOfSheet, placeOf, setSolid, setFace,
     isForActiveSheet(cid) { return cid == null ? true : (activeSheetId() != null && cid === activeSheetId()); },
     getFaceLabel: () => formatFaceLabel(solid, faceIndex),
     getShareSolid: () => (solid === 'flat' ? null : solid),

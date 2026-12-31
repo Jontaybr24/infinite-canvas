@@ -7,12 +7,14 @@ import { createStrokeStore, decodeStrokePoints, drawStrokeIntoRect } from './str
 import { createRasterPool, pickTileResolution } from './tile-pool.js';
 import { compositeVisibleTiles, createRasterJob, stepRasterJob } from './tile-draw.js';
 import {
+  addStrokesToTiles,
   applyFlagsToTiles,
   applyRemoveToTiles,
   applyRestoreToTiles,
   applyStrokeToTiles,
   collectTileEchoes,
   computeLocalEchoPairs,
+  packIds,
   splitByServerFlag,
 } from './tile-mutations.js';
 import {
@@ -72,6 +74,7 @@ export function createTileStore(onTileReady, opts = {}) {
   let lastCam = null;
   let nsfwEnabled = false;
   let maxTimeMs = null;
+  let extraFor = null; // canvas id -> strokes to add to its tiles, see face-cast.js
 
   let activeRasterJob = null;
 
@@ -243,7 +246,7 @@ export function createTileStore(onTileReady, opts = {}) {
       const echoPairs = computeLocalEchoPairs(strokes, z, worldSize);
       const tile = {
         key, canvasId: cid, z, x, y,
-        strokeIds: matched.length > 0 ? Int32Array.from(matched) : EMPTY_I32,
+        strokeIds: packIds(matched),
         complete: true, empty: matched.length === 0, maxId,
         serverEchoes: [],
         localEchoes: echoPairs.all,
@@ -302,7 +305,7 @@ export function createTileStore(onTileReady, opts = {}) {
     if (!added && kept.length === job.cursor) return;
     if (added) records.sort((a, b) => a.id - b.id);
     job.records = records;
-    job.ids = Int32Array.from(records, (rec) => rec.id);
+    job.ids = packIds(records.map((rec) => rec.id));
     job.cursor = job.ids.length;
   }
 
@@ -407,12 +410,28 @@ export function createTileStore(onTileReady, opts = {}) {
       prev.res = res;
       return null;
     }
+    if (typeof cid === 'string') { // nobody has drawn on this face yet
+      enqueueReceivedTile({ key, cid, z, x, y, priority, distSq, res }, null, { complete: true });
+      if (onTileReady) onTileReady();
+      return dataTiles.get(key) || null;
+    }
     fetchQueue.set(key, { key, cid, z, x, y, priority, distSq, res });
     return null;
   }
 
   function enqueueReceivedTile(best, meta, tileData) {
-    const rawStrokes = Array.isArray(tileData.strokes) ? tileData.strokes : [];
+    let rawStrokes = Array.isArray(tileData.strokes) ? tileData.strokes : [];
+    let complete = Boolean(tileData.complete);
+    const extra = extraFor && extraFor(best.cid);
+    if (extra) {
+      const box = tileBoxCoords(best.z, best.x, best.y);
+      const added = [];
+      for (const s of extra) {
+        if (!boxesOverlap(s._bbox, box)) continue;
+        if (s._bbox.extent * (2 ** best.z) < 0.5) complete = false; else added.push(s);
+      }
+      if (added.length > 0) rawStrokes = rawStrokes.concat(added).sort((a, b) => a.id - b.id);
+    }
     // If most strokes are already deduplicated in strokeStore, ingest synchronously in <0.2 ms!
     let newStrokeCount = 0;
     for (let i = 0; i < rawStrokes.length; i++) {
@@ -424,11 +443,11 @@ export function createTileStore(onTileReady, opts = {}) {
       distSq: best.distSq,
       res: meta ? meta.res : best.res,
       rawStrokes,
-      ids: rawStrokes.length > 0 ? new Int32Array(rawStrokes.length) : EMPTY_I32,
+      ids: packIds(rawStrokes.map((s) => s.id)),
       records: new Array(rawStrokes.length),
       cursor: 0,
       maxId: 0,
-      complete: Boolean(tileData.complete),
+      complete,
       serverEchoes: Array.isArray(tileData.echoes) ? tileData.echoes : [],
       rev: tileData.rev ?? 0,
     };
@@ -832,6 +851,15 @@ export function createTileStore(onTileReady, opts = {}) {
       journal.noteStroke(canvasId, stroke, bbox);
       return applyStrokeToTiles(mutCtx(), stroke, bbox);
     },
+    setExtra(fn) { extraFor = fn; },
+    // Many strokes at once: each tile is painted once, and keeps its picture until then.
+    addStrokes(strokes) {
+      for (const tile of addStrokesToTiles(mutCtx(), strokes)) {
+        const raster = rasterPool.get(tile.key);
+        if (raster && isTileVisible(tile)) enqueueRaster(tile.key, 0, 0, raster.res, false);
+        else rasterPool.remove(tile.key);
+      }
+    },
     applyRemove(ids, bboxes) {
       journal.noteRemoved(ids);
       return applyRemoveToTiles(mutCtx(), ids, bboxes);
@@ -875,7 +903,8 @@ export function createTileStore(onTileReady, opts = {}) {
           if (seenIds.has(id)) continue;
           seenIds.add(id);
           const s = strokeStore.get(id);
-          if (s) out.push(s);
+          // A 3D drawing seen on this face goes by its own number
+          if (s) out.push(Number.isInteger(id) ? s : { ...s, id: Math.floor(id) });
         }
       }
       return out;

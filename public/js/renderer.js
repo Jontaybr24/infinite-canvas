@@ -24,6 +24,7 @@ export function createRenderer(canvasEl, camera) {
   let liftedDraw = null;
 
   let canvasId = null;
+  let cast = null; // 3D drawings seen on this face
   let vw = 0;
   let vh = 0;
   let dpr = 1;
@@ -41,6 +42,7 @@ export function createRenderer(canvasEl, camera) {
 
   const tileStore = createTileStore(() => scheduleDraw());
   tileStore.setNsfwFilterEnabled(nsfwFilterEnabled);
+  const sheetOrBlank = (id) => id ?? (cast && cast.blankId());
 
   function updateBackground(isMoving) {
     const changed = smoothBg.update(camera, vw, vh, dpr, bgDirty, isMoving);
@@ -70,6 +72,7 @@ export function createRenderer(canvasEl, camera) {
     updateBackground(isMoving);
     smoothBg.draw(ctx, vw, vh, dpr);
     ctx.imageSmoothingEnabled = true;
+    if (cast) cast.look(camera, vw, vh);
 
     let keepAnimating = tileStore.drawVisible(ctx, camera, vw, vh, dpr, now, isMoving);
 
@@ -145,7 +148,8 @@ export function createRenderer(canvasEl, camera) {
   function setCanvasId(id, opts) {
     if (canvasId === id && !(opts && opts.clearCache)) return;
     canvasId = id;
-    tileStore.setCanvasId(id, opts);
+    if (cast) cast.look(camera, vw, vh);
+    tileStore.setCanvasId(sheetOrBlank(id), opts);
     optimistic.length = 0;
     liveStroke = null;
     scheduleDraw(true);
@@ -280,6 +284,14 @@ export function createRenderer(canvasEl, camera) {
     setContrastHandler(fn) { onContrast = fn; },
     setDepthOverlay(fn) { depthOverlayDraw = fn; scheduleDraw(); },
     setOverlayDraw(fn) { overlayDraw = fn; scheduleDraw(); },
+    // Made with the space view, after the page is already in use
+    setCast(make) {
+      cast = make(tileStore, scheduleDraw);
+      tileStore.setExtra(cast.strokesFor);
+      if (canvasId == null) tileStore.setCanvasId(sheetOrBlank(null));
+      scheduleDraw();
+      return cast;
+    },
     setLiftedRenderer(fn) { liftedDraw = fn || null; bgDirty = true; scheduleDraw(); },
     setNsfwFilterEnabled,
     isNsfwFilterEnabled: () => nsfwFilterEnabled,

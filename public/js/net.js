@@ -108,6 +108,10 @@ export function fetchSpace(sheetId, { x, y, z, dist }, signal) {
   return requestJson(`/api/canvases/${sheetId}/space?x=${x}&y=${y}&z=${z}&dist=${dist}`, { signal });
 }
 
+export function fetchFaceCast(sheetId, { face, x, y, r }) {
+  return requestJson(`/api/canvases/${sheetId}/space?face=${face}&x=${x}&y=${y}&r=${r}`);
+}
+
 export async function fetchTileBatch(canvasId, z, coords, signal) {
   if (!coords || coords.length === 0) return { ok: true, status: 200, data: [] };
   const tilesParam = coords.map((c) => `${c.x}:${c.y}`).join(',');

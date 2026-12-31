@@ -7,6 +7,12 @@ import { TILE_CLIP, TILE_PX, boxesOverlap, tileBoxCoords, tileKey } from './tile
 
 const EMPTY_I32 = new Int32Array(0);
 
+// Stroke ids of a tile in little memory. Only 3D drawings seen on a face have fractions in theirs.
+export function packIds(ids) {
+  if (ids.length === 0) return EMPTY_I32;
+  return ids.every(Number.isInteger) ? Int32Array.from(ids) : Float64Array.from(ids);
+}
+
 export function splitByServerFlag(strokes) {
   let hasNsfw = false;
   for (let i = 0; i < strokes.length; i++) {
@@ -31,7 +37,8 @@ export function computeLocalEchoPairs(strokes, z, worldSize) {
 }
 
 function appendStrokeId(tile, id, sorted) {
-  const next = new Int32Array(tile.strokeIds.length + 1);
+  const Ids = Number.isInteger(id) ? tile.strokeIds.constructor : Float64Array;
+  const next = new Ids(tile.strokeIds.length + 1);
   next.set(tile.strokeIds);
   next[tile.strokeIds.length] = id;
   if (sorted) next.sort();
@@ -117,6 +124,34 @@ export function applyStrokeToTiles(ctx, stroke, bbox) {
   return changed || pts.length > 0;
 }
 
+// Adds strokes to the tiles they touch without painting; returns the tiles that changed.
+export function addStrokesToTiles({ canvasId, dataTiles, strokeStore, resolveStrokes }, strokes) {
+  const changed = [];
+  for (const tile of dataTiles.values()) {
+    if (tile.canvasId !== canvasId) continue;
+    const box = tileBoxCoords(tile.z, tile.x, tile.y);
+    const have = new Set(tile.strokeIds);
+    const added = [];
+    for (const s of strokes) {
+      if (have.has(s.id) || !boxesOverlap(s._bbox, box)) continue;
+      if (s._bbox.extent * (2 ** tile.z) < 0.5) { tile.complete = false; continue; }
+      added.push(strokeStore.retain(s).id);
+    }
+    if (added.length === 0) continue;
+    const ids = Float64Array.from([...tile.strokeIds, ...added]).sort();
+    tile.strokeIds = packIds(ids);
+    tile.maxId = ids[ids.length - 1];
+    tile.empty = false;
+    if (ids.length <= 400 && tile.serverEchoes.length === 0) {
+      const echoPairs = computeLocalEchoPairs(resolveStrokes(tile), tile.z, TILE_PX / (2 ** tile.z));
+      tile.localEchoes = echoPairs.all;
+      tile.localSafeEchoes = echoPairs.safe;
+    }
+    changed.push(tile);
+  }
+  return changed;
+}
+
 export function applyRemoveToTiles(ctx, ids, bboxes) {
   const { canvasId, dataTiles, strokeStore, rasterPool, resolveStrokes, isTileVisible, rasterizeDualLayers } = ctx;
   const idSet = new Set(ids);
@@ -135,7 +170,7 @@ export function applyRemoveToTiles(ctx, ids, bboxes) {
       else kept.push(id);
     }
     if (!removedAny) continue;
-    tile.strokeIds = kept.length > 0 ? Int32Array.from(kept) : EMPTY_I32;
+    tile.strokeIds = packIds(kept);
     tile.empty = kept.length === 0;
     tile.serverEchoes = [];
     const strokes = resolveStrokes(tile);

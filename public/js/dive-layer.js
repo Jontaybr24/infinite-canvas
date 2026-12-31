@@ -42,7 +42,7 @@ export function joinDives(raws, shape) {
       }
       lines.push({
         id: raw.id, face: raw.face, color: raw.color, alpha: (raw.opacity ?? 1) * (SOFT[raw.brush] ?? 1),
-        width: raw.width / FACE_UNIT, t: raw.t ?? null, f: raw.f || 0, uv, count,
+        width: raw.width / FACE_UNIT, brush: raw.brush, opacity: raw.opacity, seed: raw.seed, q: raw.q, t: raw.t ?? null, f: raw.f || 0, uv, count,
         from: depthOf(levels[i] - top), to: depthOf((levels[i + 1] ?? levels[i]) - top),
       });
     });

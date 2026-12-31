@@ -40,7 +40,8 @@ export function createSolidController({
     if (!loading) {
       loading = Promise.all([
         import('./face-textures.js'), import('./space-view.js'), import('./space-air.js'), import('./space-hud.js'), import('./space-controls.js'),
-      ]).then(([ft, sv, sa, sh, sc]) => {
+        import('./face-cast.js'),
+      ]).then(([ft, sv, sa, sh, sc, fc]) => {
         const textures = ft.createFaceTextures({
           onDirty: () => { if (parts && parts.view.isOn) renderer.scheduleDraw(); },
           getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
@@ -69,7 +70,8 @@ export function createSolidController({
           enter: () => view.enter(view.focus), toggleLock: () => view.setLocked(!view.locked), toggleBrush,
           setPlane: air.setPlane, resetDepth: air.resetDepth, toggleTurn: () => { spaceHost.key('h'); later(); },
         });
-        parts = { view, air, hud, controls, textures };
+        const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives: view.dives, tiles, onChange: redraw }));
+        parts = { view, air, hud, controls, textures, cast };
         return parts;
       });
       loading.catch(() => { loading = null; });
@@ -109,8 +111,8 @@ export function createSolidController({
     syncRootCanvas() { each((p) => { p.view.sheetsChanged(); p.air.reload(); sync(); }); },
     setNsfwFilterEnabled(en) { each((p) => p.view.setNsfwFilterEnabled(en)); },
     setMaxTime(ts) { each((p) => p.view.setMaxTime(ts)); },
-    onLiveEvent(type, sid, p) { each((q) => { q.view.onLiveEvent(type, sid, p); q.air.onLiveEvent(type, sid, p); }); },
-    onReconnect() { each((p) => { p.textures.markStale(); p.view.sheetsChanged(); p.air.reload(); }); },
+    onLiveEvent(type, sid, p) { each((q) => { q.cast.onLiveEvent(type, sid, p); q.view.onLiveEvent(type, sid, p); q.air.onLiveEvent(type, sid, p); }); },
+    onReconnect() { each((p) => { p.cast.reload(); p.textures.markStale(); p.view.sheetsChanged(); p.air.reload(); }); },
     resize() { each((p) => p.view.resize()); },
     destroy() {
       each((p) => { p.controls.destroy(); p.air.destroy(); p.view.destroy(); p.hud.destroy(); p.textures.freeAll(); });

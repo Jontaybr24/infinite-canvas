@@ -1,7 +1,7 @@
 // Everything that floats in the air around the shape in front: the marks of the 3D brush, the brush
 // itself with its tools, the frame around a drawing somebody was sent to, and what a moderator picked.
 
-import { FACE_UNIT, toScreen } from '../shared/space-layout.js';
+import { FACE_UNIT, getShape, toScreen } from '../shared/space-layout.js';
 import { SPACE_UNIT, spaceToPlane, viewBasis } from '../shared/space-math.js';
 import { quatToMat } from '../shared/solids.js';
 import { createSpaceLayer } from './space-layer.js';
@@ -23,6 +23,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   let picked = new Set();
   let watch = false; // looked at from inside, so the shape turns to glass
   let filter = null;
+  let inside = false; // something floats inside the shape, so its faces let it shine through
 
   function cameraOf(cx, cy, px, M) {
     const { vw, vh } = renderer.size;
@@ -47,6 +48,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     shown = next;
     spot = null;
     watch = false;
+    inside = false;
     if (next) layer.start(); else layer.stop();
   }
 
@@ -75,13 +77,15 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   function paint({ name, M, cx, cy, px, vw, vh, now, filter: f, scene }) {
     filter = f;
     const cam = cameraOf(cx, cy, px, M);
-    const mid = [0, 1, 2].map((k) => (M[k] * (vw / 2 - cx) + M[3 + k] * (vh / 2 - cy)) / px * PER_FACE);
-    if (!view.flying) layer.loadAround(mid, (Math.min(vw, vh) * 1.2 * PER_FACE) / px);
+    const reach = Math.min(vw, vh) * 1.2 * PER_FACE;
+    if (!view.flying) layer.loadAround([0, 1, 2].map((k) => (M[k] * (vw / 2 - cx) + M[3 + k] * (vh / 2 - cy)) / px * PER_FACE), reach / px);
+    else if (!view.landing) layer.loadAround([0, 0, 0], reach / view.restPx(name)); // ready when the shape arrives
     const busy = (brush && on && brush.tick(now)) | layer.tick(now);
     const list = visible().map((m) => ({ m, z: spaceDepth(m, cam) }));
     const live = brush && brush.live();
     if (live) list.push({ m: live, z: spaceDepth(live, cam) });
     list.sort((a, b) => b.z - a.z);
+    inside = list.some(({ m }) => Math.hypot(m.cx, m.cy, m.cz) < getShape(name).radius * PER_FACE);
     const paintPart = (ctx, isFront) => {
       for (const { m, z } of list) {
         if ((z < FAR) !== isFront) continue;
@@ -127,6 +131,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
 
   const air = {
     get glass() { return on || watch; },
+    get inside() { return inside; },
     paint,
     sync,
     marks: layer, // takes own marks that are still being saved, like the flat renderer does

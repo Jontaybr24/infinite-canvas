@@ -20,13 +20,14 @@ import {
   undoStroke,
 } from './strokes.js';
 import { queryDives } from './dives.js';
+import { queryFaceCast } from './face-cast.js';
 import { SPACE_MAX_STROKES, isSpaceFace, querySpace } from './space-strokes.js';
 import {
   encodeBinaryBatch,
   encodeBinaryTile,
   encodeDeduplicatedTileBatch,
 } from '../public/shared/tile-bin.js';
-import { SOLIDS } from '../public/shared/solids.js';
+import { SOLIDS, faceCount, parseSpaceKey } from '../public/shared/solids.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
@@ -418,7 +419,21 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
       m = pathname.match(/^\/api\/canvases\/(\d+)\/space$/);
       if (m && method === 'GET') {
         const sheet = dbCtx.stmts.getCanvasById.get(Number(m[1]));
-        const at = Object.fromEntries(['x', 'y', 'z', 'dist'].map((k) => [k, Number(url.searchParams.get(k) || NaN)]));
+        const read = (...names) => Object.fromEntries(names.map((k) => [k, Number(url.searchParams.get(k) || NaN)]));
+        if (url.searchParams.has('face')) { // all the way through one face instead
+          const at = read('face', 'x', 'y', 'r');
+          const place = sheet && parseSpaceKey(sheet.face);
+          if (!place) { sendJson(req, res, 404, { error: 'Not found' }); return; }
+          const faces = place.solid === 'flat' ? 1 : faceCount(place.solid);
+          if (!Object.values(at).every(Number.isFinite) || !(at.r > 0) || !Number.isInteger(at.face) || at.face < 0 || at.face >= faces) {
+            sendJson(req, res, 400, { error: 'Invalid place' });
+            return;
+          }
+          const { rows, all } = queryFaceCast(dbCtx, sheet, place.solid, at.face, at);
+          sendJson(req, res, 200, { strokes: rows.map(formatPublicStroke), all }, { 'Cache-Control': 'no-store' });
+          return;
+        }
+        const at = read('x', 'y', 'z', 'dist');
         if (!Object.values(at).every(Number.isFinite) || !(at.dist > 0)) { sendJson(req, res, 400, { error: 'Invalid place' }); return; }
         if (!sheet || !isSpaceFace(sheet.face)) { sendJson(req, res, 404, { error: 'Not found' }); return; }
         const strokes = querySpace(dbCtx, sheet, at).map(formatPublicStroke);

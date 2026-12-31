@@ -22,7 +22,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function createSpaceView({ stageEl, camera, renderer, solidState, textures, onChange, onLeave, onLand }) {
-  const dives = createDiveLayer({ solidState, onChange: () => { if (on) renderer.scheduleDraw(); } });
+  const dives = createDiveLayer({ solidState, onChange: () => renderer.scheduleDraw() });
   const filter = { hideFlagged: renderer.isNsfwFilterEnabled(), maxTimeMs: renderer.getMaxTime() };
   const scene = createSpaceScene({ textures, dives, solidState, getFilter: () => filter });
 
@@ -250,7 +250,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       moving = true;
       return v + (goal - v) * (1 - Math.exp(-dt / ms));
     };
-    glass = near(glass, !focus || (flight && flight.landing) ? 0 : (extra?.glass ? 1 : locked ? 0 : 0.42), 110);
+    glass = near(glass, !focus || (flight && flight.landing) ? 0 : (extra?.glass ? 1 : locked && !extra?.inside ? 0 : 0.42), 110);
     dim = near(dim, focus ? 1 : 0, 140);
     for (const n of SHAPES) glow.set(n, near(glow.get(n), hovered === n || (!focus && !flight && n === solidState.solid) ? 1 : 0, 90));
     return moving;
@@ -321,6 +321,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
 
   return {
     get isOn() { return on; },
+    dives,
     get focus() { return focus; },
     get locked() { return locked; },
     get flying() { return Boolean(flight); },
@@ -329,7 +330,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     get layout() { return layout; },
     faceOf: (name) => aim.get(name),
     turnOf: (name) => turn.get(name),
-    facePx, shapeNear, touch, showAll, focusOn, enter, goBack, rotate, release, snapTo,
+    facePx, restPx: (name) => shapeScale(name) * focusCam(name).s, shapeNear, touch, showAll, focusOn, enter, goBack, rotate, release, snapTo,
     faceAt(name, sx, sy) { const { vw, vh } = size(); return scene.faceAt(name, quatToMat(turn.get(name)), { ...cam, at: layout.centers }, vw, vh, sx, sy); },
     setHover(name) { if (hovered !== name) { hovered = name; redraw(); } },
     setExtra(e) { extra = e; },
