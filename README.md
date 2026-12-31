@@ -104,5 +104,7 @@ Keep `data/secret.key` alongside backups if you want existing visitor sessions a
 - **Mouse**: drag to draw, wheel to zoom at cursor, Space / middle / right drag to pan
 - **Touch**: one finger draws, two fingers pan and pinch-zoom
 - **Trackpad**: scroll pans, pinch (`Ctrl` + wheel) zooms
-- **3D Turning Solids & Free Roam**: click **Shape** in the toolbar (or drag the bottom-right solid handle) to turn between Flat, Tetrahedron (4), Cube (6), Octahedron (8), Dodecahedron (12), and Icosahedron (20) faces; press `R` (or click **3D Roam**) on any shape for a 6-DoF perspective Free Roam camera that transposes nearby faces relative to their drawn scale & position (`WASD`/arrows fly, drag orbits, right-drag pans, wheel dollies, `Q`/`E` or `Shift`+drag rolls, double-click or `Enter` lands on that exact face spot, `Esc` exits)
-- **Shortcuts**: `B` brushes, `E` eraser, `I` eyedropper, `L` lock size, `T` lift/land 3D solid, `R` 3D Free Roam, `[` `]` size, `Ctrl+Z` undo, `H` hand tool, `0` home view, `+` / `-` zoom
+- **Space**: zoom all the way out, or press `O`, to see all six shapes. Drag a shape to turn it, click it to glide into its front canvas. Every face of every shape is its own endless canvas.
+- **Spin**: press `T` or **Spin** to turn the shape you are on. With **Snap** it glides to the nearest face when you let go; **Unlocked** leaves it where it is (`L` or the lock button). Arrows turn it, `[` `]` go face by face, `Enter` or a click lands, `Esc` goes back.
+- **3D brush**: while spinning, press `B` to paint in the air around the shape. Drag moves sideways and up, `Shift` + drag sideways and in depth, `Ctrl` + drag up and in depth. The marks also show on every flat face, seen from its side.
+- **Shortcuts on a canvas**: `B` brushes, `E` eraser, `I` eyedropper, `L` lock size, `[` `]` size, `Ctrl+Z` undo, `H` hand tool, `0` home view, `+` / `-` zoom

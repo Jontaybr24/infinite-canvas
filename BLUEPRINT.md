@@ -36,21 +36,33 @@ src/events.js             root-routed SSE hub (stroke, sheet, remove, restore, f
 src/routes.js             public routing, static files, dispatch to user, master & moderator routes
 src/user-routes.js        optional public accounts (/login, /signup, /api/me, /api/auth/*, /api/bookmarks)
 src/admin-routes.js       master /master* & legacy /admin* routes, moderator/invite management, stats, posts
+src/master-init.js        the owner chooses a username once at /master/init
+src/names.js              which account names are allowed (plain ASCII only)
+src/dives.js              Z-Axis strokes: chains of slices, one per depth
+src/space-strokes.js      3D brush strokes: checking, saving, finding   src/face-cast.js  which of them a face shows
 src/mod-routes.js         moderator /mod* routes, invite redemption, stats, flagged feed, stroke remove/restore/mark-safe
 src/http-utils.js         security headers, gzip, body parsing (16 KB public / 512 KB moderation), safe static serving
 public/index.html         live canvas          public/gallery.html   list of past canvases
 public/view.html          one past canvas      public/whats-new.html user-facing patch notes & announcements
-public/login.html         optional user sign-in / signup (neon box over flowing ASCII infinity)
+public/login.html         the one sign-in page for artists, moderators and the owner (css/auth.css, js/login.js)
 public/manifest.webmanifest + public/sw.js + public/icons/icon-{192,512}.png   installable web app (PWA)
 public/logo.svg           brand lockup         public/favicon.svg    neutral tab icon
-public/shared/solids.js   exact Platonic solid geometry (Flat, Cube, Octahedron, Dodecahedron, Icosahedron — see BLUEPRINT-3D.md)
-public/js/solid-state.js  per-face cameras & state   public/js/solid-picker.js Shape picker popover
-public/js/solid-controller.js lazy 3D turning wiring public/js/solid-view.js   orthographic turning solid + gestures
-public/js/face-textures.js bounded <=38 MB face cache public/js/solid-handle.js bottom-right turning solid handle
+public/shared/solids.js   exact Platonic solid geometry and face keys (see BLUEPRINT-3D.md)
+public/shared/space-layout.js  where the shapes float, the space camera, landing and snapping (pure math)
+public/js/solid-state.js  which shape and face is open, its sheet, a camera per face; remembers the last shape
+public/js/solid-controller.js loads the space view on first use
+public/js/space-view.js   the dark space: flights, spinning, Snap / Unlocked   space-scene.js paints it
+public/js/space-controls.js pointer, wheel and keys there   space-hud.js its bottom bar
+public/js/space-air.js    everything in the air around the front shape   space-layer.js loads the 3D marks
+public/js/space-paint.js  paints 3D marks and finds the one under a finger
+public/js/space-brush.js  the 3D brush, its movement planes and guide lines   pen-pressure.js shared with input.js
+public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
+public/js/nav-bar.js      move, zoom, Spin, All Shapes   icons.js toolbar icons
+public/js/face-textures.js bounded <=38 MB face cache
 public/js/contributors-panel.js Gallery Contributors drawer   public/js/whats-new.js What's New feed & unread badges
 public/js/visit-gate.js   18+ prompt (only when turning Safe Mode off) & Master fresh-visit announcements   public/js/pwa.js SW registration & install prompt
-public/js/account-hud.js  corner Account, artwork credit toggle & Bookmarks HUD
-public/js/ascii-infinity.js continuous flowing ASCII infinity symbol (used on all sign-in screens)
+public/js/account-hud.js  the one menu in the top right corner of every public page
+public/js/ascii-infinity.js the infinity track on the sign-in page, blue turning to purple along the loop
 public/js/camera.js       pan/zoom & 3D coords public/js/renderer.js stage + background + glints
 public/js/bg-smooth.js    WebGL/CPU C2 B-spline + IGN background de-banding (leaves background.js untouched)
 public/js/tiles.js        tile streaming LRU   public/js/tile-draw.js progressive rasterizer + compositor
@@ -67,14 +79,12 @@ public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
 public/js/nsfw-text.js    whole-word profanity & hate-slur matcher (dashed/dotted aware)
 public/js/nsfw-glyphs.js  7x7 A-Z + handwritten lowercase glyph templates & discriminators
-public/js/space-brush.js  3D brush: paints in the air of the free view; space-layer.js loads the marks, space-paint.js
-                          draws and finds them, roam-hud.js is the free view's bar, pen-pressure.js is shared with input.js
 public/js/input.js        pointer/touch/keys (pointercancel discard + auto-fit < 8 KB)
 public/js/eraser.js       visitor self-eraser (refunds ink) + hit testing
 public/js/eyedropper.js   HiDPI canvas color sampler (key I)
 public/js/brush-cursor.js brush-footprint hover ring cursor
 public/js/color-picker.js inline HSV color picker + swatches + recent colors
-public/js/toolbar.js      brush UI, eraser, eyedropper, ink meter, hand toggle
+public/js/toolbar.js      drawing tools in groups: brush look, correcting, and undo with the ink level
 public/js/coords-hud.js   3D HUD, warp popover, share link
 public/js/time-bar.js     Gallery 4th-dimension scrollable Time Scrubber
 public/js/stroke-outbox.js sends strokes in order, retries, and can take back unsent ones
@@ -86,11 +96,11 @@ public/shared/codec.js    stroke encode/decode + ink cost (browser AND server us
 public/shared/space-math.js   where a 3D stroke sits: its view, plane and depths (browser AND server)
 public/shared/background.js   DONE and tested. Do not change its look or its tests.
 public/shared/brushes/    index.js (list + metadata), one file per brush family
-admin/                    outside public/: master-login.html, mod-login.html, mod-invite.html, login.html (all neon box over
-                          flowing ASCII infinity), matrix.js, index.html, mod.html, canvas.html, admin.js, mod.js,
+admin/                    outside public/: master-init.html, mod-invite.html, index.html, mod.html, canvas.html, admin.js, mod.js,
                           moderate.js, mod-hit.js, flagged-panel.js, review-cards.js, stats-panel.js, posts-panel.js, admin.css
 test/*.test.js
 scripts/backup.js         WAL-safe SQLite backup script
+scripts/forget-master-name.js  opens /master/init again when the owner forgot their username
 Dockerfile                adapted from the Gallery project; keep its COPY lines matching the folders above
 ```
 
@@ -208,14 +218,17 @@ returning both canvas bytes and spent ink. Long fast strokes are automatically s
 
 ## 6. Master, Moderators, and Optional User Accounts
 
-- All sign-in screens (`/login`, `/master/login`, `/mod/login`, `/mod/invite/:token`, and script-free legacy `/admin/login`)
-  render a neon text box overlayed on top of a continuous flowing infinity symbol made entirely out of ASCII characters
-  (`public/js/ascii-infinity.js`, with `prefers-reduced-motion` support and a pure-CSS fallback on `/admin/login`).
-- Master (`/master/login`, purple neon accent; legacy `/admin/login` kept script-free for compatibility):
+- One sign-in page, `/login`, for artists, moderators and the owner; `/master/login`, `/mod/login` and `/admin/login` lead
+  there. Behind the card runs an infinity track of ASCII characters that turns from blue to purple along the loop.
+- Names are compared only after `plainName` (`src/names.js`) accepted them: 3 to 32 ASCII letters, digits, `_`, `-`. Anything else, such as
+  an emoji, gets the same "wrong name or password" and never reaches an account.
+- The owner's username is chosen once at `/master/init` with the Master Password; the page is gone after that. Until then it is
+  `master`. `scripts/forget-master-name.js` opens the page again. A wrong owner name costs the same time and tries as any other name.
+- Master:
   `MASTER_PASSWORD` from env; if empty, every `/master`, `/mod`, and `/admin` route is 404. Compare SHA-256 digests with
   `timingSafeEqual`. 5 wrong tries per normalized IP (`/64` for IPv6) per 15 min in an isolated `master` lockout bucket,
   then 429. Refuse to start with `devpass` when `NODE_ENV=production`.
-- Moderators (`/mod/login`, blue neon accent; `/mod/invite/:token`, one-time expiring invite signup):
+- Moderators (`/mod/invite/:token`, one-time expiring invite signup):
   Master creates one-time invites (stored as SHA-256 token hash, redeemed atomically in one transaction). Passwords are
   hashed with salted `scrypt`. Lockout buckets are strictly isolated per portal (`master` / `mod` / `invite` / `user`) so
   moderator sign-in never clears Master failures. Revoking a moderator immediately destroys all their active sessions.
@@ -254,12 +267,15 @@ POST /api/canvases/:id/strokes           -> 201 {stroke, me} | 400 | 409 closed 
 GET  /api/canvases/:id/my-hidden         the caller's own hidden drawings and review answers
 POST /api/canvases/:id/my-hidden/review {ids} | /my-hidden/seen
 DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces)
+GET  /api/canvases/:id/dives?solid=      Z-Axis strokes of one shape, joined from their slices
+GET  /api/canvases/:sheetId/space?x=&y=&z=&dist=   3D marks near a point; with face=&x=&y=&r= those seen on that face
 GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, status, closed, started; 25 s heartbeat
 GET  /api/posts                          active Master announcements & What's New patch notes
 GET  /api/me                             optional signed-in account profile & bookmarks (or {user:null})
 POST /api/auth/signup | login | logout   optional public account auth (scrypt + isolated rate limit)
 PATCH /api/me/preferences                update display name & artwork credit opt-in
 POST /api/bookmarks | DELETE /api/bookmarks/:id   save / delete 2D or 3D spot bookmarks
+GET  /master/init | POST /master/init    {password, username} works once
 POST /master/login | /master/logout      (legacy /admin/login | /admin/logout supported)
 POST /master/api/canvases                {title, closesAt?}
 PATCH /master/api/canvases/:id           {title?, closesAt?|null}
@@ -292,7 +308,7 @@ Default: pen, near-black, 6 px. Without a pen device, pressure comes from speed.
 
 ## 9. Look and controls
 
-Futuristic hyperspace glass HUD over the live canvas (pure white home canvas stays untouched; chrome adapts smoothly on dark backgrounds), with full dark hyperspace styling on Gallery, Sign-in, and Admin Mission Control. Slim bottom-center toolbar, top-left 3D `(X, Y, Z)` coordinate readout with one-click share link and coordinate warp popover, top-right Gallery link.
+Futuristic hyperspace glass HUD over the live canvas (pure white home canvas stays untouched; chrome adapts smoothly on dark backgrounds), with full dark hyperspace styling on Gallery, Sign-in, and Admin Mission Control. Bottom-center toolbar with the drawing tools only, a separate bar for getting around (`nav-bar.js`), top-left 3D `(X, Y, Z)` coordinate readout with one-click share link and coordinate warp popover, one menu in the top right corner (other pages, Safe Mode, account).
 Mouse: drag draws, wheel zooms at the cursor, space/middle/right drag pans. Touch: one finger draws, two fingers pan and pinch
 (a second finger cancels the started stroke). Trackpad: scroll pans, pinch (ctrl+wheel) zooms; pick by wheel delta style.
 Keys: B brushes, E eraser, I eyedropper, L size-lock, [ ] size, Ctrl+Z undo, H hand, 0 home, +/- zoom. Works at 360 px wide; 44 px touch targets; aria-labels; respects reduced motion.

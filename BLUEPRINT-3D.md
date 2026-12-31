@@ -3,7 +3,24 @@
 An addition to `BLUEPRINT.md`, which still rules everything not named here. Written against v0.13.0.
 Items marked **(call)** are the author's choices, not the owner's; change them if the owner says so.
 
-## 1. What the owner asked for
+## 0. The space redesign (v0.1.6.0 to v0.2.0.0): this section wins over everything below it
+
+- **No shared origin.** Every shape has its own front canvas, sheet `<solid>-front`; Flat keeps the root sheet and all older
+  drawings. The page opens on the shape you used last, at that shape's origin.
+- **Space.** Zooming out past the end of the flat zoom, `T`, or Spin takes you out of the canvas into dark space, seamlessly. Flat is in the
+  middle; the shapes float around it by number of faces, fewest at the top, going clockwise. `O` shows all of them. A click glides
+  into a shape's front canvas; a drag turns a shape in place, with its drawings on the faces.
+- **Spin.** One shape in front. **Snap** (locked): letting go glides to the nearest face. **Unlocked**: it stays where you leave it.
+  The lock button or `L` switches. This replaces free roam and the turning handle; the Shape picker is gone too.
+- **Z-Axis lines** run into the shape and are visible while it turns (`src/dives.js`, `dive-layer.js`).
+- **3D brush.** Plain drag moves sideways and up; Shift moves sideways and in depth; Ctrl moves up and in depth. Guide lines run from
+  the tip to the two nearest shells around the shape. Marks may start only near the shape.
+- **3D marks on faces.** Every flat face shows the marks in the air as seen from that face's side (`src/face-cast.js`), so the opposite
+  face shows them mirrored. They are pictures of the mark: the eraser and moderators work on the real one.
+- One face unit (the inner radius of a face) is 720 canvas pixels (`FACE_UNIT` in `space-layout.js`).
+- Never more than `MAX_LAYER_GAP` zoom steps of tiles are asked for at once, or a far jump freezes the page.
+
+## 1. What the owner asked for (first version)
 
 - The page opens as the flat canvas it is today. Nothing about it changes.
 - You can choose a solid: tetrahedron, cube, octahedron, dodecahedron, icosahedron.
@@ -109,7 +126,7 @@ then always lies outside the window, so at scale 1 and no rotation the edges can
 - Behind the solid: one calm color taken from the current background, slightly darkened. No stars, no scene.
 - Overlap neighbors by about 0.5 px when clipping so no hairline gaps show.
 
-## 7. Controls
+## 7. Controls (first version; section 0 replaces the picker, the handle and free roam)
 
 - **Shape button** in the toolbar opens a small picker: Flat, Tetrahedron, Cube, Octahedron, Dodecahedron, Icosahedron, each with a
   line icon drawn from `solids.js`. It is a radio group. A bare page load is always Flat.
@@ -146,7 +163,7 @@ The migration runs once, in one transaction, and sets totals from the current va
 
 ### Rules
 - A sheet row is made on the **first accepted stroke** on that face, inside the stroke's own transaction, after rate, budget, size and state
-  checks pass. Refused strokes and page views never make rows. At most 51 child sheets per root (45 faces and 6 for the 3D brush).
+  checks pass. Refused strokes and page views never make rows. At most 56 child sheets per root (45 faces, 5 fronts and 6 for the 3D brush).
 - Size limit, closing, schedule and grace period are decided by the **root**. `closeCanvas` updates the root and its children in one
   statement, so `state` is right on every row. When the canvas is full, all faces are full.
 - Budgets and rate limits are per person, as now. Using more faces gives nobody more ink.
@@ -218,15 +235,13 @@ Try the migration on a copy of the database first. Do not open the live database
 
 ## 3D brush (added in v0.1.4.0)
 
-The owner asked for a brush that paints in the air of free roam. Its marks are never shown on a face.
+A brush that paints in the air around a shape while it is in front. How it moves and where its marks show: section 0.
 
 - Each solid (also Flat) has one extra child sheet, `<solid>-space`, made on its first 3D stroke. A 3D stroke is a normal
   `strokes` row, so ink, limits, undo, erase, stats, moderation and Safe Mode work as for any other stroke.
 - `view: {r: quaternion, d: distance, z?: depths}` says where it sits. The points lie on a plane that faced the artist:
-  `world = R*x + D*y + F*(d + z)`, 360 canvas units per free-roam unit. `z` holds one depth per point, packed like `pts`.
-- A new stroke lies at the point the camera turns around, or at the depth of the mark it starts on. Scrolling or the Z-Axis
-  tool while painting changes the depth along the line.
-- Shown only in free roam with no face snapped. Snapping to a face hides the marks and puts the brush away.
+  `world = R*x + D*y + F*(d + z)`, 360 canvas units per space unit. `z` holds one depth per point, packed like `pts`.
+- A new stroke lies in front of the shape, or at the depth of the mark it starts on. Scrolling while painting changes the depth along the line.
 - While painting, everything behind the new mark is painted once and kept. While turning on a slow device, brush textures
   become plain lines until the view rests.
 - Safe Mode judges a drawing from the direction it was painted from. Links to one carry `&v=`.
