@@ -59,6 +59,8 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
   const focusCam = (name) => { const { vw, vh } = size(); return focusCamera(layout, name, vw, vh, insets()); };
   const restCam = () => (focus ? focusCam(focus) : layout.home);
   const fullPx = () => { const { vw, vh } = size(); return faceInradiusPx(vw, vh); };
+  // 0..1: how far the other shapes have sunk into the dark. Close to one shape nothing else is in sight.
+  const veil = () => dim * (0.72 + 0.28 * clamp((cam.s / restCam().s - 0.68) / 0.22, 0, 1));
   const facePx = (name) => shapeScale(name) * cam.s;
   const redraw = () => renderer.scheduleDraw();
   const touch = () => { seenAt = performance.now(); redraw(); };
@@ -269,7 +271,9 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     let best = null;
     let least = 1.5 * cam.s;
     const { vw, vh } = size();
+    const alone = focus && veil() > 0.95;
     for (const n of SHAPES) {
+      if (alone && n !== focus) continue;
       const [x, y] = layout.centers[n];
       const d = Math.hypot(vw / 2 + (x - cam.x) * cam.s - sx, vh / 2 + (y - cam.y) * cam.s - sy);
       if (d < least) { least = d; best = n; }
@@ -304,10 +308,12 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
         inside: isFront && extra ? extra.paint({ name, M, q: turn.get(name), cx, cy, px, vw, vh, now, filter, scene }) : null,
       })) more = true;
     };
-    for (const name of SHAPES) if (name !== front) paint(name);
-    if (dim > 0.01) {
-      ctx.fillStyle = `rgba(6, 8, 20, ${(dim * 0.72).toFixed(3)})`;
-      ctx.fillRect(0, 0, vw, vh);
+    const dark = veil();
+    if (dark < 0.995) for (const name of SHAPES) if (name !== front) paint(name);
+    if (dark > 0.01 && dark < 0.995) {
+      ctx.globalAlpha = dark;
+      scene.paintStars(ctx, vw, vh, dpr, view);
+      ctx.globalAlpha = 1;
     }
     const shown = (1 - dim) * clamp(2.6 - cam.s / layout.home.s, 0, 1);
     for (const name of SHAPES) scene.paintName(ctx, name, quatToMat(turn.get(name)), view, vw, vh, shown, name === solidState.solid);

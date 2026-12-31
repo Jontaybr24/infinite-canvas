@@ -977,6 +977,9 @@ html:has(body.gallery-page) {
   .space-shapes .tb-btn {
     flex: 1 0 30%;
     padding: 0 4px;
+    gap: 4px;
+    font-size: 11px;
+    letter-spacing: -0.02em;
   }
   .space-where {
     min-width: 108px;

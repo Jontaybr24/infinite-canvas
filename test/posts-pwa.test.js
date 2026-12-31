@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server.js';
+import { archivePost, listPublicPosts } from '../src/posts.js';
 import { loadNsfwFilterPref } from '../public/js/nsfw-filter.js';
 import { getAgeStatus, setAgeStatus } from '../public/js/visit-gate.js';
 
@@ -112,6 +113,26 @@ test('Master posts, What\'s New page, PWA manifest/SW/icons, and 18+ Safe Mode l
     assert.equal(loadNsfwFilterPref(fakeStorage), true, 'under18 must keep Safe Mode locked on');
     setAgeStatus('over18', fakeStorage);
     assert.equal(loadNsfwFilterPref(fakeStorage), false);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A release note is posted once and stays gone after the master removed it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-release-note-'));
+  const open = () => createApp({ env: { MASTER_PASSWORD: 'pw' }, dataDir: dir });
+  const notes = (app) => listPublicPosts(app.dbCtx).posts.filter((p) => p.version === 'v0.2.0.0');
+  let app = open();
+  try {
+    assert.equal(notes(app).length, 1);
+    await app.close();
+    app = open();
+    assert.equal(notes(app).length, 1);
+    archivePost(app.dbCtx, notes(app)[0].id);
+    await app.close();
+    app = open();
+    assert.equal(notes(app).length, 0);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -12,7 +12,7 @@ import { createEventHub } from './src/events.js';
 import { findOldDives } from './src/dives.js';
 import { createSafetyManager } from './src/safety.js';
 import { startSafetyScan } from './src/safety-scan.js';
-import { seedInitialPostsIfNeeded } from './src/posts.js';
+import { publishReleaseNotes, seedInitialPostsIfNeeded } from './src/posts.js';
 import { createReports } from './src/reports.js';
 import { createRouter } from './src/routes.js';
 
@@ -41,6 +41,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   findOldDives(dbCtx);
   // One-time seed of initial user-facing What's New patch notes.
   seedInitialPostsIfNeeded(dbCtx, nowFn());
+  publishReleaseNotes(dbCtx, nowFn());
 
   const reports = createReports(dbCtx, events, config.limits);
 

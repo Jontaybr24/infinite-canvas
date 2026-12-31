@@ -32,6 +32,37 @@ const INITIAL_PATCH_NOTES = [
   },
 ];
 
+// Newer notes: each is posted once, when a server first runs a version that has it. A note the master
+// archived or deleted stays gone.
+const RELEASE_NOTES = [
+  {
+    kind: 'patch_note',
+    version: 'v0.2.0.0',
+    title: 'Every Shape Floats in Space',
+    showOnVisit: false,
+    body: [
+      'Each shape now has a place of its own:',
+      '- Space: zoom all the way out and you leave the canvas. All six shapes float around you. Drag one to turn it, click it to glide in.',
+      '- Own Canvases: every shape has its own front canvas. The page opens on the shape you used last.',
+      '- Spin: turn the shape you are on. Snap glides to the nearest face, Unlocked leaves it where you let go.',
+      '- 3D Brush: hold Shift or Ctrl to paint into the depth. Guide lines show where the tip is, and the drawing shows on every face around it.',
+      '- Tidier Screen: drawing tools at the bottom, getting around on its own bar, everything else in one menu.',
+      '- Speed: long zooms no longer freeze the page.',
+    ].join('\n'),
+  },
+];
+
+export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {
+  for (const p of RELEASE_NOTES) {
+    const key = `release_note_${p.version}`;
+    if (dbCtx.stmts.getMeta.get(key)) continue;
+    dbCtx.tx(() => {
+      dbCtx.stmts.insertPost.run(p.kind, p.version, p.title, p.body, p.showOnVisit ? 1 : 0, nowMs);
+      dbCtx.stmts.setMeta.run(key, '1');
+    });
+  }
+}
+
 function formatPost(row) {
   if (!row) return null;
   return {
