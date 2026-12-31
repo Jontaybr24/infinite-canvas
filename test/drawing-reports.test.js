@@ -235,6 +235,43 @@ test('reports close themselves when the drawing is removed or hidden another way
   });
 });
 
+test('a deleted drawing that a moderator brings back still has its report; later it is closed for good', async () => {
+  await withSite(async ({ clock, draw, master, mod, list, person, db }) => {
+    const ids = await draw(person(), HOUSE);
+    await person().report(ids[0], 'hate', 'look');
+    const [rp] = await list();
+    await master.post('/master/api/strokes/remove', { ids });
+    assert.equal((await list()).length, 0);
+    assert.equal((await mod.post(`/mod/api/reports/${rp.reportId}`, { decision: 'dismiss' })).status, 409);
+    await master.post('/master/api/strokes/restore', { ids });
+    const [back] = await list();
+    assert.deepEqual([back.reportId, back.people, back.notes], [rp.reportId, 1, ['look']]);
+
+    await master.post('/master/api/strokes/remove', { ids });
+    clock.now += 2 * 3600_000;
+    assert.equal((await list()).length, 0);
+    assert.equal(db.prepare('SELECT state FROM drawing_reports').get().state, 'gone');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM drawing_report_people').get().n, 0);
+  });
+});
+
+test('a mark swapped for another one while the moderator looks is not judged unseen', async () => {
+  await withSite(async ({ draw, mod, list, person }) => {
+    const ann = person();
+    const ids = await draw(ann, HOUSE);
+    await person().report(ids[0], 'other');
+    const [rp] = await list();
+    assert.equal((await ann.call('DELETE', `/api/strokes/${ids[2]}`)).status, 200);
+    const [swapped] = await draw(ann, [[[640, 700], [640, 660]]]);
+    await person().report(swapped, 'other');
+    const seen = { marks: rp.strokeCount, newest: rp.strokeIds.at(-1) };
+    assert.equal((await mod.post(`/mod/api/reports/${rp.reportId}`, { decision: 'dismiss', ...seen })).json.reason, 'grown');
+    const [now] = await list();
+    assert.deepEqual(now.strokeIds, [ids[0], ids[1], swapped]);
+    assert.equal((await mod.post(`/mod/api/reports/${rp.reportId}`, { decision: 'dismiss', marks: 3, newest: swapped })).status, 200);
+  });
+});
+
 test('closed canvases, the faces of a shape and marks in the air can be reported too', async () => {
   await withSite(async ({ app, cid, clock, draw, mod, list, flagsOf, person }) => {
     const ann = person();

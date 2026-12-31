@@ -40,7 +40,7 @@ export function createModerationApi({ safety, reviews, drawingReports, flagEvent
     m = path.match(/^\/api\/reports\/(\d+)$/);
     if (m && method === 'POST') {
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
-      const out = drawingReports.decide(Number(m[1]), body && body.decision, body && body.marks, who, nowFn());
+      const out = drawingReports.decide(Number(m[1]), body || {}, who, nowFn());
       for (const sh of out.bySheet) flagEvents.emitFlags(sh.canvasId, sh);
       sendJson(req, res, 200, { ok: true, state: out.state });
       return true;

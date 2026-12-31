@@ -73,11 +73,12 @@ export function buttonsFor({ item, hidden, done, deleted }, canDelete) {
   return out;
 }
 
+const seenMarks = (it) => ({ marks: it.strokeCount, newest: it.strokeIds.at(-1) });
 const ACTS = {
   approve: (it) => [`/reviews/${it.reviewId}`, { decision: 'approve' }],
   deny: (it) => [`/reviews/${it.reviewId}`, { decision: 'deny' }],
-  hide: (it) => [`/reports/${it.reportId}`, { decision: 'hide', marks: it.strokeCount }],
-  dismiss: (it) => [`/reports/${it.reportId}`, { decision: 'dismiss', marks: it.strokeCount }],
+  hide: (it) => [`/reports/${it.reportId}`, { decision: 'hide', ...seenMarks(it) }],
+  dismiss: (it) => [`/reports/${it.reportId}`, { decision: 'dismiss', ...seenMarks(it) }],
   safe: (it) => ['/strokes/mark-safe', { canvasId: it.canvasId, ids: it.strokeIds }],
   nsfw: (it) => ['/strokes/mark-nsfw', { canvasId: it.canvasId, ids: it.strokeIds }],
   delete: (it) => ['/strokes/remove', { ids: it.strokeIds }],
@@ -130,9 +131,11 @@ export function createReviewStore({ api, onDone }) {
     const [path, body] = ACTS[name](item);
     const res = await api(path, 'POST', body).catch(() => null);
     run++; // lists asked for before this answer would bring the card back
-    const error = (res && res.data && res.data.error) || 'No connection. Please try again.';
+    // The server knows no such address when nobody is signed in: then nothing was answered
+    const signedOut = Boolean(res && res.status === 404 && (!res.data || res.data.error === 'Not found'));
+    const error = signedOut ? 'You are signed out. Please sign in again.' : (res && res.data && res.data.error) || 'No connection. Please try again.';
     const grown = Boolean(res && res.data && res.data.reason === 'grown');
-    const gone = Boolean(res && !grown && (res.status === 409 || res.status === 404));
+    const gone = Boolean(res && !grown && !signedOut && (res.status === 409 || res.status === 404));
     const ok = Boolean(res && res.ok);
     const answered = ok && !(name === 'nsfw' || (name === 'safe' && kindOf(item) !== 'flag'));
     if (answered || gone) { takeOut(item); changed(); }

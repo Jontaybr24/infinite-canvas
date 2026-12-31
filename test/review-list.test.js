@@ -94,6 +94,8 @@ test('answers of other moderators, grown reports and a lost connection', async (
   assert.deepEqual(store.items('reviews').map((it) => it.reviewId), [2]);
   assert.equal((await answerAct('hide', store.items('reports')[0], { ok: false, status: 409, data: { error: 'New marks', reason: 'grown' } })).gone, false);
   assert.equal((await answerAct('dismiss', store.items('reports')[0], { ok: false, status: 500, data: null })).gone, false);
+  const out = await answerAct('hide', store.items('reports')[0], { ok: false, status: 404, data: { error: 'Not found' } });
+  assert.deepEqual([out.gone, /signed out/.test(out.error)], [false, true], 'a moderator who was signed out has answered nothing');
   assert.equal(store.items('reports').length, 2);
   await answerAct('safe', store.items('reports')[0], { ok: true, status: 200, data: {} });
   assert.equal(store.items('reports').length, 2, 'the report itself still wants an answer');

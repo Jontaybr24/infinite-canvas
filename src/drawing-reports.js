@@ -13,6 +13,7 @@ import { getRootCanvasById } from './canvases.js';
 export const REPORT_REASONS = Object.freeze(['nudity', 'hate', 'gore', 'harassment', 'other']);
 const MAX_NOTE = 200;
 const MAX_NOTES_SHOWN = 5;
+const KEEP_GONE_MS = 60 * 60 * 1000; // a moderator may bring a deleted drawing back, and its report with it
 
 function fail(status, message, extra) {
   return Object.assign(new Error(message), { status }, extra);
@@ -95,7 +96,11 @@ export function createDrawingReports(dbCtx, safety, findDrawing, limits) {
     const reports = [];
     for (const rp of stmts.listPendingReports.all(root.id)) {
       const rows = stmts.listReportStrokes.all(rp.id);
-      if (rows.length === 0) { settle(rp.id, 'gone', nowMs, null); continue; }
+      if (rows.length === 0) {
+        const { at } = stmts.getReportRemovedAt.get(rp.id);
+        if (at == null || nowMs - at > KEEP_GONE_MS) settle(rp.id, 'gone', nowMs, null);
+        continue;
+      }
       if (rows.every((r) => r.flag_override === 'nsfw')) { settle(rp.id, 'hidden', nowMs, null); continue; }
       const sheet = stmts.getCanvasById.get(rp.canvas_id);
       const people = stmts.listReporters.all(rp.id);
@@ -120,18 +125,16 @@ export function createDrawingReports(dbCtx, safety, findDrawing, limits) {
     return { reports };
   }
 
-  // `marks` is how many marks the moderator was shown: a report that grew meanwhile has to be seen again.
-  function decide(reportId, decision, marks, by, nowMs) {
+  // `marks` is how many marks the moderator was shown and `newest` the last of them: a report that got other
+  // marks meanwhile has to be seen again.
+  function decide(reportId, { decision, marks, newest }, by, nowMs) {
     if (decision !== 'hide' && decision !== 'dismiss') throw fail(400, 'Expected hide or dismiss');
     const rp = stmts.getReport.get(Number(reportId));
     if (!rp) throw fail(404, 'Report not found');
     if (rp.state !== 'pending') throw fail(409, 'Someone already answered this one.');
     const ids = stmts.listReportStrokes.all(rp.id).map((r) => r.id);
-    if (ids.length === 0) {
-      settle(rp.id, 'gone', nowMs, by);
-      throw fail(409, 'This drawing was removed.');
-    }
-    if (Number.isInteger(marks) && ids.length > marks) throw fail(409, 'This report has new marks. Please look again.', { reason: 'grown' });
+    if (ids.length === 0) throw fail(409, 'This drawing was removed.');
+    if ((Number.isInteger(marks) && ids.length > marks) || (Number.isInteger(newest) && ids.at(-1) > newest)) throw fail(409, 'This report has new marks. Please look again.', { reason: 'grown' });
     const res = decision === 'hide' ? safety.markStrokesNsfw(rp.canvas_id, ids) : { bySheet: [] };
     const state = decision === 'hide' ? 'hidden' : 'dismissed';
     settle(rp.id, state, nowMs, by);

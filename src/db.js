@@ -690,6 +690,9 @@ export function openDb(dataDir) {
       WHERE m.report_id = ? AND s.removed_at IS NULL
       ORDER BY s.id ASC
     `),
+    getReportRemovedAt: db.prepare(`
+      SELECT MAX(s.removed_at) AS at FROM drawing_report_marks m JOIN strokes s ON s.id = m.stroke_id WHERE m.report_id = ?
+    `),
     isReporter: db.prepare(`SELECT 1 FROM drawing_report_people WHERE report_id = ? AND person = ?`),
     countOpenReportsBy: db.prepare(`SELECT COUNT(*) AS cnt FROM drawing_report_people WHERE person = ?`),
     addReporter: db.prepare(`
