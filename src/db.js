@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { BLOCKS_SQL, marksOf } from './mark-store.js';
 import { createSpatialManager } from './spatial-index.js';
 
 const SCHEMA_SQL = `
@@ -409,6 +410,7 @@ export function openDb(dataDir) {
   const spaceCols = new Set(db.prepare('PRAGMA table_info(strokes_space)').all().map((c) => c.name));
   if (!spaceCols.has('ax')) db.exec('ALTER TABLE strokes_space ADD COLUMN ax REAL NOT NULL DEFAULT 0');
   if (!spaceCols.has('ay')) db.exec('ALTER TABLE strokes_space ADD COLUMN ay REAL NOT NULL DEFAULT 0');
+  db.exec(BLOCKS_SQL);
   const shortened = shortenPeople(db, dbPath);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_painter
@@ -934,6 +936,7 @@ export function openDb(dataDir) {
     dbPath,
     stmts,
     spatial,
+    marks: marksOf(db),
     tx,
     close() {
       spatial.clear();

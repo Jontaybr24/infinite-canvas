@@ -1,0 +1,214 @@
+// Old marks live in blocks (mark-block.js), all others as rows of `strokes`: new, removed, hidden, 3D and
+// reported ones. Whoever reads marks asks here and gets both; whoever changes one calls takeOut first.
+
+import { packMarks, unpackMarks } from './mark-block.js';
+
+export const BLOCK_MARKS = 512;
+const BLOCKS_IN_MEMORY = 24; // about 12 MB of unpacked marks
+
+export const BLOCKS_SQL = `
+CREATE TABLE IF NOT EXISTS mark_blocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- unpacked blocks are remembered by it
+  canvas_id INTEGER NOT NULL REFERENCES canvases(id),
+  first_id INTEGER NOT NULL,
+  last_id INTEGER NOT NULL,
+  n INTEGER NOT NULL,           -- marks that are still in it
+  minx REAL NOT NULL, maxx REAL NOT NULL, miny REAL NOT NULL, maxy REAL NOT NULL,
+  min_q REAL NOT NULL, max_q REAL NOT NULL,
+  min_at INTEGER NOT NULL, max_at INTEGER NOT NULL,
+  people TEXT NOT NULL,         -- ',4,17,': sessions and painters in it
+  gone BLOB,                    -- one bit per mark that was taken out
+  data BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_blocks_sheet ON mark_blocks(canvas_id, last_id, first_id);
+CREATE INDEX IF NOT EXISTS idx_blocks_ids ON mark_blocks(last_id, first_id);
+`;
+
+const COLUMNS = ['id', 'canvas_id', 'session_id', 'ip_key', 'painter_key', 'user_id', 'author_name', 'brush', 'color',
+  'opacity', 'width', 'seed', 'ox', 'oy', 'q', 'pts', 'extent', 'bytes', 'ink', 'created_at'];
+const META = 'id, canvas_id, first_id, last_id, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, gone';
+const isGone = (gone, i) => gone !== null && (gone[i >> 3] & (1 << (i & 7))) !== 0;
+
+const caches = new WeakMap(); // database -> store
+
+export function marksOf(db) {
+  let store = caches.get(db);
+  if (!store) caches.set(db, store = createStore(db));
+  return store;
+}
+
+function createStore(db) {
+  const unpacked = new Map(); // block id -> rows, least recently used first
+  const known = new Map();
+  const sql = (text) => { // each statement is prepared when it is first needed
+    let s = known.get(text);
+    if (!s) known.set(text, s = db.prepare(text));
+    return s;
+  };
+  const HOT = 'SELECT s.*, rt.minx, rt.maxx, rt.miny, rt.maxy FROM strokes s JOIN strokes_rt rt ON rt.id = s.id';
+
+  // All marks of a block, also those taken out; the same objects for everyone, so nobody may change them
+  function open(meta) {
+    let rows = unpacked.get(meta.id);
+    if (rows) unpacked.delete(meta.id);
+    else {
+      rows = unpackMarks(sql('SELECT data FROM mark_blocks WHERE id = ?').get(meta.id).data);
+      for (const r of rows) r.canvas_id = meta.canvas_id;
+    }
+    unpacked.set(meta.id, rows);
+    if (unpacked.size > BLOCKS_IN_MEMORY) unpacked.delete(unpacked.keys().next().value);
+    return rows;
+  }
+
+  function* inside(meta) {
+    const rows = open(meta);
+    for (let i = 0; i < rows.length; i++) if (!isGone(meta.gone, i)) yield rows[i];
+  }
+
+  // Blocks that may hold one of the ids (rising numbers), each with the marks found: [{ meta, found: [place] }]
+  function find(ids) {
+    const out = [];
+    if (ids.length === 0) return out;
+    const metas = sql(`SELECT ${META} FROM mark_blocks WHERE last_id >= ? AND first_id <= ?`).all(ids[0], ids[ids.length - 1]);
+    for (const meta of metas) {
+      const wanted = new Set(ids.filter((id) => id >= meta.first_id && id <= meta.last_id));
+      if (wanted.size === 0) continue;
+      const found = [];
+      open(meta).forEach((r, i) => { if (wanted.has(r.id) && !isGone(meta.gone, i)) found.push(i); });
+      if (found.length > 0) out.push({ meta, found });
+    }
+    return out;
+  }
+
+  const rising = (ids) => [...new Set(ids)].map(Number).sort((a, b) => a - b);
+
+  function hotByIds(ids) {
+    const rows = [];
+    for (let at = 0; at < ids.length; at += 500) {
+      const part = ids.slice(at, at + 500);
+      const marks = part.length === 1 ? '?' : 'SELECT value FROM json_each(?)';
+      rows.push(...sql(`${HOT} WHERE s.id IN (${marks})`).all(part.length === 1 ? part[0] : JSON.stringify(part)));
+    }
+    return rows;
+  }
+
+  // Rows with their box, in the order asked for; unknown ids are left out
+  function byIds(ids) {
+    const byId = new Map(hotByIds(rising(ids)).map((r) => [r.id, r]));
+    for (const { meta, found } of find(rising(ids).filter((id) => !byId.has(id)))) {
+      const rows = open(meta);
+      for (const i of found) byId.set(rows[i].id, rows[i]);
+    }
+    return ids.map((id) => byId.get(Number(id))).filter(Boolean);
+  }
+
+  // The newest marks that touch a box, drawn between two zooms
+  function inBox(canvasId, box, { qMin = 0, qMax = Infinity, limit = Infinity, removed = false } = {}) {
+    const top = Number.isFinite(limit) ? limit : -1;
+    const maxQ = Number.isFinite(qMax) ? qMax : 1e300;
+    const at = [box.minx, box.maxx, box.miny, box.maxy];
+    const rows = sql(`${HOT} WHERE rt.canvas_id = ? AND rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ?
+      ${removed ? '' : 'AND s.removed_at IS NULL'} AND s.q >= ? AND s.q <= ? ORDER BY s.id DESC LIMIT ?`)
+      .all(canvasId, ...at, qMin, maxQ, top);
+    const metas = sql(`SELECT ${META} FROM mark_blocks WHERE canvas_id = ? AND maxx >= ? AND minx <= ? AND maxy >= ? AND miny <= ?
+      AND max_q >= ? AND min_q <= ? ORDER BY last_id DESC`).all(canvasId, ...at, qMin, maxQ);
+    for (const meta of metas) {
+      if (rows.length >= limit) {
+        rows.sort((a, b) => b.id - a.id);
+        rows.length = limit;
+        if (meta.last_id < rows[limit - 1].id) break;
+      }
+      for (const r of inside(meta)) {
+        if (r.maxx >= box.minx && r.minx <= box.maxx && r.maxy >= box.miny && r.miny <= box.maxy && r.q >= qMin && r.q <= maxQ) rows.push(r);
+      }
+    }
+    rows.sort((a, b) => b.id - a.id);
+    if (rows.length > limit) rows.length = limit;
+    return rows;
+  }
+
+  // The next marks of a sheet by id, at least one and about `limit`; an empty list is the end. With removed ones.
+  function after(canvasId, id, limit = 2000) {
+    const next = sql(`SELECT ${META} FROM mark_blocks WHERE canvas_id = ? AND last_id > ? ORDER BY first_id LIMIT 1`).get(canvasId, id);
+    const hot = sql(`${HOT} WHERE s.canvas_id = ? AND s.id > ? AND s.id <= ? ORDER BY s.id LIMIT ?`);
+    if (!next) return hot.all(canvasId, id, Number.MAX_SAFE_INTEGER, limit);
+    const rows = hot.all(canvasId, id, next.last_id, limit);
+    const end = rows.length === limit ? rows[limit - 1].id : next.last_id;
+    const metas = sql(`SELECT ${META} FROM mark_blocks WHERE canvas_id = ? AND last_id > ? AND first_id <= ?`).all(canvasId, id, end);
+    for (const meta of metas) for (const r of inside(meta)) if (r.id > id && r.id <= end) rows.push(r);
+    if (rows.length === 0) return after(canvasId, end, limit); // all of them were taken out
+    return rows.sort((a, b) => a.id - b.id);
+  }
+
+  function* each(canvasId) {
+    for (let id = 0; ;) {
+      const rows = after(canvasId, id);
+      if (rows.length === 0) return;
+      yield* rows;
+      id = rows[rows.length - 1].id;
+    }
+  }
+
+  // Marks in blocks only, for whoever reads `strokes` himself. `where`: { sheets, person, from, to }
+  function* packed({ sheets = null, person = null, from = null, to = null } = {}) {
+    const metas = sql(`SELECT ${META} FROM mark_blocks
+      WHERE (:sheets IS NULL OR canvas_id IN (SELECT value FROM json_each(:sheets)))
+        AND (:person IS NULL OR instr(people, :person) > 0)
+        AND (:from IS NULL OR max_at >= :from) AND (:to IS NULL OR min_at <= :to) ORDER BY first_id`)
+      .all({ sheets: sheets && JSON.stringify(sheets), person: person === null ? null : `,${person},`, from, to });
+    for (const meta of metas) {
+      for (const r of inside(meta)) {
+        if (person !== null && r.session_id !== String(person) && r.painter_key !== String(person)) continue;
+        if ((from === null || r.created_at >= from) && (to === null || r.created_at <= to)) yield r;
+      }
+    }
+  }
+
+  // Makes marks ordinary rows again, with their old ids. For a transaction that is about to change them.
+  function takeOut(ids) {
+    let count = 0;
+    for (const { meta, found } of find(rising(ids))) {
+      const rows = open(meta);
+      const gone = Buffer.alloc((rows.length + 7) >> 3);
+      if (meta.gone) gone.set(meta.gone);
+      for (const i of found) {
+        const r = rows[i];
+        sql(`INSERT INTO strokes (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})`).run(...COLUMNS.map((c) => r[c]));
+        sql('INSERT INTO strokes_rt (id, minx, maxx, miny, maxy, canvas_id) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(r.id, r.minx, r.maxx, r.miny, r.maxy, r.canvas_id);
+        gone[i >> 3] |= 1 << (i & 7);
+        count++;
+      }
+      sql('UPDATE mark_blocks SET gone = ?, n = n - ? WHERE id = ?').run(gone, found.length, meta.id);
+      sql('DELETE FROM mark_blocks WHERE id = ? AND n <= 0').run(meta.id);
+    }
+    return count;
+  }
+
+  // Packs the oldest plain marks of a sheet from before `before` into one block; for a transaction.
+  // Does nothing for fewer than `least`. Returns how many it packed.
+  function seal(canvasId, before, least = BLOCK_MARKS) {
+    const rows = sql(`${HOT} WHERE s.canvas_id = ? AND s.created_at < ? AND s.removed_at IS NULL
+      AND s.flag IS NULL AND s.flag_override IS NULL
+      AND NOT EXISTS (SELECT 1 FROM strokes_space WHERE id = s.id) AND NOT EXISTS (SELECT 1 FROM strokes_dive WHERE id = s.id)
+      AND NOT EXISTS (SELECT 1 FROM drawing_report_marks WHERE stroke_id = s.id)
+      ORDER BY s.id LIMIT ${BLOCK_MARKS}`).all(canvasId, before);
+    if (rows.length === 0 || rows.length < least) return 0;
+    const data = packMarks(rows);
+    const back = unpackMarks(data); // read again before the rows go: what counts is what comes out
+    if (back.length !== rows.length || back.some((r, i) => r.id !== rows[i].id)) throw new Error('A block does not hold its marks');
+    const low = (key) => back.reduce((m, r) => Math.min(m, r[key]), Infinity);
+    const high = (key) => back.reduce((m, r) => Math.max(m, r[key]), -Infinity);
+    const people = new Set(back.flatMap((r) => [r.session_id, r.painter_key ?? r.session_id]));
+    sql(`INSERT INTO mark_blocks (canvas_id, first_id, last_id, n, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(canvasId, back[0].id, back[back.length - 1].id, back.length,
+      low('minx'), high('maxx'), low('miny'), high('maxy'), low('q'), high('q'), low('created_at'), high('created_at'),
+      `,${[...people].join(',')},`, data);
+    const ids = JSON.stringify(back.map((r) => r.id));
+    sql('DELETE FROM strokes_rt WHERE id IN (SELECT value FROM json_each(?))').run(ids);
+    sql('DELETE FROM strokes WHERE id IN (SELECT value FROM json_each(?))').run(ids);
+    return back.length;
+  }
+
+  return { byIds, inBox, after, each, packed, takeOut, seal, forget: () => unpacked.clear() };
+}
