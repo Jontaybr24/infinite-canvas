@@ -27,6 +27,7 @@ import { SOLIDS, faceCount, parseSpaceKey } from '../public/shared/solids.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
+import { createClaimHandler } from './claim-routes.js';
 import { createFlagEvents } from './flag-events.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { cleanReport, createDrawingReports } from './drawing-reports.js';
@@ -130,7 +131,7 @@ export function createRouter({
   const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
   // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
   const outlineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 1 });
-  const moderation = createModerationApi({ safety: safetyMgr, reviews, drawingReports, flagEvents, events, nowFn, limits });
+  const moderation = createModerationApi({ dbCtx, safety: safetyMgr, reviews, drawingReports, flagEvents, events, nowFn, limits });
 
   const handleAdmin = createAdminHandler({
     dbCtx,
@@ -164,6 +165,7 @@ export function createRouter({
     maybeCheckSchedule,
   });
 
+  const handleClaims = createClaimHandler({ dbCtx, config, auth, events, nowFn });
   const handleUser = createUserHandler({
     dbCtx,
     config,
@@ -198,6 +200,7 @@ export function createRouter({
         return;
       }
 
+      if (await handleClaims(req, res, pathname, url)) return;
       if (await handleUser(req, res, pathname)) {
         return;
       }
@@ -588,6 +591,8 @@ export function createRouter({
         const result = undoStroke(dbCtx, {
           strokeId: Number(m[1]),
           sessionId,
+          ipKey: auth.getIpKey(req),
+          userId: auth.getUser(req, dbCtx)?.id ?? null,
           isMaster,
           nowMs: nowFn(),
           limits,

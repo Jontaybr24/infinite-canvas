@@ -137,12 +137,23 @@ test('the server finds what is seen through a face, however far away it is', asy
     assert.deepEqual(whole.json.strokes.map((s) => s.id), saved.map((s) => s.stroke.id));
     assert.ok(whole.json.strokes.every((s) => s.view && !('session_id' in s) && !('ip_key' in s)));
 
+    // Far from 0, 0 a mark belongs to an X, Y of its own, and every face shows it around there
+    const far = whole.json.strokes[0];
+    assert.ok(Math.hypot(...far.view.a) > 80000, JSON.stringify(far.view.a));
+    assert.equal(whole.json.strokes[2].view.a, undefined);
+
     // With many strokes only those behind the asked part of the face are sent
     app.dbCtx.db.prepare('UPDATE canvases SET stroke_count = 99999 WHERE id = ?').run(sheet);
-    const near = await get('face=2&x=360&y=0&r=100');
-    assert.equal(near.json.all, false);
-    assert.ok(near.json.strokes.some((s) => s.id === saved[0].stroke.id), 'far behind, but seen');
-    assert.equal((await get('face=2&x=-90000&y=0&r=100')).json.strokes.length, 0);
+    for (const face of cube.faces) {
+      const [p] = castMark(far, face, 'cube')._pts;
+      assert.ok(Math.hypot(p.x - far.view.a[0], p.y - far.view.a[1]) < 500, `face ${face.index}`);
+      const near = await get(`face=${face.index}&x=${p.x}&y=${p.y}&r=100`);
+      assert.equal(near.json.all, false);
+      assert.ok(near.json.strokes.some((s) => s.id === far.id), 'far away, but seen');
+    }
+    const [p] = castMark(whole.json.strokes[2], cube.faces[2], 'cube')._pts;
+    assert.ok((await get(`face=2&x=${p.x}&y=${p.y}&r=100`)).json.strokes.some((s) => s.id === saved[2].stroke.id));
+    assert.equal((await get('face=2&x=-900000&y=0&r=100')).json.strokes.length, 0);
     for (const bad of ['face=6&x=0&y=0&r=1', 'face=1.5&x=0&y=0&r=1', 'face=1&x=a&y=0&r=1', 'face=1&x=0&y=0&r=0', 'face=&x=0&y=0&r=1']) assert.equal((await get(bad)).status, 400, bad);
     assert.equal((await fetch(`${base}/api/canvases/${root.id}/space?face=1&x=0&y=0&r=1`)).status, 404);
   } finally {

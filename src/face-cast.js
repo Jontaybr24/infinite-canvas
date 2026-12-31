@@ -1,8 +1,9 @@
 // Which 3D brush strokes of a shape are seen on one of its faces: everything around the shape, looked at
 // straight through that face.
 
+import { castOffset } from '../public/shared/claims.js';
 import { getShape } from '../public/shared/space-layout.js';
-import { SPACE_MAX_STROKES } from './space-strokes.js';
+import { SPACE_MAX_STROKES, viewOf } from './space-strokes.js';
 
 const SPECK = 0.0008; // strokes smaller than this part of the asked width cannot be seen
 const prepared = new WeakMap();
@@ -12,12 +13,12 @@ function statement(db) {
   if (!stmt) {
     stmt = db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts,
-             s.created_at, s.flag, s.flag_override, sp.view
+             s.created_at, s.flag, s.flag_override, sp.view, sp.ax, sp.ay
       FROM strokes s
       JOIN strokes_space sp ON sp.id = s.id
       WHERE s.canvas_id = ? AND s.removed_at IS NULL AND sp.radius >= ?
-        AND ABS(sp.cx * ? + sp.cy * ? + sp.cz * ? - ?) <= ? + sp.radius
-        AND ABS(sp.cx * ? + sp.cy * ? + sp.cz * ? - ?) <= ? + sp.radius
+        AND ABS(sp.cx * ? + sp.cy * ? + sp.cz * ? + sp.ax * ? + sp.ay * ? - ?) <= ? + sp.radius
+        AND ABS(sp.cx * ? + sp.cy * ? + sp.cz * ? + sp.ax * ? + sp.ay * ? - ?) <= ? + sp.radius
       ORDER BY sp.radius DESC
       LIMIT ${SPACE_MAX_STROKES}
     `);
@@ -30,9 +31,14 @@ function statement(db) {
 export function queryFaceCast(dbCtx, sheet, solid, faceIndex, { x, y, r }) {
   const all = sheet.stroke_count <= SPACE_MAX_STROKES;
   const { U, V } = getShape(solid).faces[faceIndex];
+  // What the place a mark belongs to adds to where it is seen, as castOffset() does in the page
+  const byX = castOffset(solid, faceIndex, [1, 0]);
+  const byY = castOffset(solid, faceIndex, [0, 1]);
   const reach = all ? 1e300 : r;
-  const rows = statement(dbCtx.db).all(sheet.id, all ? 0 : r * SPECK, ...U, all ? 0 : x, reach, ...V, all ? 0 : y, reach);
+  const rows = statement(dbCtx.db).all(
+    sheet.id, all ? 0 : r * SPECK, ...U, byX[0], byY[0], all ? 0 : x, reach, ...V, byX[1], byY[1], all ? 0 : y, reach,
+  );
   rows.sort((a, b) => a.id - b.id);
-  for (const row of rows) row.view = JSON.parse(row.view);
+  for (const row of rows) row.view = viewOf(row);
   return { rows, all };
 }

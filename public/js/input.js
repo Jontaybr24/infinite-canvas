@@ -74,6 +74,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let pickPointerId = null;
   let panLast = null;
   let pinchState = null;
+  let refused = null; // a finger that came down where the person may not draw; it may still become a pinch
 
   let activePoints = null;
   let activeMeta = null;
@@ -266,6 +267,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     // Second touch finger cancels started stroke, erase, or pick and enters pinch/pan
     if (pointers.size >= 2) {
+      refused = null;
       if (mode === 'draw') cancelActiveStroke();
       if (mode === 'erase') {
         erasePointerId = null;
@@ -312,6 +314,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
     const style = opts.getToolState();
     const { vw, vh } = renderer.size;
     const w = camera.screenToWorld(sx, sy, vw, vh);
+    if (opts.mayStartAt && !opts.mayStartAt(w.x, w.y)) {
+      if (e.pointerType === 'touch') refused = { id: e.pointerId, sx, sy, x: w.x, y: w.y }; else opts.onRefused(w.x, w.y);
+      return;
+    }
     pressure.reset();
     const now = performance.now();
     const p = pressure.read(e, sx, sy, now);
@@ -350,6 +356,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (pointers.has(e.pointerId)) {
       pointers.set(e.pointerId, { x: sx, y: sy, type: e.pointerType });
     }
+    if (refused && refused.id === e.pointerId && Math.hypot(sx - refused.sx, sy - refused.sy) > 8) tellRefused();
 
     if (mode === 'pinch' && pointers.size >= 2 && pinchState) {
       const [p1, p2] = Array.from(pointers.values());
@@ -430,9 +437,16 @@ export function createInput(canvasEl, camera, renderer, opts) {
     }
   }
 
+  function tellRefused() {
+    const { x, y } = refused;
+    refused = null;
+    opts.onRefused(x, y);
+  }
+
   function onPointerUp(e) {
     if (isLiftedNow() && !pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
+    if (refused && refused.id === e.pointerId) tellRefused();
     if (mode === 'draw' && e.pointerId === drawPointerId) {
       finishActiveStroke();
       mode = 'idle';
@@ -461,6 +475,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
   function onPointerCancel(e) {
     pointers.delete(e.pointerId);
+    refused = null;
     if (mode === 'draw' && e.pointerId === drawPointerId) {
       cancelActiveStroke();
       mode = 'idle';

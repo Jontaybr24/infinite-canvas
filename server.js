@@ -10,6 +10,7 @@ import { checkScheduledClose, resolveRootId } from './src/canvases.js';
 import { createAuth } from './src/auth.js';
 import { createEventHub } from './src/events.js';
 import { findOldDives } from './src/dives.js';
+import { anchorOldMarks } from './src/space-strokes.js';
 import { createSafetyManager } from './src/safety.js';
 import { createCanvasImporter } from './src/canvas-file.js';
 import { scanSheets, startSafetyScan } from './src/safety-scan.js';
@@ -59,6 +60,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     lastScan.done.catch((err) => scanOptions.log(`Safe Mode check failed: ${err.message}`));
   };
   findOldDives(dbCtx);
+  anchorOldMarks(dbCtx);
   // One-time seed of initial user-facing What's New patch notes.
   seedInitialPostsIfNeeded(dbCtx, nowFn());
   publishReleaseNotes(dbCtx, nowFn());

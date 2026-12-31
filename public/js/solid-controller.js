@@ -12,6 +12,7 @@ export function createSolidController({
   onLandFace,
   onSync,
   onMove = null, // the volume was moved: X, Y or Z changed
+  claims = null, // claimed spaces, see claims.js
   spaceHost = null, // tools for the 3D brush; pages without it can only look
 }) {
   let parts = null; // { space, volume, air, hud, ... }
@@ -56,6 +57,7 @@ export function createSolidController({
           onDirty: () => { if (parts && parts.space.isOn) renderer.scheduleDraw(); },
           getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
           getMaxTime: () => renderer.getMaxTime(),
+          claims,
         });
         let queued = false;
         const later = () => { // many small changes in one frame are one update of the bar
@@ -71,7 +73,7 @@ export function createSolidController({
         const warn = lg.createLeaveHint();
         const guard = lg.createLeaveGuard({ onWarn: warn, onLeave: showAll });
         const volume = vv.createVolumeView({
-          stageEl, camera, renderer, solidState, dives, getFilter, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
+          stageEl, camera, renderer, solidState, dives, getFilter, claims, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
           layers: vl.createVolumeLayers({ solidState, getFilter, onDirty: redraw }),
           onTurn: (q) => { if (parts && volume.isFree) parts.spinner.follow(q); },
           onPastEnd: (factor) => guard.push(factor),
@@ -100,7 +102,7 @@ export function createSolidController({
           onReach: volume.warm,
         });
         spinner.updateContrast(darkCorner);
-        const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives, tiles, onChange: redraw }));
+        const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives, tiles, claims, onChange: redraw }));
         parts = { space, volume, air, hud, controls, spaceControls, textures, dives, cast, spinner, guard };
         sync();
         return parts;
@@ -170,6 +172,8 @@ export function createSolidController({
     setMaxTime(ts) { each((p) => { p.space.setMaxTime(ts); p.volume.filterChanged(false); }); },
     onLiveEvent(type, sid, p) { each((q) => { q.cast.onLiveEvent(type, sid, p); q.dives.onLiveEvent(type, sid, p); q.space.onLiveEvent(type, sid, p); q.volume.onLiveEvent(type, sid, p); q.air.onLiveEvent(type, sid, p); }); },
     onReconnect() { each((p) => { p.cast.reload(); p.textures.markStale(); p.dives.reload(); p.space.sheetsChanged(); p.volume.markStale(); p.air.reload(); }); },
+    // `moved`: spaces came or went, not only their colors changed
+    claimsChanged(moved) { each((p) => { if (moved) { p.cast.claimsChanged(); p.air.reload(); } p.textures.repaint(); renderer.scheduleDraw(); }); },
     resize() { each((p) => { p.space.resize(); p.volume.resize(); }); },
     destroy() {
       each((p) => { p.controls.destroy(); p.spaceControls.destroy(); p.air.destroy(); p.volume.destroy(); p.space.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); });

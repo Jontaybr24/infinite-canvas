@@ -94,6 +94,20 @@ const RELEASE_NOTES = [
       '- Safe Mode: finds more rude words and hides fewer harmless drawings.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.5.0',
+    title: 'Claim a Space of Your Own',
+    showOnVisit: false,
+    body: [
+      'With an account you can now have your own part of the canvas:',
+      '- Claim a Space: it is in the menu. A frame shows the place, on every face of the shape and in the 3D room between them. Green means it is free. Next Free Spot finds one for you.',
+      '- Only You: nobody else can draw there. Invite people by their username to draw together.',
+      '- Erase Anything: you and the people you invite can erase everything in it, however old it is.',
+      '- Backgrounds: give it a color, a gradient or a circle of colors.',
+      '- 3D Drawings: now they show on every flat face at the same X and Y, wherever you paint them.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

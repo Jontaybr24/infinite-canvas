@@ -124,6 +124,10 @@ export async function fetchTileBatch(canvasId, z, coords, signal) {
   return { ok: true, status: res.status, data: decodeDeduplicatedTileBatch(buf) };
 }
 
+export function fetchClaims(rootId) {
+  return requestJson(`/api/canvases/${rootId}/claims`);
+}
+
 export function postStroke(canvasId, payload) {
   return requestJson(`/api/canvases/${canvasId}/strokes`, {
     method: 'POST',
@@ -142,7 +146,7 @@ export function connectEvents(canvasId, handlers) {
   let retryMs = 1000;
   let timer = null;
 
-  const eventNames = ['stroke', 'remove', 'restore', 'flags', 'sheet', 'status', 'closed', 'started', 'my-flags'];
+  const eventNames = ['stroke', 'remove', 'restore', 'flags', 'sheet', 'status', 'closed', 'started', 'my-flags', 'claims'];
 
   function open() {
     if (closed) return;

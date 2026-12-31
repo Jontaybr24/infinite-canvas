@@ -18,6 +18,7 @@
     </div>
     <nav class="top-nav" aria-label="Navigation">
       <button id="mod-flagged-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false">Flagged</button>
+      <button id="mod-spaces-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false" title="Claimed spaces on this canvas">Spaces</button>
       <button id="mod-safe-btn" class="nav-link ui-adaptive" type="button" aria-pressed="false" title="See the canvas the way visitors in Safe Mode see it">Safe: Off</button>
       <a class="nav-link ui-adaptive" href="/__BASE__">Dashboard</a>
       <a id="gallery-link" class="nav-link ui-adaptive" href="/gallery">Gallery</a>
@@ -29,6 +30,13 @@
       <button id="mod-flagged-close" type="button" class="admin-btn secondary sm">Close</button>
     </div>
     <div id="mod-flagged-body" class="flagged-drawer-body"></div>
+  </aside>
+  <aside id="mod-spaces-drawer" class="flagged-drawer hidden" aria-label="Claimed spaces">
+    <div class="flagged-drawer-head">
+      <span class="flagged-drawer-title">Claimed Spaces</span>
+      <button id="mod-spaces-close" type="button" class="admin-btn secondary sm">Close</button>
+    </div>
+    <div id="mod-spaces-body" class="flagged-drawer-body"></div>
   </aside>
   <div id="empty-state" class="center-empty hidden">Canvas not found.</div>
   <div id="mod-bar" class="mod-bar ui-adaptive" role="toolbar" aria-label="Moderation tools">

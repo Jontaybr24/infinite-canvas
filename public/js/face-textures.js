@@ -47,7 +47,7 @@ export function decodeFaceStroke(raw) {
   };
 }
 
-export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchFaceBatchFn, makeCanvas }) {
+export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, claims = null, fetchFaceBatchFn, makeCanvas }) {
   const faces = new Map();       // `${solidName}:${fi}` (hero: with `:h`) -> texture entry
   const snapCache = new Map();   // `${sid}|${snapKey}` -> { sid, strokes, rev, lastUsed }
   const inflightKeys = new Set();
@@ -108,13 +108,14 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
   }
 
   // Faces are painted off screen a few milliseconds at a time and shown only when finished.
-  function startJob(e, spanW, strokes, loaded, zoom) {
+  function startJob(e, spanW, strokes, loaded, zoom, at) {
     if (!workCanvas) workCanvas = createCanvas(e.side, e.side);
     if (workCanvas.width !== e.side) { workCanvas.width = e.side; workCanvas.height = e.side; }
     const ctx = workCanvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     paintFaceBg(ctx, e.side, 0, 0, zoom, spanW);
+    if (claims) claims.paintOnFace(ctx, at.solid, at.face, e.side, spanW);
     e.dirty = false;
     job = {
       e, ctx, strokes, loaded, next: 0, maxTime: maxTimeVal, scale: e.side / spanW, ox: -spanW / 2, oy: -spanW / 2,
@@ -238,7 +239,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
         e.painted = true;
         if (!cachedSnap) e.dirty = false; // marked dirty again when its strokes arrive
       }
-      if (e.dirty) waiting.push({ e, spanW, zoom, strokes: cachedSnap ? cachedSnap.strokes : [], loaded: Boolean(cachedSnap) || sid == null, hero });
+      if (e.dirty) waiting.push({ e, spanW, zoom, strokes: cachedSnap ? cachedSnap.strokes : [], loaded: Boolean(cachedSnap) || sid == null, hero, at: { solid: solidObj.name, face: fi } });
     }
 
     waiting.sort((a, b) => Number(b.hero) - Number(a.hero));
@@ -247,7 +248,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       if (!job) {
         const w = waiting.shift();
         if (!w.e.dirty) continue;
-        startJob(w.e, w.spanW, w.strokes, w.loaded, w.zoom);
+        startJob(w.e, w.spanW, w.strokes, w.loaded, w.zoom, w.at);
       }
       if (!stepJob(deadline, clock) || clock() >= deadline) break;
     }
@@ -387,6 +388,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     markStale() {
       for (const entry of snapCache.values()) entry.stale = true;
     },
+    repaint() { epoch++; }, // other backgrounds
     hasInflight: () => inflightKeys.size > 0,
     freeAll,
     cancelScheduledFree,

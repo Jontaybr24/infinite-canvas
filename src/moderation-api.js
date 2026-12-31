@@ -1,9 +1,10 @@
 // Safe Mode decisions shared by the master and moderator portals: mark safe, mark not safe for work,
 // and answer review requests and reports. The caller has already checked the login and the origin.
 
+import { claimsFor } from './claims.js';
 import { readJsonBody, sendJson } from './http-utils.js';
 
-export function createModerationApi({ safety, reviews, drawingReports, flagEvents, events, nowFn, limits }) {
+export function createModerationApi({ dbCtx, safety, reviews, drawingReports, flagEvents, events, nowFn, limits }) {
   // `path` starts at /api/…; returns true when the request was answered here.
   return async function handle(req, res, path, who) {
     const { method } = req;
@@ -19,7 +20,24 @@ export function createModerationApi({ safety, reviews, drawingReports, flagEvent
       return true;
     }
 
-    let m = path.match(/^\/api\/strokes\/(\d+)\/drawing$/);
+    // Claimed spaces: moderators can look at all of them and give one back to everybody
+    let m = path.match(/^\/api\/canvases\/(\d+)\/claims$/);
+    if (m && method === 'GET') {
+      const list = claimsFor(dbCtx).list(Number(m[1]));
+      sendJson(req, res, 200, { claims: list.map(({ id, solid, x, y, r, owner, guests, createdAt }) => ({ id, solid, x, y, r, owner, guests: guests.length, createdAt })) });
+      return true;
+    }
+
+    m = path.match(/^\/api\/claims\/(\d+)$/);
+    if (m && method === 'DELETE') {
+      const claim = claimsFor(dbCtx).byId(Number(m[1]));
+      if (claim) claimsFor(dbCtx).release(claim);
+      if (claim) events.emit(claim.rootId, 'claims', { gone: claim.id });
+      sendJson(req, res, claim ? 200 : 404, claim ? { ok: true } : { error: 'This space does not exist anymore.' });
+      return true;
+    }
+
+    m = path.match(/^\/api\/strokes\/(\d+)\/drawing$/);
     if (m && method === 'GET') {
       sendJson(req, res, 200, { ids: reviews.findDrawing(Number(m[1])).ids });
       return true;

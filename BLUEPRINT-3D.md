@@ -17,6 +17,10 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
   the tip to the two nearest shells around the shape. Marks may start only near the shape.
 - **3D marks on faces.** Every flat face shows the marks in the air as seen from that face's side (`src/face-cast.js`), so the opposite
   face shows them mirrored. They are pictures of the mark: the eraser and moderators work on the real one.
+  Far from 0, 0 a mark belongs to an X, Y of its own (`ax`, `ay`, shared with its neighbors), and every face shows it around there, as the volume does.
+- **Claimed spaces.** The same part of every face of one shape and the body between them (`public/shared/claims.js`), so the walls close to a
+  body of their own in Free. Sizes 64 to 1024 (inner radius); 1440 around 0, 0 stay free for everybody; one per account and canvas, so everybody
+  gets the same share. A place with marks of others cannot be claimed, because the owner may erase everything in it.
 - One face unit (the inner radius of a face) is 720 canvas pixels (`FACE_UNIT` in `space-layout.js`).
 - Never more than `MAX_LAYER_GAP` zoom steps of tiles are asked for at once, or a far jump freezes the page.
 

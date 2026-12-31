@@ -207,6 +207,130 @@ const parts = {
     await d.done();
   },
 
+  // 3D drawings on the flat faces, near the middle and far away
+  async faces3d() {
+    for (const [x, y, z] of [[2000, -1500, 1], [40000, 7000, 1]]) {
+      const p = await visit(`/?s=cube&f=0&x=${x}&y=${y}&z=${z}`);
+      const empty = await p.patch(500, 260, 280, 220);
+      await p.click('.volume-mode button:has-text("Free")');
+      await p.waitForTimeout(1800);
+      await p.click('button:has-text("3D Brush")');
+      await p.waitForTimeout(700);
+      await p.mouse.move(600, 380);
+      await p.mouse.down();
+      await p.mouse.move(680, 420, { steps: 10 });
+      await p.keyboard.down('Shift');
+      await p.mouse.move(700, 370, { steps: 10 });
+      await p.keyboard.up('Shift');
+      await p.mouse.up();
+      await p.waitForTimeout(700);
+      check(countPosts(p, '/strokes') === 1, `a 3D drawing is saved at X ${x}`);
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(400);
+      await p.click('.volume-mode button:has-text("Face")');
+      await p.waitForTimeout(1600);
+      const front = await p.patch(500, 260, 280, 220);
+      check(front !== empty, 'and seen on the flat face', (await p.place()).face);
+      await p.look(`3d-face-${x}`);
+      for (const [dx, dy] of [[-26, 0], [-26, 0], [0, 26]]) {
+        await spin(p, dx, dy);
+        await p.waitForTimeout(1600);
+        const at = await p.place();
+        const inked = await p.evaluate(() => { const c = document.getElementById('stage'); const d = c.getContext('2d').getImageData(c.width / 2 - 140, c.height / 2 - 140, 280, 280).data; let n = 0; const [r, g, b] = d; for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) > 60) n++; return n; });
+        check(inked > 40, 'another face shows it at the same X, Y', `${at.face}, ${inked} px`);
+      }
+      await p.done();
+    }
+  },
+
+  async spaces() {
+    const join = async (p, name) => p.evaluate(async (n) => (await fetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: n, displayName: n, password: 'long enough', signArt: false }) })).status, name);
+    const tag = Date.now().toString(36);
+    const p = await visit('/?s=cube&f=0&x=0&y=0&z=0');
+    await p.click('.account-corner-btn');
+    await p.click('button.account-link:has-text("Claim a Space")');
+    await p.waitForURL(/login\?next=/);
+    check(true, 'claiming leads visitors to the sign-in page');
+    check(await join(p, `ann-${tag}`) === 201, 'an account is made');
+    await p.goto(`${base}/?s=cube&f=0&x=0&y=0&z=0&claim=1`);
+    await p.waitForSelector('.claim-dock[data-kind="free"]', { timeout: 15000 });
+    check(!p.url().includes('claim='), 'after signing in claiming goes on by itself', await p.textContent('.claim-state'));
+    await p.waitForTimeout(500);
+    await p.look('claim-free');
+    const first = await p.place();
+    // Dragging moves the frame into the middle, which is not to be had
+    await p.click('input[value="Next Free Spot"]');
+    await p.waitForTimeout(2500);
+    await p.waitForSelector('.claim-dock[data-kind="free"]', { timeout: 15000 });
+    const second = await p.place();
+    check(!near(first.x, second.x, 50) || !near(first.y, second.y, 50), 'Next Free Spot goes to another one', [first, second]);
+    await p.click('input[value="XL"]');
+    await p.waitForTimeout(1800);
+    await p.look('claim-xl');
+    check(/Drawings are in the way|Free on|middle/.test(await p.textContent('.claim-state')), 'a bigger frame is checked again', await p.textContent('.claim-state'));
+    await p.click('input[value="M"]');
+    await p.click('input[value="Next Free Spot"]');
+    await p.waitForTimeout(1500);
+    await p.waitForSelector('.claim-dock[data-kind="free"]', { timeout: 15000 });
+    await p.drag([640, 300], [660, 310]);
+    await p.waitForTimeout(900);
+    await p.waitForSelector('.claim-dock', { timeout: 1000 });
+    if (await p.locator('.claim-dock[data-kind="free"]').count() === 0) await p.click('input[value="Next Free Spot"]');
+    await p.waitForSelector('.claim-dock[data-kind="free"]', { timeout: 15000 });
+    await p.waitForTimeout(700);
+    await p.click('input[value="Claim"]');
+    await p.waitForSelector('.claim-panel', { timeout: 5000 });
+    check(countPosts(p, '/claims') === 1, 'the place is claimed and its settings open');
+    await p.click('.claim-panel input[value="Gradient"]');
+    await p.waitForTimeout(900);
+    await p.look('claim-panel');
+    const spot = await p.place();
+    const bob = await visit(`/?s=cube&f=0&x=${spot.x}&y=${spot.y}&z=${spot.z}`);
+    const view = await bob.patch(560, 300, 60, 60);
+    await bob.drag([600, 330], [660, 380]);
+    await bob.waitForTimeout(500);
+    check(countPosts(bob, '/strokes') === 0 && /space/i.test(await bob.textContent('body')), 'others cannot draw there and are told why');
+    await bob.waitForTimeout(1200);
+    check(await bob.patch(560, 300, 60, 60) === view, 'nothing stays of the try');
+    await bob.look('claim-others');
+    check(await join(bob, `bob-${tag}`) === 201, 'a second account');
+    await p.fill('.claim-panel .account-inp', `bob-${tag}`);
+    await p.click('.claim-panel input[value="Invite"]');
+    await p.waitForSelector('.claim-person');
+    await bob.reload();
+    await bob.waitForTimeout(2500);
+    await bob.drag([600, 330], [660, 380]);
+    await bob.waitForTimeout(900);
+    check(countPosts(bob, '/strokes') === 1, 'an invited account draws there');
+    await p.waitForTimeout(300);
+    await p.click('.claim-panel input[aria-label="Close"]');
+    const drawn = await p.patch(590, 320, 90, 80);
+    await p.keyboard.press('e');
+    await p.drag([600, 330], [660, 380]);
+    await p.waitForTimeout(900);
+    await p.keyboard.press('e');
+    await p.mouse.move(100, 600);
+    await p.waitForTimeout(400);
+    check(await p.patch(590, 320, 90, 80) !== drawn, 'the owner erases what a guest drew');
+    await p.click('.volume-mode button:has-text("Free")');
+    await p.waitForTimeout(1500);
+    await p.look('claim-volume');
+    await spin(p, 30, 16);
+    await p.waitForTimeout(1200);
+    await p.look('claim-volume-turned');
+    await p.click('.volume-mode button:has-text("Face")');
+    await p.waitForTimeout(1500);
+    await p.click('.account-corner-btn');
+    await p.click('button.account-link:has-text("My Space")');
+    await p.click('.claim-panel input[value="Give Back This Space"]');
+    await p.click('.claim-panel .claim-give');
+    await p.waitForTimeout(900);
+    const left = await p.evaluate(async () => (await (await fetch(`/api/canvases/${(await (await fetch('/api/state')).json()).canvas.id}/claims`)).json()).claims.length);
+    check(left === 0 && await p.locator('.claim-panel').count() === 0, 'giving it back takes two taps');
+    await bob.done();
+    await p.done();
+  },
+
   async leaving() {
     const p = await visit('/?s=octahedron&f=1&x=0&y=0&z=-11.5');
     await p.mouse.move(600, 400);

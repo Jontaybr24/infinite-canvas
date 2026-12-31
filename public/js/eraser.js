@@ -38,13 +38,13 @@ export function findEraserHits(strokes, wx, wy, zoom, radiusPx = 16, predicate =
   const hits = [];
   for (let i = 0; i < strokes.length; i++) {
     const s = strokes[i];
-    if (predicate && !predicate(s)) continue;
     const b = s._bbox;
     if (!b) continue;
     const tol = Math.max(worldRad, s.width * 0.55);
     if (wx < b.minx - tol || wx > b.maxx + tol || wy < b.miny - tol || wy > b.maxy + tol) {
       continue;
     }
+    if (predicate && !predicate(s)) continue;
     const d = strokeDistanceToPoint(s, wx, wy);
     if (d <= tol) {
       hits.push({ stroke: s, dist: d });

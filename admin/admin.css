@@ -681,6 +681,10 @@ body.mod-theme {
   padding: 12px;
 }
 
+.space-row { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.2); }
+.space-row .muted { grid-row: 2; font-size: 12px; }
+.space-row .admin-btn { grid-row: 1 / span 2; }
+
 .flagged-drawer .flagged-grid {
   grid-template-columns: 1fr;
 }

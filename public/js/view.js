@@ -13,7 +13,8 @@ import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayNa
 import { createVisitGate } from './visit-gate.js';
 import { createAccountHud } from './account-hud.js';
 import { initPwa } from './pwa.js';
-import { connectEvents, fetchCanvas } from './net.js';
+import { createClaims } from './claims.js';
+import { connectEvents, fetchCanvas, fetchClaims } from './net.js';
 
 const stageEl = document.getElementById('stage');
 const titleEl = document.getElementById('viewer-title');
@@ -38,6 +39,16 @@ const solidState = createSolidState(initialSolid);
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
+const claims = createClaims({
+  solidState,
+  fetchClaims,
+  onChange(moved) {
+    renderer.scheduleDraw();
+    if (solidCtrl) solidCtrl.claimsChanged(moved);
+    updateContrast();
+  },
+});
+renderer.setClaims(claims);
 
 let solidCtrl = null;
 let contribPanel = null;
@@ -152,6 +163,7 @@ function ensureSolidController() {
         camera,
         renderer,
         solidState,
+        claims,
         onLiftedChange() {
           navBar.setVisible(!inSpace());
           for (const fn of liftedListeners) fn();
@@ -240,6 +252,7 @@ async function init() {
     titleEl.classList.remove('hidden');
   }
   solidState.setRootCanvas(c);
+  claims.load(c.id);
   if (solidCtrl) solidCtrl.syncRootCanvas();
   renderer.setCanvasId(solidState.activeSheetId());
   if (timeBar) timeBar.setTimeRange(c.timeRange || null);
@@ -289,6 +302,7 @@ async function init() {
   (window.requestIdleCallback || setTimeout)(() => ensureSolidController().then((ctrl) => ctrl.preload()), { timeout: 3000 });
 
   stream = connectEvents(c.id, {
+    claims: (news) => claims.onNews(news, true),
     onReconnect() {
       renderer.onReconnect();
       if (solidCtrl) solidCtrl.onReconnect();

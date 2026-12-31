@@ -27,12 +27,12 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
-export function createVolumeView({ stageEl, camera, renderer, solidState, layers, dives, getFilter, onChange, onLeave, onLand, onTurn = null, onMove = null, onPastEnd = null }) {
+export function createVolumeView({ stageEl, camera, renderer, solidState, layers, dives, getFilter, claims = null, onChange, onLeave, onLand, onTurn = null, onMove = null, onPastEnd = null }) {
   const isHidden = (item) => {
     const { hideFlagged, maxTimeMs } = getFilter();
     return (hideFlagged && item.f > 0) || (maxTimeMs != null && item.t != null && item.t > maxTimeMs);
   };
-  const scene = createVolumeScene({ dives, isHidden });
+  const scene = createVolumeScene({ dives, isHidden, claims });
 
   let on = false;
   let name = 'flat';
@@ -100,6 +100,8 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function findMiddle(strokes) {
     const { vw, vh } = renderer.size;
     const min = Math.min(vw, vh);
+    const claimed = claims && claims.middle(solidState.solid, camera, vw, vh);
+    if (claimed) return claimed;
     const k = zoom();
     const items = strokes.filter((s) => s._bbox && !isHidden(s)).map((s) => ({
       z: -3 - Math.log2(s.q),

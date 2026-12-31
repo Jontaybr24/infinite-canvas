@@ -2,7 +2,9 @@
 // their artist saw them (for Safe Mode and for grouping into drawings).
 
 import { decodePoints, inkCost } from '../public/shared/codec.js';
+import { ballInBody, middleAt, padIn3D, touchesBody } from '../public/shared/claims.js';
 import { parseSpaceKey } from '../public/shared/solids.js';
+import { bodyOf, getShape } from '../public/shared/space-layout.js';
 import {
   cleanView, placeInSpace, readDepths, spaceToPlane, viewBasis, viewDifference,
 } from '../public/shared/space-math.js';
@@ -13,6 +15,8 @@ const MAX_NEAR = 120;
 export const SPACE_MAX_STROKES = 1500;
 const REACH = 7; // how far around the camera's focus strokes are fetched, in camera distances
 const SMALLEST = 0.0016; // strokes smaller than this part of the camera distance are specks
+
+const ANCHORS_KEY = 'space_anchors';
 
 export const isSpaceFace = (face) => Boolean(parseSpaceKey(face));
 
@@ -40,15 +44,42 @@ export function readSpacePart(rawView, parsed, limits) {
   }
   return {
     view,
+    xyz,
     center,
-    radius: radius + parsed.width,
+    radius: radius + padIn3D(parsed),
     bytes: parsed.bytes + VIEW_OVERHEAD_BYTES + (view.z ? Math.ceil(view.z.length * 0.75) : 0),
     ink: inkCost(length, parsed.width, limits.INK_BASE_COST, parsed.q),
   };
 }
 
-export function saveSpacePart(dbCtx, strokeId, sheetId, { view, center, radius }) {
-  dbCtx.stmts.insertSpaceStroke.run(strokeId, JSON.stringify(view), center[0], center[1], center[2], radius);
+// Which X, Y of the canvases a new 3D mark belongs to: every face shows it there (see castOffset in claims.js).
+// Marks of one drawing have to share it, so one next to another mark takes over that one's.
+// Only marks with a smaller id count. Where many lie close together, any of the closest will do.
+export function anchorFor(dbCtx, id, sheetId, solid, { center, radius }, q) {
+  const { U, V } = getShape(solid).faces[0];
+  const home = [U, V].map((A) => A[0] * center[0] + A[1] * center[1] + A[2] * center[2]);
+  const near = radius + 600 * 8 * q; // q = 1 / (8 * zoom), so most of a screen
+  if (Math.hypot(...home) <= near) return [0, 0]; // made in sight of the middle of the shape
+  for (const d of [near / 24, near / 5, near]) {
+    const other = dbCtx.stmts.nearestSpaceStroke.get(
+      id, sheetId, center[0] - d, center[0] + d, center[1] - d, center[1] + d, center[2] - d, center[2] + d,
+      q / 4.2, q * 4.2, home[0], home[0], home[1], home[1], near * near, ...center,
+    );
+    if (other) return [other.ax, other.ay];
+  }
+  return home.map(Math.round);
+}
+
+const withAnchor = (view, { ax, ay }) => (ax || ay ? { ...view, a: [ax, ay] } : view);
+export const viewOf = (row) => withAnchor(JSON.parse(row.view), row);
+
+// `claims`: the claimed spaces it lies in; those have their own middle
+export function saveSpacePart(dbCtx, strokeId, sheetId, space, q, claims = []) {
+  const { view, center, radius } = space;
+  const { solid } = parseSpaceKey(dbCtx.stmts.getCanvasById.get(sheetId).face);
+  const [ax, ay] = space.anchor ?? (claims.length > 0 ? [claims[0].x, claims[0].y] : anchorFor(dbCtx, strokeId, sheetId, solid, space, q));
+  dbCtx.stmts.insertSpaceStroke.run(strokeId, JSON.stringify(view), center[0], center[1], center[2], radius, ax, ay);
+  space.view = withAnchor(view, { ax, ay });
   dbCtx.stmts.insertSpaceRt.run(
     strokeId,
     center[0] - radius, center[0] + radius,
@@ -58,13 +89,55 @@ export function saveSpacePart(dbCtx, strokeId, sheetId, { view, center, radius }
   );
 }
 
+// 3D marks from before they had a place of their own. Runs once.
+export function anchorOldMarks(dbCtx) {
+  const { db, stmts } = dbCtx;
+  if (stmts.getMeta.get(ANCHORS_KEY)) return;
+  const rows = db.prepare(`SELECT sp.*, s.q, s.canvas_id, c.face FROM strokes_space sp JOIN strokes s ON s.id = sp.id
+    JOIN canvases c ON c.id = s.canvas_id ORDER BY sp.id`).all();
+  dbCtx.tx(() => {
+    for (const r of rows) {
+      const [ax, ay] = anchorFor(dbCtx, r.id, r.canvas_id, parseSpaceKey(r.face).solid, { center: [r.cx, r.cy, r.cz], radius: r.radius }, r.q);
+      if (ax || ay) stmts.setAnchor.run(ax, ay, r.id);
+    }
+    stmts.setMeta.run(ANCHORS_KEY, '1');
+  });
+}
+
+// The points of a saved 3D mark: [x, y, z, x, y, z, ...]
+export function spacePoints(row) {
+  const view = JSON.parse(row.view);
+  const pts = decodePoints(row.pts, row.ox, row.oy, row.q);
+  return placeInSpace(pts, view, readDepths(view, row.q, pts.length)).xyz;
+}
+
+// Marks not erased yet that touch the body of a claim, one after the other. `wanted` leaves some out before the
+// slow part; `known` keeps what was decoded for the next place.
+export function* marksInBody(dbCtx, sheetId, claim, wanted = () => true, known = null) {
+  const mid = middleAt(claim.solid, claim.x, claim.y);
+  const far = claim.r * bodyOf(claim.solid).radius;
+  const rows = dbCtx.stmts.listSpaceInBox.iterate(sheetId, mid[0] - far, mid[0] + far, mid[1] - far, mid[1] + far, mid[2] - far, mid[2] + far);
+  for (const row of rows) {
+    if (!wanted(row)) continue;
+    const pad = padIn3D(row);
+    const where = ballInBody([row.cx, row.cy, row.cz], row.radius + pad - row.width, claim); // older ones have less in `radius`
+    if (where < 0) continue;
+    if (where === 0) {
+      const points = known?.get(row.id) ?? spacePoints(row);
+      if (known) known.set(row.id, points);
+      if (!touchesBody(points, pad, claim)) continue;
+    }
+    yield row;
+  }
+}
+
 // Rows of a 3D sheet get their `view`; rows of every other sheet are left alone.
 export function attachViews(dbCtx, rows, face) {
   if (!isSpaceFace(face)) return rows;
   for (const r of rows) {
     if (r.view) continue;
     const s = dbCtx.stmts.getSpaceStroke.get(r.id);
-    if (s) r.view = JSON.parse(s.view);
+    if (s) r.view = viewOf(s);
   }
   return rows;
 }
@@ -77,7 +150,7 @@ export function querySpace(dbCtx, sheet, { x, y, z, dist }) {
     dist * SMALLEST, SPACE_MAX_STROKES,
   );
   rows.sort((a, b) => a.id - b.id);
-  for (const r of rows) r.view = JSON.parse(r.view);
+  for (const r of rows) r.view = viewOf(r);
   return rows;
 }
 

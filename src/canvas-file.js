@@ -3,6 +3,7 @@
 //   {"format":"infinite-canvas","version":1,"title":…,"safetyVersion":…}
 //   {"sheet":null}            the flat canvas; "cube-2", "flat-space" and so on for the other sheets
 //   {"id":…,"a":3,"brush":…}  its strokes, oldest first, with what Safe Mode and the moderators said
+//   {"claim":{…}}             claimed spaces: their place and background, without a name
 //   {"report":{…}}            drawings people reported (only for reading, an import skips them)
 //   {"end":123}               the number of strokes, so a file that was cut off is noticed
 //
@@ -14,6 +15,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { validateAndDecodeStroke } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
+import { cleanBackground, cleanPlace } from '../public/shared/claims.js';
+import { MAX_PER_CANVAS, claimsFor } from './claims.js';
 import { CURRENT_SAFETY_VERSION } from './safety.js';
 import { attachViews, readSpacePart } from './space-strokes.js';
 import { MAX_CHILD_SHEETS_PER_ROOT, MAX_DIVE_ID, saveStroke } from './strokes.js';
@@ -80,6 +83,7 @@ export async function* exportCanvas(dbCtx, root) {
     const reasons = stmts.listReporters.all(r.id).map((p) => p.reason);
     if (strokes.length > 0) yield line({ report: { state: r.state, reasons, strokes } });
   }
+  for (const { solid, x, y, r, bg } of claimsFor(dbCtx).list(root.id)) yield line({ claim: { solid, x, y, r, bg } });
   yield line({ end: total });
 }
 
@@ -141,12 +145,19 @@ function readHead(text, limits) {
   };
 }
 
+function readAnchor(a) {
+  if (a === undefined) return null; // from an older version, or 0, 0
+  if (!Array.isArray(a) || a.length !== 2 || !a.every((v) => Number.isFinite(v) && Math.abs(v) <= 2 ** 40)) throw bad('Invalid place');
+  return a;
+}
+
 // A line of the file gets the same checks as a stroke somebody sends while drawing.
 function readStroke(o, inSpace, limits) {
   const parsed = validateAndDecodeStroke(o, limits);
   const space = inSpace ? readSpacePart(o.view, parsed, limits) : null;
   if (space) parsed.bytes = space.bytes;
   if (space) parsed.ink = space.ink;
+  if (space) space.anchor = readAnchor(o.view.a);
   const { a, t, dive = null, flag = null, reason = null, score = null, override = null } = o;
   const ok = isTime(t) && Number.isSafeInteger(a) && a > 0
     && (dive === null || (Number.isInteger(dive) && dive > 0 && dive <= MAX_DIVE_ID))
@@ -173,6 +184,7 @@ export function createCanvasImporter(dbCtx, limits) {
       while (dbCtx.tx(() => parts.map((p) => p.run(id).changes).at(-1)) > 0) yield;
     }
     dbCtx.tx(() => {
+      claimsFor(dbCtx).clear(rootId);
       for (const table of ['user_bookmarks', 'flag_reviews', 'drawing_reports']) {
         for (const id of sheets) db.prepare(`DELETE FROM ${table} WHERE canvas_id = ?`).run(id);
       }
@@ -199,6 +211,7 @@ export function createCanvasImporter(dbCtx, limits) {
       const artists = new Set();
       let sheet = null;
       let waiting = [];
+      const claims = [];
       let total = 0;
       let end = null;
       const flush = async () => {
@@ -222,6 +235,13 @@ export function createCanvasImporter(dbCtx, limits) {
         const o = parseLine(text);
         if ('end' in o) { end = o.end; continue; }
         if ('report' in o) continue;
+        if ('claim' in o) {
+          const place = cleanPlace(o.claim);
+          const bg = cleanBackground(o.claim?.bg ?? null);
+          if (!place || bg === undefined || claims.length >= MAX_PER_CANVAS) throw bad('This is not a canvas file.');
+          claims.push({ place, bg });
+          continue;
+        }
         if ('sheet' in o) {
           await flush();
           const face = o.sheet;
@@ -250,6 +270,7 @@ export function createCanvasImporter(dbCtx, limits) {
       const finish = db.prepare(`UPDATE canvases SET closed_at = ?, max_bytes = ?, bytes = ?, stroke_count = ?, rev = 1,
         total_bytes = ?, total_strokes = ? WHERE id = ?`);
       dbCtx.tx(() => {
+        for (const c of claims) claimsFor(dbCtx).addImported(rootId, c.place, c.bg, nowMs);
         for (const s of sheets.values()) {
           const isRoot = s.id === rootId;
           finish.run(head.closedAt ?? nowMs, Math.max(head.maxBytes, bytes), s.bytes, s.count, isRoot ? bytes : 0, isRoot ? total : 0, s.id);

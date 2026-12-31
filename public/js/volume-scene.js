@@ -9,12 +9,15 @@ import { pointInPoly } from '../shared/solids.js';
 import { silhouette } from '../shared/shape-bounds.js';
 import { FACE_UNIT, bodyOf, getShape, onFace, projectFace } from '../shared/space-layout.js';
 import { reachOf } from '../shared/volume-math.js';
+import { cornerDist } from '../shared/claims.js';
+import { fillClaim } from './claims.js';
 import { linesFrom } from './dive-layer.js';
 import { cornerSpot, paintFaceNumber } from './face-number.js';
 import { faceNumber } from './solid-state.js';
 
 const NUMBER = 0.3; // height of the numbers on the walls, in face units,
 const NUMBER_PX = 36; // and at most this on the screen
+const MAX_CLAIMS = 60; // backgrounds of claimed spaces on one wall
 const smooth = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
 
 // `grow`: so many pixels further out, for lines that lie on the edge
@@ -44,7 +47,7 @@ export function strengthOf(facing, open, flat) {
   return facing > 0 || flat ? s : s * 0.5 * open;
 }
 
-export function createVolumeScene({ dives, isHidden }) {
+export function createVolumeScene({ dives, isHidden, claims = null }) {
   // One bitmap on its plane. A drawing lies as deep in the volume as it reaches out from the middle.
   function paintSheet(ctx, look, face, at, set, sheet, dpr) {
     const { k, wall, pivot } = look;
@@ -63,6 +66,25 @@ export function createVolumeScene({ dives, isHidden }) {
     );
     ctx.drawImage(sheet.canvas, 0, 0);
     ctx.restore();
+  }
+
+  // Backgrounds of claimed spaces. Like a drawing they lie as deep as they reach out from the middle.
+  function paintClaims(ctx, look, face, at, list, dpr) {
+    const { k, wall, pivot } = look;
+    const near = (wall / k) * cornerDist(look.name);
+    const seen = list.filter((c) => c.bg && c.r * k > 1.5 && Math.hypot(c.x - pivot.x, c.y - pivot.y) < near + c.r * cornerDist(look.name));
+    if (seen.length > MAX_CLAIMS) { seen.sort((a, b) => b.r - a.r || Math.hypot(a.x - pivot.x, a.y - pivot.y) - Math.hypot(b.x - pivot.x, b.y - pivot.y)); seen.length = MAX_CLAIMS; }
+    for (const c of seen) {
+      const d = Math.min(1, ((c.r + reachOf(face, c.x - pivot.x, c.y - pivot.y)) * k) / wall);
+      ctx.save();
+      if (d === 1) { faceOutline(ctx, face, at, 0.5); ctx.clip(); } // the others end inside their copy of the wall anyway
+      ctx.setTransform(
+        (dpr * at.ux) / wall, (dpr * at.uy) / wall, (dpr * at.vx) / wall, (dpr * at.vy) / wall,
+        dpr * (look.cx + (at.x - look.cx) * d), dpr * (look.cy + (at.y - look.cy) * d),
+      );
+      fillClaim(ctx, c, face.index, { ox: pivot.x, oy: pivot.y, scale: k, half: wall * 4 });
+      ctx.restore();
+    }
   }
 
   // The canvas as it was on the screen a moment ago, on its wall
@@ -123,6 +145,7 @@ export function createVolumeScene({ dives, isHidden }) {
       const frame = Math.max(open, smooth((1 - (flat ? Math.abs(front) : front)) / 0.12) * 0.55); // edges show while it turns
       const edge = dark ? '165, 192, 255' : '79, 114, 214';
       const lines = dives.lines(name);
+      const claimed = claims ? claims.on(name) : [];
       let more = false;
 
       const paintFace = ({ face, at }) => {
@@ -139,6 +162,11 @@ export function createVolumeScene({ dives, isHidden }) {
         }
         const strength = strengthOf(facing, open, flat);
         if (strength < 0.01) return;
+        if (claimed.length > 0) { // the near walls of an open volume must not hide what is inside
+          ctx.globalAlpha = strength * (facing > 0 ? 1 - 0.72 * open : 1);
+          paintClaims(ctx, look, face, at, claimed, dpr);
+          ctx.globalAlpha = 1;
+        }
         if (cover && cover.face === face.index) { ctx.globalAlpha = strength * cover.alpha; paintCover(ctx, look, at, cover, dpr); ctx.globalAlpha = 1; } else {
           for (const { set, alpha } of sets(face.index)) {
             const age = set.since ? Math.min(1, (now - set.since) / 140) : 1;
