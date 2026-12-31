@@ -11,6 +11,7 @@ import { createDiveLayer } from './dive-layer.js';
 import { createSpaceScene, takeCover } from './space-scene.js';
 
 const FLY_MS = 760;
+const PAINT_MS = 4; // of each frame, for pictures of faces that are not ready yet
 const ENTER_MS = 900;
 const SNAP_MS = 380;
 const FADE_MS = 280;
@@ -295,6 +296,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     }
     const front = focus || (flight && flight.name) || (home && home.name);
     let more = Boolean(moving);
+    const paintUntil = performance.now() + PAINT_MS; // for the pictures of all shapes together
     const paint = (name) => {
       const M = quatToMat(turn.get(name));
       const px = facePx(name);
@@ -302,7 +304,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       const [cx, cy] = [vw / 2 + (view.at[name][0] - cam.x) * cam.s, vh / 2 + (view.at[name][1] - cam.y) * cam.s];
       const bob = floats ? Math.sin(now / 1400 + view.at[name][0] * 1.7) * 0.025 : 0;
       if (scene.paintShape(ctx, name, {
-        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name),
+        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name), budgetMs: paintUntil - performance.now(),
         hero: isFront && px > 300 ? aim.get(name) : -1,
         glass: isFront ? glass : 0,
         inside: isFront && extra ? extra.paint({ name, M, q: turn.get(name), cx, cy, px, vw, vh, now, filter, scene }) : null,

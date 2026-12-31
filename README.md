@@ -97,6 +97,10 @@ Or in Docker:
 docker exec infinite-canvas node scripts/backup.js
 ```
 
+The first start of v1.0 on an older database makes it smaller and saves a copy first as `data/backups/pre-1.0-<time>-canvas.db`. It needs free disk space of about three times the database, once. To go back to an older version, put that copy back as `canvas.db`.
+
+Backups are never deleted automatically; remove old ones when you no longer need them.
+
 Keep `data/secret.key` alongside backups if you want existing visitor sessions and IP rate-limit hashes to stay consistent across restores.
 
 ## Controls

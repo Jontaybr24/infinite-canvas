@@ -80,6 +80,11 @@
 - v0.1.8.1: Ctrl+Z in space took back two strokes, now one; 3D marks on the faces of past canvases and in moderation.
 - v0.1.8.2: stricter security headers on every page (`setBaseHeaders`). First visit to a crowded canvas: 138 KB in all, 61 requests, drawings included.
 - v0.2.0.0: the space redesign is complete; What's New tells people about it. Later notes go into `RELEASE_NOTES` in `src/posts.js`; each is posted once.
+- Review for v1.0 (commits "Review fix"), on a full canvas (351,122 strokes, 46 sheets):
+  - The index is changed in place (`src/stroke-pack.js`), never rebuilt: no more 1 s freeze every 256 strokes or on closing. Widest views 382 -> 32 ms at worst, drawing 5 ms and undo 10 ms (median).
+  - The database is 115 MB instead of 156: visitor keys are kept once in `people`, statistics read the strokes once. One-time change at the first start, after a copy `backups/pre-1.0-*`. Older versions cannot use the changed file; go back with that copy.
+  - Safe Mode check 3.5 times faster, same verdicts. Contributors and flagged lists are kept ready (`src/answers.js`).
+  - Browser without a graphics card: moving 58 -> 2 ms per frame, shapes 37 -> 7 ms (95% of frames). Painting budgets count the real painting now.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.
@@ -107,5 +112,5 @@
 - **Speed measured without a graphics card only:** a headless Chrome now covers screenshots, layout at six sizes, and frame times (turning solids 17 ms median, worst 33 ms; free roam 17 ms median, 33 ms fully zoomed out). Real phones have not been measured.
 - **Safe Mode misses some handwriting:** on 85 words drawn as separate letters, capitals 93 / 89 / 70% caught (neat / normal / messy) and lowercase 90 / 91 / 70%, with 0-0.5% of harmless words and 0% of harmless doodles hidden. Joined-up cursive is still missed. A word written over a drawing: 88-97% caught when the artist or color differs, 63-72% with the same artist and the same pen, with at most 2% of the drawing hidden along with it.
 - **File sizes above ~300-line guideline:** Several modules exceed ~300 lines (`tiles.js`, `input.js`, `moderate.js`, `spatial-index.js`, `admin.js`, `mod-routes.js`, `main.js`, `strokes.js`, `auth.js`, `toolbar.js`, `safety.js`, `solid-view.js`, `user-routes.js`, `contributors.js`).
-- **Cold spatial index & cold stats scan after restart:** The first tile request after a restart on a 177k-stroke canvas takes ~1.0 s to build the spatial index; the first uncached `range=canvas` stats query takes ~711 ms before subsequent calls hit the cache in `0.19 ms`.
+- **First contributors list of a full canvas** takes about 4 s in the background (a worker), then it is kept. The first statistics after a restart take up to 0.5 s, also in the worker.
 - **Hate Symbols / slurs live seed:** Slurs and swastikas are tested in automated unit/HTTP tests and detected on existing Canvas #2 (`NiggA`, `Faggot`), but were intentionally NOT auto-seeded onto live Canvas #3.

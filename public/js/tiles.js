@@ -343,7 +343,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
   function drainIngestQueue(now, isMoving) {
     if (ingestQueue.size === 0) return false;
-    const budgetMs = isMoving ? 4.5 : 10.0;
+    const budgetMs = isMoving ? 2.5 : 4;
     const start = typeof performance !== 'undefined' ? performance.now() : now;
 
     while (ingestQueue.size > 0) {
@@ -587,7 +587,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
   function drainRasterQueue(now, isMoving, minBudgetBytes) {
     if (!activeRasterJob && rasterQueue.size === 0) return false;
-    const budgetMs = isMoving ? 5.0 : 12.0;
+    const budgetMs = isMoving ? 3.5 : 5;
     const nowFn = typeof performance !== 'undefined' ? () => performance.now() : () => now;
     const start = nowFn();
     const deadline = start > 0 ? start + budgetMs : 0;

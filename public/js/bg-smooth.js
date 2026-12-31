@@ -7,6 +7,9 @@ const BG_STEP = 48;
 const GRID_PAD = 2;
 const SMOOTH_PASSES = 2;
 const CPU_MAX_DIM = 1280;
+const SLOW_MS = 8; // a graphics card hands the picture over in well under a millisecond
+const SLOW_FRAMES = 3;
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|software|basic render/i;
 
 const VERT_SRC = 'attribute vec2 aPos;void main(){gl_Position=vec4(aPos,0.0,1.0);}';
 
@@ -140,8 +143,11 @@ function initWebGL() {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl', {
       alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true,
+      failIfMajorPerformanceCaveat: true, // without a graphics card renderCpu is many times faster
     });
     if (!gl) return null;
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    if (SOFTWARE.test(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))) return null;
     const compile = (type, src) => {
       const sh = gl.createShader(type);
       gl.shaderSource(sh, src);
@@ -194,7 +200,8 @@ function initWebGL() {
 }
 
 export function createSmoothBackground() {
-  const glState = initWebGL();
+  let glState = initWebGL();
+  let slowFrames = 0;
   let cpuCanvas = null, cpuImage = null, ignTable = null, ditherTable = null;
   let uniformFill = '#ffffff', isUniform = true, renderedKey = '';
   let gridW = 0, gridH = 0;
@@ -295,11 +302,17 @@ export function createSmoothBackground() {
   function draw(ctx, vw, vh, dpr) {
     if (isUniform) { ctx.fillStyle = uniformFill; ctx.fillRect(0, 0, vw, vh); return; }
     if (glState && !glState.gl.isContextLost()) {
+      const start = performance.now();
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(glState.canvas, 0, 0, Math.max(1, Math.round(vw * dpr)), Math.max(1, Math.round(vh * dpr)));
       ctx.restore();
+      slowFrames = performance.now() - start > SLOW_MS ? slowFrames + 1 : 0;
+      if (slowFrames >= SLOW_FRAMES) { // this device paints it faster without WebGL
+        glState = null;
+        renderedKey = '';
+      }
     } else if (cpuCanvas) {
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(cpuCanvas, 0, 0, vw, vh);

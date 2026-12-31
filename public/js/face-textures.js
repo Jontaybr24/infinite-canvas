@@ -11,7 +11,7 @@ const MAX_BYTES = 38 * 1024 * 1024;
 const MAX_CACHED_SHEETS = 56;
 const HERO_SIDE_PX = 1024;
 const PAINT_BUDGET_MS = 7;
-const STROKES_PER_CLOCK_CHECK = 12;
+const STROKES_PER_CLOCK_CHECK = 16;
 const FREE_MS = 30_000;
 const BG_N = 8;
 function pickFaceSide(solidObj, hero) {
@@ -52,6 +52,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
   let lateEvents = [];           // live changes that arrive while face strokes are loading
   let job = null;                // the face being painted: { e, canvas, ctx, strokes, next, ... }
   let workCanvas = null;
+  let probe = null;              // 1 px canvas, see flush()
   let totalBytes = 0;
   let freeTimer = 0;
   let epoch = 1;
@@ -119,6 +120,13 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
     };
   }
 
+  // Browsers only note down strokes and paint them later, all in one go. Looking at one pixel makes them
+  // paint now, so the clock counts the real work.
+  function flush() {
+    if (!probe) probe = createCanvas(1, 1).getContext('2d');
+    probe.drawImage(workCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+  }
+
   // Returns true when the job is finished (or was thrown away because its face changed).
   function stepJob(deadline, clock) {
     const { e, ctx, strokes, scale, ox, oy, clip, maxTime } = job;
@@ -131,6 +139,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
         if (maxTime != null && s.t != null && s.t > maxTime) continue;
         drawStrokeIntoRect(ctx, s, ox, oy, scale, clip);
       }
+      flush();
       if (clock() >= deadline && job.next < strokes.length) return false;
     }
     e.ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -230,7 +239,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
 
     waiting.sort((a, b) => Number(b.hero) - Number(a.hero));
     if (job && !Array.from(faces.values()).includes(job.e)) job = null;
-    while (job || waiting.length > 0) {
+    while ((job || waiting.length > 0) && budgetMs > 0) {
       if (!job) {
         const w = waiting.shift();
         if (!w.e.dirty) continue;

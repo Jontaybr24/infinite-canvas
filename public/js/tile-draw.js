@@ -14,6 +14,7 @@ import {
 
 const RASTER_SLICE_STROKES = 10; // strokes between two looks at the clock
 const PROGRESSIVE_MIN_STROKES = 40;
+const FLUSH_MS = 1;
 const FADE_IN_MS = 160;
 const TRANSITION_MS = 200;
 
@@ -50,17 +51,31 @@ export function createRasterJob(tile, res, strokes, canvas) {
   };
 }
 
+let probe = null;
+// Browsers only note down strokes and paint them later, all in one go. Looking at one pixel makes them
+// paint now, so the clock counts the real work.
+function flush(canvas) {
+  if (!probe) {
+    const c = document.createElement('canvas');
+    c.width = 1; c.height = 1;
+    probe = c.getContext('2d');
+  }
+  probe.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+}
+
 export function stepRasterJob(job, deadlineMs) {
   if (job.done) return true;
   const { tctx, resScale, scale, ox, oy, tBox, strokes } = job;
   const nowFn = typeof performance !== 'undefined' ? () => performance.now() : () => 0;
   tctx.setTransform(resScale, 0, 0, resScale, 0, 0);
+  let flushedAt = nowFn();
   while (!job.done) {
     const end = Math.min(strokes.length, job.cursor + RASTER_SLICE_STROKES);
     for (; job.cursor < end; job.cursor++) {
       const s = strokes[job.cursor];
       if (!s._bbox || boxesOverlap(s._bbox, tBox)) drawStrokeIntoRect(tctx, s, ox, oy, scale, TILE_CLIP);
     }
+    if (deadlineMs > 0 && nowFn() - flushedAt >= FLUSH_MS) { flush(job.canvas); flushedAt = nowFn(); }
     if (job.cursor >= strokes.length) job.done = true;
     else if (deadlineMs > 0 && nowFn() >= deadlineMs) break;
   }

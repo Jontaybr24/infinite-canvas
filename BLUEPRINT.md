@@ -17,7 +17,10 @@ src/db.js                 schema, prepared statements, migrations (canvases/3D s
 src/canvases.js           lifecycle: start, schedule, close, fill, status, timeRange, 3D child sheets
 src/strokes.js            validate, store, tile query, remove, restore (cross-sheet aware)
 src/echoes.js             server-side buried-drawing echo extraction
-src/spatial-index.js      per-sheet TypedArray spatial index (400k-stroke LRU budget), payload LRU, macro cover metadata
+src/spatial-index.js      answers for tiles and faces from memory, changed in place as people draw; keeps finished answers
+src/stroke-pack.js        the strokes of one sheet in typed arrays, about 350 bytes each, ready to send
+src/stroke-lod.js         fewer points for strokes that are tiny on screen
+src/answers.js            long lists (contributors, flagged) kept packed until a mark is removed or hidden
 src/spatial-grid.js       extent-tiered 2D spatial hash accelerator for 150k+ stroke canvases
 src/safety.js             authoritative server-side Safe Mode & Hate Symbol classifier + moderator Mark Safe / Mark NSFW overrides
 src/space-strokes.js      3D brush strokes: save, load around a point, sort by viewing direction for Safe Mode
@@ -135,6 +138,7 @@ Dockerfile                adapted from the Gallery project; keep its COPY lines 
 canvases(id INTEGER PK, title, state 'open'|'closed', started_at, closes_at NULL, closed_at NULL,
          close_reason NULL 'full'|'scheduled'|'master', max_bytes, bytes, stroke_count, rev,
          parent_id NULL REFERENCES canvases(id), face NULL, total_bytes, total_strokes)
+people(id INTEGER PK, name UNIQUE)   -- long visitor keys once; session_id, ip_key, painter_key hold the id
 strokes(id INTEGER PK, canvas_id, session_id, ip_key, brush, color, opacity, width, seed, ox, oy, q, pts BLOB,
         extent REAL, bytes, ink REAL, created_at, removed_at NULL, removed_by NULL 'self'|'master',
         flag NULL 'nsfw'|'hate', flag_reason NULL, flag_score NULL, flag_override NULL 'safe'|'nsfw',

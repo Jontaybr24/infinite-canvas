@@ -110,7 +110,7 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
 
   // One shape. `glass` (0..1) lets the inside show through; `cover` is the last look at the canvas,
   // laid over its face while the person comes out of it or goes back in.
-  function paintShape(ctx, name, { M, cam, bob = 0, dpr, vw, vh, now, hero = -1, glass = 0, cover = null, lit = 0, inside = null }) {
+  function paintShape(ctx, name, { M, cam, bob = 0, dpr, vw, vh, now, hero = -1, glass = 0, cover = null, lit = 0, inside = null, budgetMs = 4 }) {
     const shape = getShape(name);
     const px = shapeScale(name) * cam.s;
     const [cx, cy] = toScreen(cam, vw, vh, cam.at[name][0], cam.at[name][1] + bob);
@@ -133,7 +133,7 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
       if (at.facing > 0.008) seen.push({ face, at }); else if (at.facing < -0.008) back.push({ face, at });
     }
     const more = textures.prepareVisible(shape, seen.map((f) => f.face.index), solidState, {
-      unitPx: FACE_UNIT, hero, now, budgetMs: 3,
+      unitPx: FACE_UNIT, hero, now, budgetMs,
     });
 
     // Seen from behind: the empty back of the square, or the far walls of a shape made of glass
