@@ -272,6 +272,8 @@ async function init() {
   navBar.setVisible(!inSpace());
   if (coordsHud) coordsHud.sync();
   updateContrast();
+  // 3D drawings show on the flat faces too, so the space part comes as soon as the page is quiet
+  (window.requestIdleCallback || setTimeout)(() => ensureSolidController().then((ctrl) => ctrl.preload()), { timeout: 3000 });
 
   stream = connectEvents(c.id, {
     onReconnect() {

@@ -63,7 +63,7 @@ export function createSolidController({
         const controls = sc.createSpaceControls({
           stageEl, view, renderer, solidState, getBrush: () => (spaceHost ? air : null), onToggleBrush: toggleBrush,
           onTap: (sx, sy, e) => Boolean(tapHandler && view.focus && tapHandler(sx, sy, e)),
-          onUndo: spaceHost && spaceHost.undo, onHostKey: spaceHost && spaceHost.key, onMode: later,
+          onHostKey: spaceHost && spaceHost.key, onMode: later,
         });
         const hud = sh.createSpaceHud({
           resized: view.refit, open: (name) => view.enter(name), overview: view.showAll, step: controls.step,

@@ -46,7 +46,6 @@ const spaceHost = {
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   onStroke: (payload) => handleStrokeComplete(payload),
   erase(id) { if (ownStrokeIds.has(id)) eraseOwnStrokeById(id); },
-  undo: () => handleUndo(),
   hover(sx, sy) {
     const s = toolbar.getState();
     if (sx == null || spaceHost.tool() !== 'draw') brushCursor.hide();

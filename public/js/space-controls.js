@@ -4,7 +4,7 @@
 const CLICK_PX = 6;
 const SPIN_FROM = 0.35; // part of the shape that has to be under the finger to turn it while in front
 
-export function createSpaceControls({ stageEl, view, renderer, solidState, getBrush, onTap, onToggleBrush, onUndo, onHostKey, onMode }) {
+export function createSpaceControls({ stageEl, view, renderer, solidState, getBrush, onTap, onToggleBrush, onHostKey, onMode }) {
   const pts = new Map(); // pointer id -> { x, y }
   let drag = null; // { kind: 'turn' | 'pan' | 'paint', name, moved, x, y, axis, speed, at }
   let pinch = null;
@@ -166,10 +166,7 @@ export function createSpaceControls({ stageEl, view, renderer, solidState, getBr
   function onKey(e) {
     if (!view.isOn || e.altKey || (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
     const k = e.key.toLowerCase();
-    if (e.ctrlKey || e.metaKey) {
-      if (k === 'z' && !e.shiftKey && onUndo) { e.preventDefault(); onUndo(); }
-      return;
-    }
+    if (e.ctrlKey || e.metaKey) return; // undo is the same everywhere: input.js does it
     const brush = getBrush();
     const painting = Boolean(brush && brush.on);
     const { vw, vh } = renderer.size;

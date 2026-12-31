@@ -174,9 +174,17 @@ function attachModeration(viewer) {
     }
   }
 
+  const topLinks = [...document.querySelectorAll('.top-nav .nav-link')];
+  function paintContrast() {
+    const { vw, vh } = renderer.size;
+    const isDark = (x, y) => isLifted() || renderer.sampleLuminance(x, Math.max(0, y)) < 0.45;
+    const darkTop = isDark(vw - 60, 30);
+    modBar.classList.toggle('on-dark', isDark(vw * 0.5, vh - 40));
+    for (const el of topLinks) el.classList.toggle('on-dark', darkTop);
+  }
+
   function drawOverlay(ctx, vw, vh) {
-    const dark = renderer.sampleLuminance(vw * 0.5, Math.max(0, vh - 40)) < 0.45;
-    modBar.classList.toggle('on-dark', dark);
+    paintContrast();
 
     if (selectedIds.size > 0 || previewIds.size > 0 || eraseSweepIds.size > 0) {
       const strokes = renderer.getLoadedStrokes();
@@ -584,7 +592,7 @@ function attachModeration(viewer) {
     }
   }
 
-  viewer.onLiftedChange(() => syncUi());
+  viewer.onLiftedChange(() => { paintContrast(); syncUi(); });
   if (onFaceChange) {
     onFaceChange(() => {
       selectedIds.clear();
