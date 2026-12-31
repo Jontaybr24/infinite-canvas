@@ -236,8 +236,8 @@ function standsAlone(strokes, at, hit) {
 const floorFor = (len) => (len <= 3 ? 0.93 : len === 4 ? 0.865 : 0.83);
 
 // `run`: strokes in the order they were made. Returns the listed words in it; with `focus` (a set of
-// stroke ids) only words that one of those strokes is part of.
-export function readRun(run, focus = null) {
+// stroke ids) only words that one of those strokes is part of. `keep`: the caller lets go of the letters.
+export function readRun(run, focus = null, keep = false) {
   if (focus) {
     const at = run.findIndex((f) => focus.has(f.id));
     if (at < 0) return [];
@@ -253,7 +253,7 @@ export function readRun(run, focus = null) {
     if (letters.length < run.length) hits = readLevel(letters, turn, false, focus);
   }
   // The letters are worth keeping where people are drawing, not in a scan of a whole canvas
-  if (!focus) for (const f of run) f.letGo();
+  if (!focus && !keep) for (const f of run) f.letGo();
   return hits;
 }
 

@@ -30,6 +30,7 @@ const MAX_SHAPE_STROKES = 60;
 const MAX_GORE_STROKES = 200;
 const MAX_PATCHED_STROKES = 24;
 const JOINT_LEAD = 0.015; // letters of several people can be combined in many ways, so they have to be clearer
+const MAX_HELD = 400; // strokes whose letters are kept at once
 
 function byArtist(feats) {
   const map = new Map();
@@ -55,12 +56,19 @@ function findWords(feats, focus) {
   }
   if (lines.length > 1) {
     const artist = new Map(feats.map((f) => [f.id, f.rec.artist]));
+    const held = new Set(); // the same strokes come up in many combinations: their letters are read once
+    const letGo = () => { for (const f of held) f.letGo(); held.clear(); };
     for (const { feats: run, beside } of jointLines(lines, focus)) {
-      for (const hit of readRun(run, focus)) {
+      if (!focus) {
+        if (held.size > MAX_HELD) letGo();
+        for (const f of run) held.add(f);
+      }
+      for (const hit of readRun(run, focus, true)) {
         const people = new Set(hit.strokeIds.map((id) => artist.get(id)));
         if (people.size > 1 && hit.rawAvg >= hit.floor + JOINT_LEAD && !goesOn(hit, beside)) all.push(hit);
       }
     }
+    letGo();
   }
   return clearest(all);
 }

@@ -46,7 +46,9 @@ export function withoutSeparators(run) {
 }
 
 const MAX_JOINT_STROKES = 40;
-const MAX_JOINT_TRIES = 12; // per line; more people than that on one spot are drawing, not writing
+const MAX_JOINT_TRIES = 12; // per line
+const MAX_JOINT_PEOPLE = 8; // more others than that on one spot are drawing, not writing
+const MAX_NEIGHBORS = 400; // per line; far more than a check of one new stroke looks at
 
 function lineBox(feats) {
   const box = { feats, minx: Infinity, maxx: -Infinity, miny: Infinity, maxy: -Infinity, tall: 0, drawZ: feats[0].drawZ || 0, artist: feats[0].rec.artist || '' };
@@ -82,7 +84,9 @@ function neighborsOf(lines) {
       for (const o of row) {
         if (o.maxx + o.tall * 3 < l.minx) continue;
         row[n++] = o;
-        if (adjoin(o, l)) { near.get(o).push(l); near.get(l).push(o); }
+        const a = near.get(o);
+        const b = near.get(l);
+        if (a.length < MAX_NEIGHBORS && b.length < MAX_NEIGHBORS && adjoin(o, l)) { a.push(l); b.push(o); }
       }
       row.length = n;
     }
@@ -99,15 +103,26 @@ export function jointLines(linesByArtist, focus) {
   const near = neighborsOf(lines);
   const out = [];
   const seen = new Set();
-  // The lines of `artists` that can be reached from `from`
+  const othersAt = (l) => [...new Set(near.get(l).map((o) => o.artist))].filter((a) => a !== l.artist);
+  const crowded = new Set(lines.filter((l) => othersAt(l).length > MAX_JOINT_PEOPLE));
+  // The lines of `artists` that can be reached from `from`, or null when they are too many for a word
   const gather = (from, artists) => {
     const group = new Set([from]);
-    for (const l of group) for (const o of near.get(l)) if (artists.has(o.artist)) group.add(o);
+    let strokes = from.feats.length;
+    for (const l of group) {
+      for (const o of near.get(l)) {
+        if (!artists.has(o.artist) || group.has(o)) continue;
+        strokes += o.feats.length;
+        if (strokes > MAX_JOINT_STROKES || crowded.has(o)) return null;
+        group.add(o);
+      }
+    }
     return [...group];
   };
   const add = (group) => {
-    const feats = group.flatMap((l) => l.feats).sort((a, b) => a.minx - b.minx);
-    if (feats.length < 3 || feats.length > MAX_JOINT_STROKES) return;
+    if (!group) return;
+    const feats = group.flatMap((l) => l.feats).sort((a, b) => a.minx - b.minx || a.id - b.id);
+    if (feats.length < 3) return;
     const key = feats.map((f) => f.id).join();
     if (seen.has(key)) return;
     seen.add(key);
@@ -116,11 +131,12 @@ export function jointLines(linesByArtist, focus) {
   };
   for (const l of lines) {
     if (focus && !l.feats.some((f) => focus.has(f.id))) continue;
-    const others = [...new Set(near.get(l).map((o) => o.artist))].filter((a) => a !== l.artist);
+    if (crowded.has(l)) continue;
     let tries = 0;
-    for (const a of others) {
+    for (const a of othersAt(l)) {
       if (++tries > MAX_JOINT_TRIES) break;
       const two = gather(l, new Set([l.artist, a]));
+      if (!two) continue; // with a third person there would only be more
       add(two);
       const third = new Set(two.flatMap((o) => near.get(o)).map((o) => o.artist));
       for (const b of third) {

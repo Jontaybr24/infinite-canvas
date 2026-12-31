@@ -259,6 +259,25 @@ test('marks around a word do not save it: "!?", dashes, dots, a frame, a line be
   assert.ok(allHidden([...write('SHIT'), ...write('SHIT', { x0: 1 })]), 'drawn over twice');
 });
 
+// Each stroke is a line of its own when the pen jumps, and all lines on one spot could be one word.
+test('many people on one spot never hold up the server or the check of a canvas', () => {
+  const busy = [];
+  for (let i = 0; i < 800; i++) {
+    const far = i % 2 ? [9000, 5000 + (i % 50) * 300] : [0, 0];
+    busy.push(stroke([[far[0] + i % 7, far[1]], [far[0] + 30, far[1] + 70]], { artist: 'abc'[(i >> 1) % 3] }));
+  }
+  let from = performance.now();
+  analyzeStrokesForNsfw(busy);
+  assert.ok(performance.now() - from < 3000, `800 lines took ${Math.round(performance.now() - from)} ms`);
+
+  let seed = 5;
+  const some = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff * n; };
+  const crowd = Array.from({ length: 180 }, () => { const r = 5 + some(40); return stroke(ring(some(200), some(100), r, r), { artist: `p${Math.floor(some(20))}` }); });
+  from = performance.now();
+  for (let i = 0; i < 5; i++) analyzeStrokesForNsfw(crowd);
+  assert.ok(performance.now() - from < 2500, `a crowd took ${Math.round((performance.now() - from) / 5)} ms each`);
+});
+
 // Hatching looks like rows of the letter I; it can be split into letters in millions of ways.
 test('hatching next to letters never holds up the server', () => {
   const lines = (n, gap, wobble) => Array.from({ length: n }, (_, i) => stroke(
