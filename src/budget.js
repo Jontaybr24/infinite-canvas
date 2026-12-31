@@ -149,6 +149,7 @@ export function refundBudgetInk(dbCtx, sessionId, ipKey, inkAmount, nowMs, limit
 export function createRateLimiter(limits) {
   const buckets = new Map();
   let lastPrune = 0;
+  const keepMs = Math.max(120_000, (limits.RATE_BURST / limits.RATE_PER_SEC) * 1000); // until surely full again
 
   function checkOne(key, rate, burst, nowMs) {
     let b = buckets.get(key);
@@ -170,7 +171,7 @@ export function createRateLimiter(limits) {
     if (nowMs - lastPrune < 60_000) return;
     lastPrune = nowMs;
     for (const [k, b] of buckets) {
-      if (nowMs - b.at > 120_000) buckets.delete(k);
+      if (nowMs - b.at > keepMs) buckets.delete(k);
     }
   }
 

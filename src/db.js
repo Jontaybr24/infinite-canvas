@@ -158,6 +158,41 @@ CREATE TABLE IF NOT EXISTS strokes_dive (
 CREATE INDEX IF NOT EXISTS idx_dive_sheet
   ON strokes_dive(sheet_id, id);
 
+-- "Report a Drawing": one line per reported drawing, its marks, and (until it is answered) who reported it
+CREATE TABLE IF NOT EXISTS drawing_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  root_id INTEGER NOT NULL REFERENCES canvases(id),
+  canvas_id INTEGER NOT NULL REFERENCES canvases(id),
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'dismissed', 'hidden', 'gone')),
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  decided_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS drawing_report_marks (
+  stroke_id INTEGER NOT NULL,
+  report_id INTEGER NOT NULL,
+  PRIMARY KEY (stroke_id, report_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS drawing_report_people (
+  report_id INTEGER NOT NULL,
+  person TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (report_id, person)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_reports_root_state
+  ON drawing_reports(root_id, state);
+
+CREATE INDEX IF NOT EXISTS idx_report_marks
+  ON drawing_report_marks(report_id);
+
+CREATE INDEX IF NOT EXISTS idx_report_people
+  ON drawing_report_people(person);
+
 CREATE INDEX IF NOT EXISTS idx_reviews_root_state
   ON flag_reviews(root_id, state);
 
@@ -630,6 +665,39 @@ export function openDb(dataDir) {
       UPDATE flag_reviews SET seen_at = ?
       WHERE painter_key = ? AND root_id = ? AND seen_at IS NULL AND state != 'pending'
     `),
+    // Reported drawings
+    insertReport: db.prepare(`INSERT INTO drawing_reports (root_id, canvas_id, created_at) VALUES (?, ?, ?)`),
+    getReport: db.prepare(`SELECT * FROM drawing_reports WHERE id = ?`),
+    deleteReport: db.prepare(`DELETE FROM drawing_reports WHERE id = ?`),
+    listPendingReports: db.prepare(`
+      SELECT * FROM drawing_reports WHERE root_id = ? AND state = 'pending' ORDER BY id ASC LIMIT 200
+    `),
+    decideReport: db.prepare(`
+      UPDATE drawing_reports SET state = ?, decided_at = ?, decided_by = ? WHERE id = ? AND state = 'pending'
+    `),
+    listReportsOfMark: db.prepare(`
+      SELECT r.id, r.state FROM drawing_report_marks m JOIN drawing_reports r ON r.id = m.report_id WHERE m.stroke_id = ?
+    `),
+    addReportMark: db.prepare(`INSERT OR IGNORE INTO drawing_report_marks (stroke_id, report_id) VALUES (?, ?)`),
+    moveReportMarks: db.prepare(`UPDATE OR REPLACE drawing_report_marks SET report_id = ? WHERE report_id = ?`),
+    listReportStrokes: db.prepare(`
+      SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts, s.created_at,
+             s.flag, s.flag_reason, s.flag_score, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM drawing_report_marks m
+      JOIN strokes s ON s.id = m.stroke_id
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE m.report_id = ? AND s.removed_at IS NULL
+      ORDER BY s.id ASC
+    `),
+    isReporter: db.prepare(`SELECT 1 FROM drawing_report_people WHERE report_id = ? AND person = ?`),
+    countOpenReportsBy: db.prepare(`SELECT COUNT(*) AS cnt FROM drawing_report_people WHERE person = ?`),
+    addReporter: db.prepare(`
+      INSERT OR IGNORE INTO drawing_report_people (report_id, person, reason, note, created_at) VALUES (?, ?, ?, ?, ?)
+    `),
+    moveReporters: db.prepare(`UPDATE OR REPLACE drawing_report_people SET report_id = ? WHERE report_id = ?`),
+    listReporters: db.prepare(`SELECT reason, note FROM drawing_report_people WHERE report_id = ? ORDER BY created_at ASC`),
+    forgetReporters: db.prepare(`DELETE FROM drawing_report_people WHERE report_id = ?`),
     // Z-Axis strokes, which the turning shapes show as lines going inward
     insertDive: db.prepare(`INSERT OR IGNORE INTO strokes_dive (id, sheet_id, dive) VALUES (?, ?, ?)`),
     listDives: db.prepare(`

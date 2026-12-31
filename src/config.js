@@ -41,6 +41,9 @@ export const LIMITS = Object.freeze({
   BODY_MAX_BYTES: 16 * 1024,
   ADMIN_BODY_MAX_BYTES: 512 * 1024,
 
+  REPORTS_PER_HOUR: 10, // "Report a Drawing": per visitor; one network gets IP_MULTIPLIER times as many
+  REPORT_MAX_OPEN: 20, // waiting reports of one visitor
+
   SSE_MAX_PER_IP: 10,
   SSE_MAX_TOTAL: 2000,
   SSE_HEARTBEAT_MS: 25_000,
