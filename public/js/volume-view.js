@@ -18,7 +18,7 @@ const LAND_MS = 560;
 const TURN_MS = 600;
 const HOME_MS = 1150;
 const WAIT_MS = 90; // a flight waits this long for the pictures it needs before it starts,
-const SLOW_MS = 1600; // and half way it slows down for at most so long, or the new wall would arrive empty and fill up later
+const SLOW_MS = 2600; // and half way it slows down for at most so long, or the new wall would arrive empty and fill up later
 const REST_MS = 220;
 const PAINT_MS = 6; // of each frame, for pictures that are not ready yet
 const STILL_MS = 13; // while nothing moves
@@ -305,6 +305,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         flight.start = now - dt;
       }
       const empty = now - flight.start < SLOW_MS && (landing || (from.open < 0.1 && to.open === 1)) && missing(from, to, landing);
+      flight.waits = empty && flight.done > 0.3; // then there is time to paint for it
       flight.done += (dt / flight.ms) * (empty ? clamp(((landing ? 0.5 : 0.3) - flight.done) / 0.2, 0.02, 1) : 1);
       const t = Math.min(1, flight.done);
       const e = ease(t);
@@ -323,7 +324,8 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         if (onMove) onMove();
       } else if (to.mid) mid = mid.map((_, i) => lerp(from.mid[i], to.mid[i], e));
       if (t >= 1) flight.overAt ||= now;
-      if (ends.tick(now, landing ? e : 0) && t >= 1 && landing && now < flight.overAt + ARRIVE_MS) return true;
+      ends.tick(now, e, !flight.waits);
+      if (t >= 1 && landing && !ends.arrived && now < flight.overAt + ARRIVE_MS) return true;
       if (t >= 1) {
         const { next } = flight;
         flight = null;
@@ -334,7 +336,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
       }
       return true;
     }
-    let moving = ends.tick(now, 0);
+    let moving = ends.tick(now, 1);
     const goal = frameOfFace(name, frameFace);
     if (goal.some((v, i) => Math.abs(v - frame[i]) > 1e-4)) {
       const by = calm() ? 1 : 1 - Math.exp(-dt / FRAME_MS);
@@ -389,7 +391,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         { tag: TAGS.there, at: { ...windowAt(flight.to.view, 0), x: 0, y: 0 }, list: first([0], facesSeen(M, false)), ms: 6 },
       ];
     }
-    if (flight && flight.to.open === 0 && flight.from.open < 0.5) return [{ tag: TAGS.here, at: windowAt(camera.getCoords(), 0), list: first(flight.needs, facesSeen(M, false)) }];
+    if (flight && flight.to.open === 0 && flight.from.open < 0.5) return [{ tag: TAGS.here, at: windowAt(camera.getCoords(), 0), list: flight.waits ? [face] : first(flight.needs, facesSeen(M, false)) }];
     // Opening, what is on the page already makes the first picture of the wall in front, and a wider one follows.
     // Closing, the pictures stay, for the flat canvas itself comes onto the wall.
     if (flight && flight.to.open === 1 && !layers.get(name, face)) return [{ tag: TAGS.here, at: windowAt(camera.getCoords(), 0), list: [face] }];

@@ -3,11 +3,12 @@
 // asking here first saves people a drawing that would be refused. claim-mode.js claims, claim-panel.js edits.
 
 import {
-  backgroundColorAt, boxOf, boxesMeet, claimPoly, claimsAround, cornerDist, gradientEnd, insidePoly, lineTouches, padIn3D, padOf,
+  backgroundColorAt, boxOf, boxesMeet, claimPoly, claimsAround, cornerDist, everyFace, gradientEnd, insidePoly, lineTouches, padIn3D, padOf,
 } from '../shared/claims.js';
 import { decodePoints, fromBase64 } from '../shared/codec.js';
 import { parseSpaceKey } from '../shared/solids.js';
-import { placeInSpace, readDepths } from '../shared/space-math.js';
+import { frontFace } from '../shared/space-layout.js';
+import { placeInSpace, readDepths, viewBasis } from '../shared/space-math.js';
 import { strokePoints } from './eraser.js';
 
 const HUGE_PX = 2 ** 18; // a gradient this large on the screen is one color
@@ -114,7 +115,7 @@ export function createClaims({ solidState, fetchClaims, onChange = () => {} }) {
     if (some.length === 0) return some;
     const pts = decodePoints(fromBase64(raw.pts), raw.ox, raw.oy, raw.q);
     const { xyz } = placeInSpace(pts, raw.view, readDepths(raw.view, raw.q, pts.length));
-    return claimsAround(some, xyz, padIn3D(raw));
+    return claimsAround(some, xyz, padIn3D(raw), { anchor: raw.view.a, faces: [frontFace(solid, viewBasis(raw.view))] });
   }
 
   const viewOf = (camera, vw, vh) => ({ ox: camera.x, oy: camera.y, scale: camera.zoom, half: Math.max(vw, vh) / 2 + NEAR_BOX });
@@ -193,7 +194,7 @@ export function createClaims({ solidState, fetchClaims, onChange = () => {} }) {
       return on(solidState.solid).some((c) => isMember(c) && near(c, stroke._bbox) && lineTouches(strokePoints(stroke), padOf(stroke), claimPoly(c, solidState.faceIndex)));
     },
     // The same for a mark in the air: `points` = [x, y, z, ...] of space
-    mayEraseInAir: (solid, points, mark) => claimsAround(on(solid).filter(isMember), points, padIn3D(mark)).length > 0,
+    mayEraseInAir: (solid, points, mark) => claimsAround(on(solid).filter(isMember), points, padIn3D(mark), { anchor: mark.anchor, faces: everyFace(solid) }).length > 0,
 
     paintBackgrounds(ctx, camera, vw, vh) {
       if (list.length === 0) return;

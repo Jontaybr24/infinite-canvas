@@ -48,7 +48,7 @@ const spaceHost = {
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   onStroke: (payload, line) => handleStrokeComplete(payload, line),
   erase(id, mark) {
-    if (ownStrokeIds.has(id) || claims.mayEraseInAir(faceInFront().solid, mark.p3.map((v) => v * SPACE_UNIT), { brush: mark.brush, width: mark.width3D * SPACE_UNIT })) eraseOwnStrokeById(id);
+    if (ownStrokeIds.has(id) || claims.mayEraseInAir(faceInFront().solid, mark.p3.map((v) => v * SPACE_UNIT), { brush: mark.brush, width: mark.width3D * SPACE_UNIT, anchor: mark.anchor })) eraseOwnStrokeById(id);
   },
   hover(sx, sy) {
     const s = toolbar.getState();

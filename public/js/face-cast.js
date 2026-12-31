@@ -62,7 +62,7 @@ export function isCovered(stroke, raw, face, claims) {
   if (!raw.view) return true; // Z-Axis lines belong to their own face
   const pts = decodePoints(fromBase64(raw.pts), raw.ox, raw.oy, raw.q);
   const { xyz } = placeInSpace(pts, raw.view, readDepths(raw.view, raw.q, pts.length));
-  return claimsAround(over, xyz, padIn3D(raw)).length < over.length;
+  return claimsAround(over, xyz, padIn3D(raw), { anchor: raw.view.a, faces: [face.index] }).length < over.length;
 }
 
 export function createFaceCast({ solidState, dives, tiles, onChange, claims = null, load = fetchFaceCast }) {

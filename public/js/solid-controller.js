@@ -72,11 +72,12 @@ export function createSolidController({
         const space = sv.createSpaceView({ stageEl, camera, renderer, solidState, textures, dives, getFilter, onChange: later, onLeave: onBeforeLift, onLand: landed });
         const warn = lg.createLeaveHint();
         const guard = lg.createLeaveGuard({ onWarn: warn, onLeave: showAll });
-        // The graphics card paints the walls. When it gives up, they are made again and seen straight on.
+        // The graphics card paints the walls. When it gives up, it gets another try; without it they are seen straight on.
         let planes;
+        let tries = 3;
         const painter = () => (planes === undefined ? (planes = vg.createPlanePainter({ onLost: cardLost })) : planes);
         const layers = vl.createVolumeLayers({ solidState, getFilter, onDirty: redraw, painter });
-        function cardLost() { planes = null; layers.clear(); volume.forgetCard(); redraw(); }
+        function cardLost() { planes = --tries > 0 ? undefined : null; layers.clear(); volume.forgetCard(); redraw(); }
         const volume = vv.createVolumeView({
           stageEl, camera, renderer, solidState, dives, getFilter, claims, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
           layers, painter,

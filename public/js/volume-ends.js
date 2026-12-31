@@ -13,6 +13,7 @@ export function createFlatEnds({ stageEl, renderer, camera }) {
   let start = null; // { face, canvas, x, y, zoom, vw, vh, alpha, fadeAt }
   let goal = null; // the same for the face at the end, with `ready`
   let melting = null;
+  let left = 0; // how much of the flight is done
   const eye = createCamera();
   const free = (ink) => { if (ink && ink.canvas) ink.canvas.width = 0; };
   const shot = (face, view, ink) => { const { vw, vh } = renderer.size; return { face, ...ink, x: view.x, y: view.y, zoom: view.zoom, vw, vh, alpha: 1, fadeAt: 0 }; };
@@ -28,23 +29,26 @@ export function createFlatEnds({ stageEl, renderer, camera }) {
   }
 
   return {
-    lift(face) { drop(); dropMelt(); start = shot(face, camera, renderer.takeInk()); },
+    lift(face) { drop(); dropMelt(); left = 0; start = shot(face, camera, renderer.takeInk()); },
     // The volume has pictures of its own by now
     get startFace() { return start && !start.fadeAt ? start.face : -1; },
     fadeStart(now) { if (start && !start.fadeAt) start.fadeAt = now; },
     // The flight ends on `face` with the canvas at `view`
     aim(face, { x, y, z }) { free(goal); eye.setView(x, y, z); goal = { face, ready: false }; },
     // Once per frame; `way` = how much of the flight is done. True while something still changes.
-    tick(now, way) {
+    tick(now, way, moving = true) {
+      left = way;
       if (start && start.fadeAt) { start.alpha = 1 - (now - start.fadeAt) / FADE_MS; if (start.alpha <= 0) { free(start); start = null; } }
       if (goal && !goal.ready) {
-        const ink = renderer.takeInk(eye, goal.canvas, true);
+        const ink = renderer.takeInk(eye, goal.canvas, moving);
         goal = { ...shot(goal.face, eye, ink), fadeAt: now, alpha: 0 };
       } else if (goal) goal.alpha = Math.max(0, Math.min(1, (now - goal.fadeAt) / FADE_MS, (way - 0.55) / 0.4)); // while it is nearly straight in front
       return Boolean(start || (goal && goal.alpha < 1));
     },
     on: (face) => [start, goal].filter((ink) => ink && ink.canvas && ink.face === face && ink.alpha > 0),
-    get strength() { return Math.max(start ? start.alpha : 0, goal ? goal.alpha || 0 : 0); },
+    // How much of the 3D drawings is on these pictures already. The wall of the start turns away, and they with it.
+    get strength() { return Math.max(start ? start.alpha * Math.max(0, 1 - left / 0.3) : 0, goal ? goal.alpha || 0 : 0); },
+    get arrived() { return !goal || goal.alpha === 1; },
     get ready() { return Boolean(goal && goal.ready); }, // the canvas at the end has been painted
     // The picture of the start may show what must not be seen any more, or was made for another size
     forget() {

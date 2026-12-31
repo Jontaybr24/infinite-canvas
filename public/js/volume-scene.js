@@ -76,9 +76,19 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
     }
     const { x, y, ux, uy, vx, vy } = pieceAt(l, plane, 0, 0);
     const s = (dpr * k) / sheet.px;
-    ctx.globalAlpha = alpha;
-    ctx.setTransform(ux * s, uy * s, vx * s, vy * s, dpr * (x + left * ux + top * vx), dpr * (y + left * uy + top * vy));
-    ctx.drawImage(sheet.canvas, 0, 0);
+    // Paler past the edges of the volume, as the graphics card does it
+    for (const [part, rule] of l.open > 0.02 ? [[alpha, 'nonzero'], [alpha * lerp(1, PAST_EDGE, l.open), 'evenodd']] : [[alpha, '']]) {
+      ctx.save();
+      if (rule) {
+        outline(ctx, l, plane, face.poly, wall * d);
+        if (rule === 'evenodd') ctx.rect(-1e4, -1e4, 3e4, 3e4);
+        ctx.clip(rule);
+      }
+      ctx.globalAlpha = part;
+      ctx.setTransform(ux * s, uy * s, vx * s, vy * s, dpr * (x + left * ux + top * vx), dpr * (y + left * uy + top * vy));
+      ctx.drawImage(sheet.canvas, 0, 0);
+      ctx.restore();
+    }
   }
 
   function backgroundOf(gl, c) {

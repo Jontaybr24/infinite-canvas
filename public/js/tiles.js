@@ -743,6 +743,7 @@ export function createTileStore(onTileReady, opts = {}) {
     const visibleItems = [];
     let nonEmptyVisible = 0;
     let allVisibleReady = true;
+    let unfinished = false; // half painted, or something newer is on its way
 
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
@@ -754,7 +755,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
         let dataTile = dataTiles.get(key);
         if (!dataTile && !ingestQueue.has(key)) dataTile = trySynthesizeFromAncestor(canvasId, z, tx, ty);
-        if (dataTile && dataTile.stale) enqueueFetch(canvasId, z, tx, ty, 0, distSq, res);
+        if (dataTile && dataTile.stale) { enqueueFetch(canvasId, z, tx, ty, 0, distSq, res); unfinished = true; }
 
         if (dataTile) {
           touchDataTile(key, dataTile);
@@ -762,6 +763,7 @@ export function createTileStore(onTileReady, opts = {}) {
             nonEmptyVisible++;
             const raster = rasterPool.get(key);
             const activeMatch = activeRasterJob && activeRasterJob.key === key && activeRasterJob.res === res;
+            if (activeMatch) unfinished = true;
             if (!activeMatch && (!raster || raster.res !== res || !pickLayerCanvas(raster))) {
               enqueueRaster(key, 0, distSq, res, !transition && !raster && fallbackSeen.has(key));
               allVisibleReady = false;
@@ -811,7 +813,7 @@ export function createTileStore(onTileReady, opts = {}) {
     });
     transition = comp.transition;
     if (comp.keepAnimating) keepAnimating = true;
-    settled = allVisibleReady && !comp.keepAnimating && !transition;
+    settled = allVisibleReady && !unfinished && !comp.keepAnimating && !transition;
 
     prevRenderedZ = z;
     pruneStaleQueues(z, x0, x1, y0, y1);

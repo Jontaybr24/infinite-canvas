@@ -65,7 +65,7 @@ export async function* exportCanvas(dbCtx, root) {
         text += line({
           id: r.id, a: artists.get(r.artist), brush: r.brush, color: r.color, opacity: r.opacity, width: r.width, seed: r.seed,
           ox: r.ox, oy: r.oy, q: r.q, pts: Buffer.from(r.pts).toString('base64'), t: r.created_at,
-          view: r.view, dive: r.dive ?? undefined, flag: r.flag ?? undefined, reason: r.flag_reason ?? undefined,
+          view: r.view && { ...r.view, a: r.view.a ?? [0, 0] }, dive: r.dive ?? undefined, flag: r.flag ?? undefined, reason: r.flag_reason ?? undefined,
           score: r.flag_score ?? undefined, override: r.flag_override ?? undefined,
         });
       }
@@ -146,7 +146,7 @@ function readHead(text, limits) {
 }
 
 function readAnchor(a) {
-  if (a === undefined) return null; // from an older version, or 0, 0
+  if (a === undefined) return null; // from an older version
   if (!Array.isArray(a) || a.length !== 2 || !a.every((v) => Number.isFinite(v) && Math.abs(v) <= 2 ** 40)) throw bad('Invalid place');
   return a;
 }

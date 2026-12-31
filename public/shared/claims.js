@@ -150,24 +150,33 @@ export function ballInBody(center, radius, claim) {
   return deep > radius ? -1 : deep < -radius ? 1 : 0;
 }
 
-// The claims whose bodies a 3D mark touches
-export function claimsAround(claims, xyz, pad) {
+// The claims whose bodies a 3D mark touches. `seen` = { anchor, faces }: a mark that belongs to another X, Y than the
+// claim lies in another place of it for every face in front (shiftOf in volume-look.js), and one of these is enough.
+export function claimsAround(claims, xyz, pad, seen = null) {
   if (claims.length === 0) return claims;
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < xyz.length; i++) { const k = i % 3; if (xyz[i] < lo[k]) lo[k] = xyz[i]; if (xyz[i] > hi[k]) hi[k] = xyz[i]; }
   const center = lo.map((v, k) => (v + hi[k]) / 2);
   const radius = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 + pad;
-  return claims.filter((c) => {
-    const where = ballInBody(center, radius, c);
-    return where > 0 || (where === 0 && touchesBody(xyz, pad, c));
-  });
+  const touches = (c, off) => {
+    const where = ballInBody(center.map((v, k) => v + off[k]), radius, c);
+    return where > 0 || (where === 0 && touchesBody(xyz, pad, c, off));
+  };
+  return claims.filter((c) => (seen ? seen.faces.some((f) => touches(c, offsetFor(c, f, seen.anchor))) : touches(c, [0, 0, 0])));
 }
 
-// Do points of space [x, y, z, x, y, z, ...] with `pad` around them touch the body of the claim?
-export function touchesBody(xyz, pad, claim) {
+function offsetFor(c, face, anchor) {
+  const dx = (anchor ? anchor[0] : 0) - c.x, dy = (anchor ? anchor[1] : 0) - c.y;
+  const { U, V } = getShape(c.solid).faces[face];
+  return middleAt(c.solid, dx, dy).map((v, k) => U[k] * dx + V[k] * dy - v);
+}
+export const everyFace = (solid) => getShape(solid).faces.map((f) => f.index);
+
+// Do points of space [x, y, z, x, y, z, ...], moved by `off`, with `pad` around them touch the body of the claim?
+export function touchesBody(xyz, pad, claim, off = [0, 0, 0]) {
   const body = bodyOf(claim.solid);
   const wall = body.centerDist * claim.r + pad;
-  const mid = middleAt(claim.solid, claim.x, claim.y);
+  const mid = middleAt(claim.solid, claim.x, claim.y).map((v, k) => v - off[k]);
   const at = (i) => [xyz[i] - mid[0], xyz[i + 1] - mid[1], xyz[i + 2] - mid[2]];
   let a = at(0);
   for (let i = 0; i < xyz.length; i += 3) {

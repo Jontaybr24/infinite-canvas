@@ -3,7 +3,7 @@
 // search for places that are still free.
 
 import {
-  boxOf, boxesMeet, claimBox, claimPoly, claimsAround, claimsOverlap, cleanBackground, lineTouches, padIn3D, padOf, reachesCenter,
+  boxOf, boxesMeet, claimBox, claimPoly, claimsAround, claimsOverlap, cleanBackground, everyFace, lineTouches, padIn3D, padOf, reachesCenter,
 } from '../public/shared/claims.js';
 import { decodePoints } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey, sheetKey, spaceKey } from '../public/shared/solids.js';
@@ -70,12 +70,12 @@ function createClaims(dbCtx) {
   };
   const isMember = (claim, userId) => userId != null && (claim.userId === userId || claim.guests.some((g) => g.id === userId));
 
-  // The claims a stroke touches. `face` is the key of its sheet, `line` = { points, pad, box } or { xyz, pad }.
-  function touchedBy(rootId, face, { points, xyz, pad, box }) {
+  // The claims a stroke touches. `face` is the key of its sheet, `line` = { points, pad, box } or { xyz, pad, seen }.
+  function touchedBy(rootId, face, { points, xyz, pad, box, seen = null }) {
     const all = list(rootId);
     if (all.length === 0) return all;
     const space = face ? parseSpaceKey(face) : null;
-    if (space) return claimsAround(all.filter((c) => c.solid === space.solid), xyz, pad);
+    if (space) return claimsAround(all.filter((c) => c.solid === space.solid), xyz, pad, seen);
     const at = face ? parseFaceKey(face) : { solid: 'flat', face: 0 };
     return all.filter((c) => c.solid === at.solid && boxesMeet(boxOf(c), box) && lineTouches(points, pad, claimPoly(c, at.face)));
   }
@@ -254,8 +254,10 @@ function createClaims(dbCtx) {
     // The claims a saved stroke touches
     touchedByRow(rootId, face, row) {
       if (list(rootId).length === 0) return [];
-      return touchedBy(rootId, face, face && parseSpaceKey(face)
-        ? { xyz: spacePoints({ ...row, view: stmts.getSpaceStroke.get(row.id).view }), pad: padIn3D(row) } : lineOf(row));
+      const space = face && parseSpaceKey(face);
+      if (!space) return touchedBy(rootId, face, lineOf(row));
+      const { view, ax, ay } = stmts.getSpaceStroke.get(row.id);
+      return touchedBy(rootId, face, { xyz: spacePoints({ ...row, view }), pad: padIn3D(row), seen: { anchor: [ax, ay], faces: everyFace(space.solid) } });
     },
     // Puts the claims of an imported canvas back, without their owners
     addImported(rootId, place, bg, nowMs) {

@@ -8,7 +8,7 @@ import { padIn3D, padOf } from '../public/shared/claims.js';
 import { claimsFor } from './claims.js';
 import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
-import { attachViews, readSpacePart, saveSpacePart } from './space-strokes.js';
+import { attachViews, readSpacePart, saveSpacePart, seenByArtist } from './space-strokes.js';
 
 export const MAX_CHILD_SHEETS_PER_ROOT = 56; // 50 faces and the 3D space of six shapes
 export const MAX_DIVE_ID = 2 ** 31 - 1;
@@ -145,7 +145,7 @@ export function addStroke(dbCtx, opts) {
     }
 
     const claims = claimsFor(dbCtx).touchedBy(root.id, faceKeyStr, space
-      ? { xyz: space.xyz, pad: padIn3D(parsed) }
+      ? { xyz: space.xyz, pad: padIn3D(parsed), seen: seenByArtist(space, parseSpaceKey(faceKeyStr).solid) }
       : { points: parsed.points, pad: padOf(parsed), box: parsed });
     const closedClaim = claims.find((c) => !claimsFor(dbCtx).isMember(c, userId));
     if (closedClaim) {

@@ -252,7 +252,7 @@ export function createRenderer(canvasEl, camera) {
     for (const { stroke } of optimistic) drawStrokeIntoRect(to, stroke, at.x - vw / 2 / at.zoom, at.y - vh / 2 / at.zoom, at.zoom);
     return { canvas: c, ready: isSettled() };
   }
-  const isSettled = () => canvasId == null || (tileStore.isSettled() && (!cast || cast.isSettled));
+  const isSettled = () => shownSheet == null || (tileStore.isSettled() && (!cast || cast.isSettled));
 
   function sampleLuminance(sx, sy) {
     const w = camera.screenToWorld(sx, sy, vw, vh);
