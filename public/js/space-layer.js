@@ -2,6 +2,8 @@
 // that are still on their way to the server. They belong to no face, so only the space view shows them.
 
 import { decodePoints, drawZoomFromQ, fromBase64 } from '../shared/codec.js';
+import { cutToShape } from '../shared/shape-bounds.js';
+import { bodyOf } from '../shared/space-layout.js';
 import { SPACE_UNIT, placeInSpace, readDepths } from '../shared/space-math.js';
 import { fetchSpace } from './net.js';
 
@@ -27,13 +29,31 @@ export function makeSpaceMark(raw, points, depths) {
     f: raw.f || 0,
     p3,
     p,
-    count: points.length,
+    count: p.length,
+    starts: null, // 1 where the line comes back into the volume, see insideOf()
     cx: center[0] / SPACE_UNIT,
     cy: center[1] / SPACE_UNIT,
     cz: center[2] / SPACE_UNIT,
     radius: radius / SPACE_UNIT,
     deep: Boolean(depths),
   };
+}
+
+// The part of a mark that lies in the volume around `mid` whose walls are `unit` away from it, both in units
+// of SPACE_UNIT. The answer is kept until the volume has moved.
+export function insideOf(m, name, mid, unit) {
+  const { centerDist, radius } = bodyOf(name);
+  const far = Math.hypot(m.cx - mid[0], m.cy - mid[1], m.cz - mid[2]);
+  if (far + m.radius <= centerDist * unit) return m;
+  if (far - m.radius > radius * unit) return null;
+  const key = `${name}|${mid.join()}|${unit}`;
+  if (m.cutKey !== key) {
+    m.cutKey = key;
+    m.cut = null; // the copy below must not hold on to the one before
+    const cut = cutToShape(name, m.p3.map((v, i) => v - mid[i % 3]), m.p, unit);
+    m.cut = cut ? { ...m, p3: cut.xyz.map((v, i) => v + mid[i % 3]), p: cut.p, starts: cut.starts, count: cut.p.length } : m;
+  }
+  return m.cut === m || m.cut.count > 0 ? m.cut : null;
 }
 
 function decodeMark(raw) {
@@ -120,6 +140,8 @@ export function createSpaceLayer({ sheetId, onChange }) {
   return {
     get marks() { return marks; },
     get version() { return version; },
+    // Everything around the place looked at is here (or there is nothing to load)
+    get ready() { return sheetId() == null || (lastKey !== '' && !loading); },
     loadAround,
     start() { clear(); live = true; },
     stop() { clear(); live = false; },
@@ -149,11 +171,11 @@ export function createSpaceLayer({ sheetId, onChange }) {
       try { marks.push(decodeMark({ ...raw, id: localId })); } catch { return; }
       changed();
     },
-    confirmOptimistic(localId, saved) {
+    confirmOptimistic(localId, saved, sid = sheetId()) {
       const mine = marks.find((m) => m.id === localId);
-      if (!mine) { if (live) { add(saved); changed(); } return; }
+      if (!mine) { if (live && sid === sheetId()) { add(saved); changed(); } return; }
       if (marks.some((m) => m.id === saved.id)) marks = marks.filter((m) => m !== mine);
-      else { mine.id = saved.id; mine.t = saved.t ?? null; mine.f = saved.f || 0; }
+      else { mine.id = saved.id; mine.t = saved.t ?? null; mine.f = saved.f || 0; mine.cutKey = ''; }
       changed();
     },
     rejectOptimistic(localId) {

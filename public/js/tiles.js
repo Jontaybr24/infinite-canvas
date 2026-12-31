@@ -909,6 +909,26 @@ export function createTileStore(onTileReady, opts = {}) {
       }
       return out;
     },
+    // The strokes this sheet has on the screen, oldest first, or null while some of them are still loading.
+    // 3D drawings that are only seen on it are left out.
+    getStrokesInSight() {
+      const v = lastViewBounds;
+      if (canvasId == null || !v) return null;
+      const seen = new Map();
+      for (let ty = v.y0; ty <= v.y1; ty++) {
+        for (let tx = v.x0; tx <= v.x1; tx++) {
+          const tile = dataTiles.get(tileKey(canvasId, v.z, tx, ty));
+          if (!tile || tile.stale) return null;
+          for (const id of tile.strokeIds) {
+            if (!Number.isInteger(id) || seen.has(id)) continue;
+            const s = strokeStore.get(id);
+            if (!s) return null;
+            seen.set(id, s);
+          }
+        }
+      }
+      return [...seen.values()].sort((a, b) => a.id - b.id);
+    },
     getStrokeRecords: () => strokeStore.values(),
     getStrokeCount: () => strokeStore.size(),
     getStrokeVersion: () => strokeStore.getVersion(),

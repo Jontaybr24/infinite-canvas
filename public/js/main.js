@@ -44,7 +44,7 @@ const spaceHost = {
   tool: () => (input.handMode ? 'hand' : input.eraserMode ? 'erase' : input.pickerMode ? 'pick' : 'draw'),
   zAxis: () => input.zAxisMode,
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
-  onStroke: (payload) => handleStrokeComplete(payload),
+  onStroke: (payload, line) => handleStrokeComplete(payload, line),
   erase(id) { if (ownStrokeIds.has(id)) eraseOwnStrokeById(id); },
   hover(sx, sy) {
     const s = toolbar.getState();
@@ -73,8 +73,8 @@ const spaceHost = {
     if (on && !spaceHintShown) {
       spaceHintShown = true;
       showToast(matchMedia('(pointer: coarse)').matches
-        ? 'Paint in the air with one finger. Turn the shape with two.'
-        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Right-drag turns the shape.', 7000);
+        ? 'Paint in the air with one finger. Turn the volume with two.'
+        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Turn the volume with the small shape in the corner.', 7000);
     }
   },
   toast: (msg) => showToast(msg, 2600),
@@ -104,6 +104,10 @@ function ensureSolidController() {
           updateAdaptiveContrast();
         },
         onSync: () => coordsHud && coordsHud.sync(),
+        onMove() {
+          toolbar.syncZoom(camera.zoom);
+          if (coordsHud) coordsHud.sync();
+        },
         onLandFace(_faceIdx, announce) {
           syncActiveSheet(announce);
         },
@@ -167,7 +171,7 @@ let currentCanvas = null;
 let eventStream = null;
 let localSeq = 1;
 const outbox = createStrokeOutbox({ post: postStroke, remove: deleteStroke });
-const ownStrokes = []; // { id (null until saved), at, sheetId, face, dive, localId, sending }
+const ownStrokes = []; // { id (null until saved), at, sheetId, face, dive, localId, sending }; one `dive` is undone in one go
 const ownStrokeIds = new Set();
 const erasingInFlight = new Set();
 let eraserCursor = null; // { sx, sy, r } | null
@@ -181,10 +185,15 @@ let solidCtrl = null;
 const navBar = createNavBar({
   onMove: () => input.setHandMode(!input.handMode),
   onZoom: (dir) => input.zoomStep(dir),
-  onSpin: () => spinShape(),
   onShapes: () => showAllShapes(),
 });
-const spinShape = () => ensureSolidController().then((c) => c.spin());
+const goFree = () => ensureSolidController().then((c) => c.setFree(true));
+// To 0, 0, 0 on the first face. False on that face itself, where a plain glide is enough.
+function goOrigin() {
+  if (solidState.faceIndex === 0 && !(solidCtrl && solidCtrl.isLifted)) return false;
+  ensureSolidController().then((c) => c.goOrigin());
+  return true;
+}
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
 
 const toolbar = createToolbar(toolbarWrap, {
@@ -233,34 +242,37 @@ const notices = createNotices(noticesWrap, {
   },
 });
 
+// The face in front of the visitor, also while they turn a shape
+function faceInFront() {
+  const place = solidCtrl && solidCtrl.place;
+  return place && place.solid ? place : { solid: solidState.solid, face: solidState.faceIndex };
+}
 // Where the visitor is: a face, a shape they turn, or all shapes at once
 function placeLabel() {
   const place = solidCtrl && solidCtrl.place;
   if (place && !place.solid) return 'All Shapes';
-  const { solid, face } = place || { solid: solidState.solid, face: solidState.faceIndex };
+  const { solid, face } = faceInFront();
   return formatFaceLabel(solid, face) || solidDisplayName(solid);
 }
 
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
-    getFaceInfo: () => ({
-      solid: solidState.solid,
-      face: solidState.faceIndex,
-      label: placeLabel(),
-      shareSolid: solidState.getShareSolid(),
-      shareFace: solidState.getShareFace(),
-    }),
+    getFaceInfo() {
+      const { solid, face } = faceInFront();
+      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face };
+    },
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
       updateZoomHint();
     },
     onCopied: (msg) => showToast(msg, 2400),
+    onOrigin: goOrigin,
   })
   : null;
 
 const depthHud = coordsWrap
   ? createDepthHud(coordsWrap, stageEl, camera, renderer, {
-    canClickGlint: () => Boolean(!currentCanvas || currentCanvas.state !== 'open' || (input && input.handMode)),
+    canClickGlint: () => !(solidCtrl && solidCtrl.isLifted) && Boolean(!currentCanvas || currentCanvas.state !== 'open' || (input && input.handMode)),
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
       updateZoomHint();
@@ -336,13 +348,14 @@ function updateZoomHint() {
 
 function updateAdaptiveContrast() {
   const { vw, vh } = renderer.size;
-  const inSpace = Boolean(solidCtrl && solidCtrl.isLifted);
+  const inSpace = Boolean(solidCtrl && solidCtrl.isDark);
   const isDark = (x, y) => inSpace || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
   const darkBottom = isDark(vw * 0.5, vh - 40);
   const darkTopLeft = isDark(90, 30);
   const darkTop = isDark(vw * 0.5, 32);
   const darkTopRight = isDark(vw - 50, 30);
   navBar.updateContrast(isDark(vw - 36, vh * 0.5));
+  if (solidCtrl) solidCtrl.updateContrast(isDark(vw - 50, vh - 130));
   toolbar.updateContrast(darkBottom);
   zoomHintEl.classList.toggle('on-dark', darkBottom);
   notices.updateContrast(darkTop);
@@ -379,7 +392,7 @@ function applyCanvas(canvas) {
   if (coordsHud) coordsHud.sync();
 }
 
-async function handleStrokeComplete(payload) {
+async function handleStrokeComplete(payload, line = 0) {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   const rootId = currentCanvas.id;
   const inSpace = Boolean(payload.view); // painted in the air by the 3D brush
@@ -390,7 +403,7 @@ async function handleStrokeComplete(payload) {
   marks.addOptimistic(localId, { id: -localSeq, ...payload });
   if (hiddenNotice) hiddenNotice.postpone();
 
-  const own = { id: null, at: Date.now(), sheetId: null, face, dive: payload.dive || 0, localId, marks };
+  const own = { id: null, at: Date.now(), sheetId: null, face, dive: payload.dive || line, localId, marks };
   own.sending = outbox.submit(rootId, body);
   ownStrokes.push(own);
   if (ownStrokes.length > 100) ownStrokeIds.delete(ownStrokes.shift().id);
@@ -409,7 +422,7 @@ async function handleStrokeComplete(payload) {
       }
     }
     if (inSpace) {
-      marks.confirmOptimistic(localId, res.data.stroke);
+      marks.confirmOptimistic(localId, res.data.stroke, sheetId);
       if (res.data.flagUpdates) solidCtrl.onLiveEvent('flags', sheetId, { updates: res.data.flagUpdates });
     } else if (solidState.isForActiveSheet(sheetId)) {
       renderer.confirmOptimistic(localId, res.data.stroke);
@@ -618,12 +631,13 @@ input = createInput(stageEl, camera, renderer, {
   },
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   getToolState: () => toolbar.getState(),
-  onStrokeComplete: handleStrokeComplete,
+  onStrokeComplete: (payload) => handleStrokeComplete(payload),
   onUndo: handleUndo,
   onToggleBrushes: () => toolbar.toggleBrushes(),
-  onSpin: spinShape,
+  onFree: goFree,
   onAllShapes: showAllShapes,
-  onZoomOutPastEnd: showAllShapes,
+  onZoomOutPastEnd: (factor) => ensureSolidController().then((c) => c.pastEnd(factor)),
+  onOrigin: goOrigin,
   onStepSize: (dir) => {
     toolbar.stepSize(dir);
   },
@@ -816,14 +830,16 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
         const c = camera.getCoords();
         return {
           canvasId: currentCanvas.id,
-          solid: solidState.solid,
-          face: solidState.faceIndex,
+          ...faceInFront(),
           x: c.x,
           y: c.y,
           z: c.z,
         };
       },
       onJumpBookmark: jumpToSpot,
+      onReport: () => import('./report-mode.js').then((m) => m.startReportMode({
+        stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo: jumpToSpot, hold: (on) => input.setHandMode(on),
+      })).catch(() => showToast('No connection. Please try again.')),
     });
     hiddenNotice = createHiddenNotice(noticesWrap, {
       getCanvasId: () => (currentCanvas ? currentCanvas.id : 0),

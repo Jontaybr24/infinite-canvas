@@ -45,15 +45,26 @@ let accountHud = null;
 const faceChangeListeners = [];
 const liftedListeners = [];
 
-const spinShape = () => ensureSolidController().then((c) => c.spin());
+const goFree = () => ensureSolidController().then((c) => c.setFree(true));
+// To 0, 0, 0 on the first face. False on that face itself, where a plain glide is enough.
+function goOrigin() {
+  if (solidState.faceIndex === 0 && !(solidCtrl && solidCtrl.isLifted)) return false;
+  ensureSolidController().then((c) => c.goOrigin());
+  return true;
+}
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
-const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onSpin: spinShape, onShapes: showAllShapes });
+const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes });
 const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
+// The face in front of the visitor, also while they turn a shape
+function faceInFront() {
+  const place = solidCtrl && solidCtrl.place;
+  return place && place.solid ? place : { solid: solidState.solid, face: solidState.faceIndex };
+}
 function placeLabel() {
   const place = solidCtrl && solidCtrl.place;
   if (place && !place.solid) return 'All Shapes';
-  const { solid, face } = place || { solid: solidState.solid, face: solidState.faceIndex };
+  const { solid, face } = faceInFront();
   return formatFaceLabel(solid, face) || solidDisplayName(solid);
 }
 
@@ -81,8 +92,7 @@ if (visitGate) {
       const c = camera.getCoords();
       return {
         canvasId,
-        solid: solidState.solid,
-        face: solidState.faceIndex,
+        ...faceInFront(),
         x: c.x,
         y: c.y,
         z: c.z,
@@ -91,18 +101,18 @@ if (visitGate) {
     onJumpBookmark(bm) {
       jumpTo({ x: bm.x, y: bm.y, z: bm.z, solid: bm.solid, face: bm.face });
     },
+    onReport: () => import('./report-mode.js')
+      .then((m) => m.startReportMode({ stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo })).catch(() => {}),
   });
 }
 
 const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
-    getFaceInfo: () => ({
-      solid: solidState.solid,
-      face: solidState.faceIndex,
-      label: placeLabel(),
-      shareSolid: solidState.getShareSolid(),
-      shareFace: solidState.getShareFace(),
-    }),
+    getFaceInfo() {
+      const { solid, face } = faceInFront();
+      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face };
+    },
+    onOrigin: goOrigin,
   })
   : null;
 let glintClickEnabled = true;
@@ -151,6 +161,7 @@ function ensureSolidController() {
           for (const fn of liftedListeners) fn();
           if (coordsHud) coordsHud.sync();
         },
+        onMove() { if (coordsHud) coordsHud.sync(); },
         onLandFace(_fi, announce) {
           syncActiveFace(announce);
         },
@@ -166,11 +177,12 @@ function ensureSolidController() {
 
 function updateContrast() {
   const { vw, vh } = renderer.size;
-  const isDark = (x, y) => inSpace() || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
+  const isDark = (x, y) => (solidCtrl && solidCtrl.isDark) || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
   const darkLeft = isDark(80, 30);
   const darkRight = isDark(vw - 60, 30);
   const darkBottom = isDark(vw * 0.5, vh - 40);
   navBar.updateContrast(isDark(vw - 36, vh * 0.5));
+  if (solidCtrl) solidCtrl.updateContrast(isDark(vw - 50, vh - 130));
   if (titleEl) titleEl.classList.toggle('on-dark', darkLeft);
   if (coordsHud) coordsHud.updateContrast(darkLeft);
   if (depthHud) depthHud.updateContrast(darkLeft);
@@ -187,9 +199,10 @@ renderer.setContrastHandler(updateContrast);
 const input = createInput(stageEl, camera, renderer, {
   readOnly: true,
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
-  onSpin: spinShape,
+  onFree: goFree,
   onAllShapes: showAllShapes,
-  onZoomOutPastEnd: showAllShapes,
+  onZoomOutPastEnd: (factor) => ensureSolidController().then((c) => c.pastEnd(factor)),
+  onOrigin: goOrigin,
   onCameraChange() {
     if (coordsHud) coordsHud.sync();
   },

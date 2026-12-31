@@ -1,13 +1,13 @@
-// The dark space around the canvases. Zoomed out, every shape floats here; one shape can be brought to
-// the front and turned in place; going into a face lands on its canvas. This file holds the state and the
-// flights between those three; space-scene.js paints, space-controls.js listens to pointer and keyboard.
+// The dark space around the canvases. Zoomed out, every shape floats here with the outermost layer of its
+// canvases on its faces; going into one lands on its canvas. This file holds the state and the flights out
+// and in; space-scene.js paints, space-controls.js listens to pointer and keyboard. Turning a shape from
+// inside, with all its canvases around the person, is volume-view.js.
 
 import { faceInradiusPx, quatAxisAngle, quatMul, quatNorm, quatSlerp, quatToMat } from '../shared/solids.js';
 import {
-  FACE_UNIT, SHAPES, facing, faceCamera, focusCamera, frontFace, getShape, glideCamera, layoutSpace, shapeScale, tilted, zoomCameraAt,
+  FACE_UNIT, SHAPES, facing, faceCamera, frontFace, getShape, glideCamera, landingCamera, layoutSpace, shapeScale, tilted, zoomCameraAt,
 } from '../shared/space-layout.js';
 import { Z_MIN } from './camera.js';
-import { createDiveLayer } from './dive-layer.js';
 import { createSpaceScene, takeCover } from './space-scene.js';
 
 const FLY_MS = 760;
@@ -17,34 +17,25 @@ const SNAP_MS = 380;
 const FADE_MS = 280;
 const IDLE_MS = 30_000;
 const BOB_FRAME_MS = 34;
-const LOCK_KEY = 'ic-space-lock';
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function createSpaceView({ stageEl, camera, renderer, solidState, textures, onChange, onLeave, onLand }) {
-  const dives = createDiveLayer({ solidState, onChange: () => renderer.scheduleDraw() });
-  const filter = { hideFlagged: renderer.isNsfwFilterEnabled(), maxTimeMs: renderer.getMaxTime() };
-  const scene = createSpaceScene({ textures, dives, solidState, getFilter: () => filter });
+export function createSpaceView({ stageEl, camera, renderer, solidState, textures, dives, getFilter, onChange, onLeave, onLand }) {
+  const scene = createSpaceScene({ textures, dives, solidState, getFilter });
 
   let on = false;
-  let focus = null; // the shape in front, or null with all shapes in sight
   let layout = null;
   let cam = null;
-  let flight = null; // { a, b, qa, qb, name, face, start, ms, landing }
+  let flight = null; // { a, b, qa, qb, name, start, ms, landing }
   let settle = null; // { name, qa, qb, start }
-  let inertia = null; // { name, axis, speed, at }
   let zoomGoal = null; // { s, sx, sy }
   let home = null; // where the person came from: { name, face, view }
   let cover = null; // last look at that canvas
-  let locked = localStorage.getItem(LOCK_KEY) !== 'off';
-  let glass = 0;
-  let dim = 0;
   let hovered = null;
   let seenAt = 0; // last touch or key
   let bobTimer = 0;
   let paintAt = 0;
-  let extra = null; // 3D brush: { paint({cx, cy, px, M, ...}) -> { behind, front }, glass }
   let fading = null;
   const turn = new Map(SHAPES.map((n) => [n, n === 'flat' ? facing(n, 0) : tilted(n, 0)]));
   const aim = new Map(SHAPES.map((n) => [n, 0])); // the face each shape shows to the person
@@ -56,12 +47,9 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     const px = (v) => parseFloat(css.getPropertyValue(v)) || 0;
     return { top: px('--hud-top-h') || 64, bottom: Math.max(76, px('--space-bar-h'), px('--hud-bottom-h')) };
   };
-  const relayout = () => { const { vw, vh } = size(); layout = layoutSpace(vw, vh, insets()); };
-  const focusCam = (name) => { const { vw, vh } = size(); return focusCamera(layout, name, vw, vh, insets()); };
-  const restCam = () => (focus ? focusCam(focus) : layout.home);
+  let bars = null; // the room the bars took when the shapes were laid out
+  const relayout = () => { const { vw, vh } = size(); bars = insets(); layout = layoutSpace(vw, vh, bars); };
   const fullPx = () => { const { vw, vh } = size(); return faceInradiusPx(vw, vh); };
-  // 0..1: how far the other shapes have sunk into the dark. Close to one shape nothing else is in sight.
-  const veil = () => dim * (0.72 + 0.28 * clamp((cam.s / restCam().s - 0.68) / 0.22, 0, 1));
   const facePx = (name) => shapeScale(name) * cam.s;
   const redraw = () => renderer.scheduleDraw();
   const touch = () => { seenAt = performance.now(); redraw(); };
@@ -69,14 +57,13 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
 
   function fly(to, { name = null, q = null, ms = FLY_MS, landing = false } = {}) {
     settle = null;
-    inertia = null;
     zoomGoal = null;
     flight = { a: { ...cam }, b: to, name, qa: name && turn.get(name), qb: q, start: performance.now(), ms: calm() ? 1 : ms, landing };
     touch();
   }
 
   // Out of the canvas: it becomes the face of a shape that shrinks away.
-  function leave(target) {
+  function showAll() {
     if (on) return;
     if (onLeave) onLeave();
     dropFade();
@@ -91,38 +78,21 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     turn.set(name, facing(name, face));
     aim.set(name, face);
     on = true;
-    focus = target;
-    dim = target ? 1 : 0;
-    glass = 0;
     seenAt = performance.now();
     textures.cancelScheduledFree();
     renderer.setLiftedRenderer(draw);
     dives.want(name);
-    fly(restCam(), { name, q: name === 'flat' ? null : tilted(name, face) });
+    fly(layout.home, { name, q: name === 'flat' ? null : tilted(name, face) });
     onChange();
   }
 
-  function showAll() {
-    if (!on) { leave(null); return; }
-    const old = focus;
-    focus = null;
-    fly(layout.home, old && old !== 'flat' ? { name: old, q: tilted(old, aim.get(old)) } : old ? { name: old, q: facing(old, 0) } : {});
-    onChange();
-  }
-
-  function focusOn(name) {
-    if (!on) { leave(name); return; }
-    focus = name;
-    dives.want(name);
-    fly(focusCam(name));
-    onChange();
-  }
-
-  // Into a face: its canvas is chosen first, so that its tiles load while the camera is on its way.
+  // Into a face: its canvas is chosen first, so that its tiles load while the camera is on its way. The
+  // person lands where the picture on the face is: at the middle of the outermost layer.
   function enter(name, face = aim.get(name)) {
     if (!on || (flight && flight.landing)) return;
     const back = home && home.name === name && home.face === face && home.view.z > Z_MIN + 0.5;
-    if (!back) { home = { name, face, view: { x: 0, y: 0, z: 0 } }; cover = null; }
+    if (!back) cover = null;
+    home = { name, face, view: back ? home.view : { x: 0, y: 0, z: solidState.outerZ(name, face) } };
     const { x, y, z } = home.view;
     solidState.setSolid(name, null, face);
     camera.setView(x, y, z);
@@ -130,15 +100,20 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     renderer.setCanvasId(solidState.activeSheetId());
     renderer.prefetchView(x, y, z);
     aim.set(name, face);
-    focus = name;
     hovered = null;
-    fly(faceCamera(layout, name, back && cover ? cover.unitPx : FACE_UNIT), { name, q: facing(name, face), ms: ENTER_MS, landing: true });
+    const goal = back && cover ? faceCamera(layout, name, cover.unitPx) : landingCamera(layout, name, onPicture(home));
+    fly(goal, { name, q: facing(name, face), ms: ENTER_MS, landing: true });
     onChange();
+  }
+
+  // A view of a canvas, counted from the picture on its face
+  function onPicture({ name, face, view }) {
+    const z = solidState.outerZ(name, face);
+    return { x: view.x * 2 ** z, y: view.y * 2 ** z, z: view.z - z };
   }
 
   function goBack() {
     if (!on || (flight && flight.landing)) return;
-    if (home.view.z <= Z_MIN + 0.5) home.view = { x: 0, y: 0, z: 0 };
     enter(home.name, home.face);
   }
 
@@ -165,8 +140,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
 
   function close() {
     on = false;
-    focus = null;
-    flight = settle = inertia = zoomGoal = cover = hovered = null;
+    flight = settle = zoomGoal = cover = hovered = null;
     clearTimeout(bobTimer);
     bobTimer = 0;
     renderer.setLiftedRenderer(null);
@@ -174,32 +148,23 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     onChange();
   }
 
-  // Letting go of a shape: snapping turns the nearest face to the front, otherwise it swings out.
-  function release(name, axis = null, speed = 0) {
+  // Letting go: the shape turns back to the face that is closest.
+  function release(name) {
+    if (flight && flight.landing) return;
     aimFrom(name);
-    const free = !locked && !calm() && axis && speed > 0.0004;
-    if (free) inertia = { name, axis, speed: Math.min(speed, 0.0028), at: performance.now() };
-    else if (locked) snapTo(name, aim.get(name));
-    touch();
-    onChange();
-  }
-
-  function snapTo(name, face) {
-    inertia = null;
-    aim.set(name, face);
-    const q = focus === name || name === 'flat' ? facing(name, face) : tilted(name, face);
-    settle = { name, qa: turn.get(name), qb: q, start: performance.now(), ms: calm() ? 1 : SNAP_MS };
+    if (flight && flight.name === name) flight.qb = null;
+    settle = { name, qa: turn.get(name), qb: name === 'flat' ? facing(name, 0) : tilted(name, aim.get(name)), start: performance.now(), ms: calm() ? 1 : SNAP_MS };
     touch();
     onChange();
   }
 
   function rotate(name, axis, angle) {
-    settle = inertia = null;
+    if (flight && flight.landing) return;
+    if (flight && flight.name === name) flight.qb = null; // the hand is stronger than the flight
+    settle = null;
     turn.set(name, quatNorm(quatMul(quatAxisAngle(...axis, angle), turn.get(name))));
-    const before = aim.get(name);
     aimFrom(name);
     touch();
-    if (aim.get(name) !== before) onChange();
   }
 
   function advance(now) {
@@ -215,7 +180,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
         cam = { ...flight.b };
         flight = null;
         if (landing) return 'land';
-        if (focus) dives.want(focus); else SHAPES.forEach(dives.want);
+        SHAPES.forEach(dives.want);
         onChange();
       }
     }
@@ -223,18 +188,6 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       const t = Math.min(1, (now - settle.start) / settle.ms);
       turn.set(settle.name, quatNorm(quatSlerp(settle.qa, settle.qb, 1 - (1 - t) ** 3)));
       if (t >= 1) settle = null;
-      moving = true;
-    }
-    if (inertia) {
-      const dt = Math.min(50, now - inertia.at);
-      const { name, axis } = inertia;
-      turn.set(name, quatNorm(quatMul(quatAxisAngle(...axis, inertia.speed * dt), turn.get(name))));
-      inertia.at = now;
-      inertia.speed *= Math.exp(-dt / 480);
-      const before = aim.get(name);
-      aimFrom(name);
-      if (inertia.speed < 0.00005) inertia = null;
-      if (!inertia || aim.get(name) !== before) onChange();
       moving = true;
     }
     const dt = Math.min(50, now - paintAt);
@@ -253,28 +206,22 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       moving = true;
       return v + (goal - v) * (1 - Math.exp(-dt / ms));
     };
-    glass = near(glass, !focus || (flight && flight.landing) ? 0 : (extra?.glass ? 1 : locked && !extra?.inside ? 0 : 0.42), 110);
-    dim = near(dim, focus ? 1 : 0, 140);
-    for (const n of SHAPES) glow.set(n, near(glow.get(n), hovered === n || (!focus && !flight && n === solidState.solid) ? 1 : 0, 90));
+    for (const n of SHAPES) glow.set(n, near(glow.get(n), hovered === n || (!flight && n === solidState.solid) ? 1 : 0, 90));
     return moving;
   }
 
-  // Zooming in on a shape goes into it, zooming far out brings all shapes back.
+  // Zooming in on a shape goes into it.
   function zoomedTo() {
     const { vw, vh } = size();
-    const stay = focus && (extra?.glass || !locked);
-    const name = focus || shapeNear(vw / 2, vh / 2);
-    if (!stay && name && facePx(name) > Math.min(0.62 * fullPx(), 520)) { enter(name); return; }
-    if (focus && cam.s < restCam().s * 0.62) showAll();
+    const name = shapeNear(vw / 2, vh / 2);
+    if (name && facePx(name) > Math.min(0.62 * fullPx(), 520)) enter(name);
   }
 
   function shapeNear(sx, sy) {
     let best = null;
     let least = 1.5 * cam.s;
     const { vw, vh } = size();
-    const alone = focus && veil() > 0.95;
     for (const n of SHAPES) {
-      if (alone && n !== focus) continue;
       const [x, y] = layout.centers[n];
       const d = Math.hypot(vw / 2 + (x - cam.x) * cam.s - sx, vh / 2 + (y - cam.y) * cam.s - sy);
       if (d < least) { least = d; best = n; }
@@ -282,45 +229,36 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
     return best;
   }
 
+  let frames = 0;
   function draw(ctx, vw, vh, dpr, now) {
     const moving = advance(now);
     if (!on) return false;
     const view = { ...cam, at: layout.centers };
     scene.paintStars(ctx, vw, vh, dpr, view);
     ctx.imageSmoothingEnabled = true;
-    const floats = !focus && !flight && !calm() && now - seenAt < IDLE_MS;
+    const floats = !flight && !calm() && now - seenAt < IDLE_MS;
     if (cover) {
       const near = facePx(cover.name) / cover.unitPx;
       cover.alpha = clamp((near - 0.86) / 0.13, 0, 1);
       cover.soft = clamp((near - 0.3) / 0.5, 0, 1);
     }
-    const front = focus || (flight && flight.name) || (home && home.name);
+    const front = (flight && flight.name) || (home && home.name);
     let more = Boolean(moving);
     const paintUntil = performance.now() + PAINT_MS; // for the pictures of all shapes together
+    const served = SHAPES[frames++ % SHAPES.length]; // gets a moment even when the others used up the time
     const paint = (name) => {
       const M = quatToMat(turn.get(name));
-      const px = facePx(name);
-      const isFront = name === focus;
-      const [cx, cy] = [vw / 2 + (view.at[name][0] - cam.x) * cam.s, vh / 2 + (view.at[name][1] - cam.y) * cam.s];
       const bob = floats ? Math.sin(now / 1400 + view.at[name][0] * 1.7) * 0.025 : 0;
       if (scene.paintShape(ctx, name, {
-        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name), budgetMs: Math.max(1, paintUntil - performance.now()),
-        hero: isFront && px > 300 ? aim.get(name) : -1,
-        glass: isFront ? glass : 0,
-        inside: isFront && extra ? extra.paint({ name, M, q: turn.get(name), cx, cy, px, vw, vh, now, filter, scene }) : null,
+        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name), budgetMs: Math.max(name === served ? 1 : 0, paintUntil - performance.now()),
+        hero: name === front && facePx(name) > 300 ? aim.get(name) : -1,
       })) more = true;
     };
-    const dark = veil();
-    if (dark < 0.995) for (const name of SHAPES) if (name !== front) paint(name);
-    if (dark > 0.01 && dark < 0.995) {
-      ctx.globalAlpha = dark;
-      scene.paintStars(ctx, vw, vh, dpr, view);
-      ctx.globalAlpha = 1;
-    }
-    const shown = (1 - dim) * clamp(2.6 - cam.s / layout.home.s, 0, 1);
+    for (const name of SHAPES) if (name !== front) paint(name);
+    const shown = clamp(2.6 - cam.s / layout.home.s, 0, 1);
     for (const name of SHAPES) scene.paintName(ctx, name, quatToMat(turn.get(name)), view, vw, vh, shown, name === solidState.solid);
     if (front) paint(front);
-    if (moving === 'land') { land(); return false; }
+    if (moving === 'land') { land(); return on; }
     if (floats && !more && !bobTimer) bobTimer = setTimeout(() => { bobTimer = 0; redraw(); }, BOB_FRAME_MS);
     return more;
   }
@@ -329,39 +267,23 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
 
   return {
     get isOn() { return on; },
-    dives,
-    get focus() { return focus; },
-    get locked() { return locked; },
     get flying() { return Boolean(flight); },
     get landing() { return Boolean(flight && flight.landing); },
     get camera() { return cam; },
-    get layout() { return layout; },
-    faceOf: (name) => aim.get(name),
     turnOf: (name) => turn.get(name),
-    facePx, restPx: (name) => shapeScale(name) * focusCam(name).s, shapeNear, touch, showAll, focusOn, enter, goBack, rotate, release, snapTo,
+    facePx, shapeNear, touch, showAll, enter, goBack, rotate, release,
     faceAt(name, sx, sy) { const { vw, vh } = size(); return scene.faceAt(name, quatToMat(turn.get(name)), { ...cam, at: layout.centers }, vw, vh, sx, sy); },
     setHover(name) { if (hovered !== name) { hovered = name; redraw(); } },
-    setExtra(e) { extra = e; },
-    setLocked(next) {
-      locked = next;
-      try { localStorage.setItem(LOCK_KEY, locked ? 'on' : 'off'); } catch { /* private window */ }
-      if (locked && focus && !flight) snapTo(focus, aim.get(focus));
-      touch();
-      onChange();
-    },
     pan(dx, dy) {
       if (flight) return;
       zoomGoal = null;
       const room = 3.6;
-      const [x, y] = focus ? layout.centers[focus] : [0, 0];
-      cam = { ...cam, x: clamp(cam.x - dx / cam.s, x - room, x + room), y: clamp(cam.y - dy / cam.s, y - room, y + room) };
+      cam = { ...cam, x: clamp(cam.x - dx / cam.s, -room, room), y: clamp(cam.y - dy / cam.s, -room, room) };
       touch();
     },
     zoom(factor, sx, sy, instant = false) {
       if (flight) return;
-      const rest = restCam().s;
-      const top = focus ? (FACE_UNIT * 12) / shapeScale(focus) : FACE_UNIT * 2;
-      const s = clamp((zoomGoal ? zoomGoal.s : cam.s) * factor, rest * (focus ? 0.5 : 0.7), top);
+      const s = clamp((zoomGoal ? zoomGoal.s : cam.s) * factor, layout.home.s * 0.7, FACE_UNIT * 2);
       if (instant) {
         const { vw, vh } = size();
         zoomGoal = null;
@@ -371,53 +293,36 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       touch();
     },
     // After pinching or panning around all shapes: back to where everything is in sight.
-    recenter() { if (!focus && !flight && cam.s < layout.home.s * 1.05) fly(layout.home, { ms: SNAP_MS }); },
-    // Looks at a drawing in the air the way its artist did.
-    lookAt(name, q, { x, y, z }) {
-      if (!on) leave(name);
-      focus = name;
-      flight = settle = inertia = null;
-      const px = FACE_UNIT * 2 ** z;
-      const s = px / shapeScale(name);
-      const [cx, cy] = layout.centers[name];
-      cam = { x: cx + (x / FACE_UNIT) * shapeScale(name), y: cy + (y / FACE_UNIT) * shapeScale(name), s };
-      turn.set(name, quatNorm(q));
-      aimFrom(name);
-      cover = null;
-      dim = 1;
-      touch();
-      onChange();
-    },
+    recenter() { if (!flight && cam.s < layout.home.s * 1.05) fly(layout.home, { ms: SNAP_MS }); },
     // The bar grew or shrank: make room for it, unless the person has moved the view themselves.
     refit() {
       if (!on || (flight && flight.landing)) return;
-      const old = restCam();
+      const old = layout.home;
       const asked = flight ? flight.b : cam;
       const atRest = Math.abs(asked.s / old.s - 1) < 0.01 && Math.abs(asked.x - old.x) + Math.abs(asked.y - old.y) < 0.02;
       relayout();
       if (!atRest) return;
-      if (flight) flight.b = restCam(); else fly(restCam(), { ms: SNAP_MS });
+      if (flight) flight.b = layout.home; else fly(layout.home, { ms: SNAP_MS });
     },
     leaveNow() { dropFade(); if (on) close(); },
     resize() {
       if (!on) return;
       relayout();
       forget();
-      if (flight && flight.landing) { flight.b = faceCamera(layout, focus, FACE_UNIT); return; }
+      if (flight && flight.landing) { flight.b = landingCamera(layout, home.name, onPicture(home)); return; }
       flight = zoomGoal = null;
-      cam = { ...restCam() };
+      cam = { ...layout.home };
       redraw();
     },
-    sheetsChanged() { dives.reload(); if (on) { if (focus) dives.want(focus); else SHAPES.forEach(dives.want); redraw(); } },
-    setNsfwFilterEnabled(en) { filter.hideFlagged = Boolean(en); if (en) forget(); textures.setNsfwFilterEnabled(en); if (on) redraw(); },
-    setMaxTime(ts) { filter.maxTimeMs = ts == null || !Number.isFinite(ts) ? null : Number(ts); forget(); textures.setMaxTime(ts); if (on) redraw(); },
+    sheetsChanged() { if (on) { SHAPES.forEach(dives.want); redraw(); } },
+    setNsfwFilterEnabled(en) { if (en) forget(); textures.setNsfwFilterEnabled(en); if (on) redraw(); },
+    setMaxTime(ts) { forget(); textures.setMaxTime(ts); if (on) redraw(); },
     onLiveEvent(type, sid, p) {
+      if (type === 'stroke') solidState.noteStroke(sid, p.stroke);
       if (type === 'remove' || type === 'flags') forget();
       textures.applyLiveEvent(type, sid, p);
-      dives.onLiveEvent(type, sid, p);
       if (on) redraw();
     },
-    faceCount: (name) => getShape(name).faces.length,
-    destroy() { dropFade(); if (on) close(); dives.clear(); },
+    destroy() { dropFade(); if (on) close(); },
   };
 }

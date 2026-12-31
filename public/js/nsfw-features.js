@@ -9,6 +9,14 @@ export function parseHexRgb(hex) {
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
 
+// Two colors that look like the same pen.
+export function sameInk(a, b) {
+  if (a === b) return true;
+  const p = parseHexRgb(a);
+  const q = parseHexRgb(b);
+  return Boolean(p && q) && dist(dist(p[0] - q[0], p[1] - q[1]), p[2] - q[2]) <= 45;
+}
+
 export function isSkinTone(hex) {
   const rgb = parseHexRgb(hex);
   if (!rgb) return false;
@@ -94,9 +102,28 @@ function isCornered(pts, extent) {
 
 const WASH_BRUSHES = new Set(['watercolor', 'highlighter', 'airbrush', 'spray']);
 
+const SAMPLES = 48;
+
+// What the detectors know about a stroke. Its points take by far the most room, so a scan of a whole canvas
+// lets go of them in between; they are worked out again when somebody asks.
+class Features {
+  constructor(rec, raw, pts) {
+    this.id = rec.id;
+    this.rec = rec;
+    this._raw = raw;
+    this._pts = pts;
+    this._level = null; // kept by nsfw-read.js
+  }
+
+  get rawPts() { return (this._raw ||= getStrokePoints(this.rec)); }
+  get pts() { return (this._pts ||= resampleUniform(this.rawPts, SAMPLES)); }
+
+  letGo() { this._raw = this._pts = this._level = null; }
+}
+
 export function extractStrokeFeatures(rec) {
   const raw = getStrokePoints(rec);
-  const pts = resampleUniform(raw, 48);
+  const pts = resampleUniform(raw, SAMPLES);
   let minx = Infinity;
   let maxx = -Infinity;
   let miny = Infinity;
@@ -195,11 +222,7 @@ export function extractStrokeFeatures(rec) {
   const isWash = (rec.opacity != null && rec.opacity <= 0.65 && WASH_BRUSHES.has(rec.brush))
     || (WASH_BRUSHES.has(rec.brush) && (rec.width || 1) >= extent * 0.18);
 
-  return {
-    id: rec.id,
-    rec,
-    rawPts: raw,
-    pts,
+  return Object.assign(new Features(rec, raw, pts), {
     minx, maxx, miny, maxy,
     w, h, extent, cx, cy,
     pathLen, endDist, meanR, rCv, aspect, sharpTurns,
@@ -208,7 +231,7 @@ export function extractStrokeFeatures(rec) {
     pinkAccent: isPinkAccent(rec.color),
     width: rec.width || 1,
     nsfw: Boolean(rec.nsfw),
-  };
+  });
 }
 
 export function colorBoost(feats) {

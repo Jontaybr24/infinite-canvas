@@ -1,9 +1,9 @@
 // Safe Mode decisions shared by the master and moderator portals: mark safe, mark not safe for work,
-// and answer review requests. The caller has already checked the login and the origin.
+// and answer review requests and reports. The caller has already checked the login and the origin.
 
 import { readJsonBody, sendJson } from './http-utils.js';
 
-export function createModerationApi({ safety, reviews, flagEvents, events, nowFn, limits }) {
+export function createModerationApi({ safety, reviews, drawingReports, flagEvents, events, nowFn, limits }) {
   // `path` starts at /api/…; returns true when the request was answered here.
   return async function handle(req, res, path, who) {
     const { method } = req;
@@ -28,6 +28,21 @@ export function createModerationApi({ safety, reviews, flagEvents, events, nowFn
     m = path.match(/^\/api\/canvases\/(\d+)\/reviews$/);
     if (m && method === 'GET') {
       sendJson(req, res, 200, reviews.listPending(Number(m[1]), nowFn()));
+      return true;
+    }
+
+    m = path.match(/^\/api\/canvases\/(\d+)\/reports$/);
+    if (m && method === 'GET') {
+      sendJson(req, res, 200, drawingReports.listPending(Number(m[1]), nowFn()));
+      return true;
+    }
+
+    m = path.match(/^\/api\/reports\/(\d+)$/);
+    if (m && method === 'POST') {
+      const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
+      const out = drawingReports.decide(Number(m[1]), body || {}, who, nowFn());
+      for (const sh of out.bySheet) flagEvents.emitFlags(sh.canvasId, sh);
+      sendJson(req, res, 200, { ok: true, state: out.state });
       return true;
     }
 

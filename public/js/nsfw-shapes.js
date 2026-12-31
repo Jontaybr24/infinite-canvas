@@ -1,6 +1,6 @@
 // Anatomical-pair and hate-symbol (swastika) geometric detectors (pure JS, zero dependencies).
 
-import { colorBoost, extractStrokeFeatures, isPinkAccent, isSkinTone, parseHexRgb } from './nsfw-features.js';
+import { colorBoost, extractStrokeFeatures, isPinkAccent, isSkinTone, sameInk } from './nsfw-features.js';
 import { detectPhallicCluster } from './nsfw-phallic.js';
 
 export { detectPhallicCluster, extractStrokeFeatures, isPinkAccent, isSkinTone };
@@ -19,11 +19,7 @@ export function detectAnatomicalPairCluster(feats) {
     for (let bi = ai + 1; bi < lobes.length; bi++) {
       const a = feats[lobes[ai]];
       const b = feats[lobes[bi]];
-      if (a.rec.color !== b.rec.color) {
-        const ra = parseHexRgb(a.rec.color);
-        const rb = parseHexRgb(b.rec.color);
-        if (!ra || !rb || Math.hypot(ra[0] - rb[0], ra[1] - rb[1], ra[2] - rb[2]) > 65) continue;
-      }
+      if (!sameInk(a.rec.color, b.rec.color)) continue;
       const ratio = a.extent / Math.max(b.extent, 1e-6);
       if (ratio < 0.65 || ratio > 1.54) continue;
       const avgExt = (a.extent + b.extent) * 0.5;
@@ -107,6 +103,8 @@ export function detectAnatomicalPairCluster(feats) {
       let aInner = 0; let bInner = 0;
       let aInsideTotal = 0; let bInsideTotal = 0;
       let innerPink = false;
+      // A mark off center is a highlight (bubbles, balloons, eyes), unless it or the rings have a color of skin.
+      const isSkin = a.skinTone || b.skinTone;
       for (let k = 0; k < feats.length; k++) {
         if (k === lobes[ai] || k === lobes[bi]) continue;
         const f = feats[k];
@@ -114,12 +112,13 @@ export function detectAnatomicalPairCluster(feats) {
         const inB = f.cx >= b.minx && f.cx <= b.maxx && f.cy >= b.miny && f.cy <= b.maxy && f.extent < b.extent * 0.85;
         if (inA) aInsideTotal++;
         if (inB) bInsideTotal++;
-        if (f.extent > avgExt * 0.28 || f.aspect > 2.4) continue;
-        if (Math.hypot(f.cx - a.cx, f.cy - a.cy) <= a.extent * 0.34) {
+        if (f.extent > avgExt * 0.28 || (f.aspect > 2.4 && !(f.isDot && f.pinkAccent))) continue;
+        const reach = isSkin || f.pinkAccent ? 0.34 : 0.22;
+        if (Math.hypot(f.cx - a.cx, f.cy - a.cy) <= a.extent * reach) {
           aInner++;
           if (f.pinkAccent) innerPink = true;
         }
-        if (Math.hypot(f.cx - b.cx, f.cy - b.cy) <= b.extent * 0.34) {
+        if (Math.hypot(f.cx - b.cx, f.cy - b.cy) <= b.extent * reach) {
           bInner++;
           if (f.pinkAccent) innerPink = true;
         }

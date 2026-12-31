@@ -2,7 +2,6 @@
 
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { getBudgetSnapshot } from './budget.js';
 import {
   checkScheduledClose,
   formatRootCanvas,
@@ -30,6 +29,8 @@ import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
 import { createFlagEvents } from './flag-events.js';
 import { createFlagReviews } from './flag-reviews.js';
+import { cleanReport, createDrawingReports } from './drawing-reports.js';
+import { createRateLimiter, getBudgetSnapshot } from './budget.js';
 import { createModerationApi } from './moderation-api.js';
 import { createFlaggedScanner } from './flagged.js';
 import { canvasState, createAnswers, sendPacked } from './answers.js';
@@ -123,7 +124,11 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
   const flaggedScanner = createFlaggedScanner(dbCtx, limits);
   const flagEvents = createFlagEvents(dbCtx, events);
   const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
-  const moderation = createModerationApi({ safety: safetyMgr, reviews, flagEvents, events, nowFn, limits });
+  const drawingReports = createDrawingReports(dbCtx, safetyMgr, reviews.findDrawing, limits);
+  const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
+  // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
+  const outlineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 1 });
+  const moderation = createModerationApi({ safety: safetyMgr, reviews, drawingReports, flagEvents, events, nowFn, limits });
 
   const handleAdmin = createAdminHandler({
     dbCtx,
@@ -632,6 +637,28 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         }
       }
 
+      // "Report a Drawing": the frame around the drawing of the tapped mark, and the report itself
+      m = pathname.match(/^\/api\/strokes\/(\d+)\/outline$/);
+      if (m && method === 'GET') {
+        const allowed = outlineLimiter.consume(auth.getOrCreateVisitorSession(req, res), auth.getIpKey(req), nowFn());
+        if (!allowed.ok) { sendJson(req, res, 429, { error: 'Slow down a moment.', retryAfter: allowed.retryAfter }, { 'Retry-After': String(allowed.retryAfter) }); return; }
+        sendJson(req, res, 200, drawingReports.outline(Number(m[1])), { 'Cache-Control': 'no-store' });
+        return;
+      }
+      if (pathname === '/api/reports' && method === 'POST') {
+        if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return; }
+        const report = cleanReport(await readJsonBody(req, limits.BODY_MAX_BYTES));
+        const sessionId = auth.getOrCreateVisitorSession(req, res);
+        const painterKey = auth.getOrCreatePainterKey(req, res);
+        const allowed = reportLimiter.consume(sessionId, auth.getIpKey(req), nowFn());
+        if (!allowed.ok) {
+          sendJson(req, res, 429, { error: 'You have sent many reports. Please try again later.', reason: 'rate', retryAfter: allowed.retryAfter }, { 'Retry-After': String(allowed.retryAfter) });
+          return;
+        }
+        sendJson(req, res, 201, drawingReports.submit(report, auth.getReporterKey(painterKey), nowFn()));
+        return;
+      }
+
       if (pathname === '/api/events' && method === 'GET') {
         const rawCid = url.searchParams.get('canvas');
         const cid = rawCid && /^\d+$/.test(rawCid) ? Number(rawCid) : null;
@@ -684,7 +711,7 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
       const status = err && Number.isInteger(err.status) ? err.status : 500;
       const msg = status >= 500 ? 'Internal server error' : err.message;
       if (!res.headersSent) {
-        sendJson(req, res, status, { error: msg });
+        sendJson(req, res, status, { error: msg, ...(status < 500 && err.reason ? { reason: err.reason } : {}) });
       }
     }
   };

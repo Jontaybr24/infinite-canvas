@@ -3,6 +3,7 @@
 
 import { icon } from './icons.js';
 import { BRUSHES, BRUSH_FAMILIES, getBrush, makeRng } from '../shared/brushes/index.js';
+import { createSizeLoupe } from './size-loupe.js';
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 
 let colorModsPromise = null;
@@ -212,6 +213,14 @@ export function createToolbar(containerEl, opts) {
     colorBtn.classList.toggle('active', openPanel === 'color');
   }
 
+  const loupe = createSizeLoupe({ anchor: sizeWrap });
+  let sizing = false; // the slider is being held
+  const look = (stay) => loupe.show({ size: state.size, brush: state.brush, color: state.color, opacity: state.opacity }, stay);
+  sizeInput.addEventListener('pointerdown', () => { sizing = true; look(true); });
+  for (const end of ['pointerup', 'pointercancel']) window.addEventListener(end, () => { if (sizing) { sizing = false; look(false); } });
+  sizeWrap.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') look(true); });
+  sizeWrap.addEventListener('pointerleave', () => { if (!sizing) loupe.hide(); });
+
   function setSizeLocked(next, zoom = currentZoom) {
     sizeLocked = Boolean(next);
     currentZoom = zoom > 0 ? zoom : currentZoom;
@@ -321,6 +330,7 @@ export function createToolbar(containerEl, opts) {
     state.size = Number(sizeInput.value);
     if (sizeLocked) lockedWorldSize = state.size / currentZoom;
     syncLabels();
+    look(sizing || sizeWrap.matches(':hover'));
     if (opts.onSizeChange) opts.onSizeChange(state.size);
   });
   sizeLockBtn.addEventListener('click', (e) => {
@@ -401,6 +411,7 @@ export function createToolbar(containerEl, opts) {
       state.size = SIZE_STEPS[next];
       if (sizeLocked) lockedWorldSize = state.size / currentZoom;
       syncLabels();
+      look(false);
       if (opts.onSizeChange) opts.onSizeChange(state.size);
     },
     toggleSizeLock(zoom) {
@@ -416,6 +427,7 @@ export function createToolbar(containerEl, opts) {
     },
     setVisible(vis) {
       containerEl.classList.toggle('hidden', !vis);
+      if (!vis) loupe.hide();
       if (!vis) closePanel();
     },
     updateContrast(isDark) {

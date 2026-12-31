@@ -1,6 +1,7 @@
 // Live stroke moderation overlay for /master/canvas/:id, /mod/canvas/:id, and /admin/canvas/:id.
 
 import { createFlaggedPanel } from './flagged-panel.js';
+import { createInspectBar } from './inspect-bar.js';
 import { findHitsAt, findStrokesInBox, traceStrokeHighlight } from './mod-hit.js';
 
 const PORTAL_BASE = window.location.pathname.startsWith('/mod')
@@ -44,7 +45,7 @@ async function api(url, method = 'GET', body) {
 }
 
 function attachModeration(viewer) {
-  const { canvas, camera, renderer, jumpTo, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled } = viewer;
+  const { canvas, camera, renderer, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled } = viewer;
   if (setGlintClickEnabled) setGlintClickEnabled(false);
   // Off at first, so a moderator sees what may need work; the button shows what Safe Mode visitors see.
   let safeView = false;
@@ -77,6 +78,7 @@ function attachModeration(viewer) {
   let lastTap = null; // { x, y, hits: stroke[], idx: number }
   let pendingSession = null; // { strokeId, count, timer }
   let flaggedPanel = null;
+  let inspectBar = null;
 
   function syncUi() {
     const n = selectedIds.size;
@@ -177,7 +179,7 @@ function attachModeration(viewer) {
   const topLinks = [...document.querySelectorAll('.top-nav .nav-link')];
   function paintContrast() {
     const { vw, vh } = renderer.size;
-    const isDark = (x, y) => isLifted() || renderer.sampleLuminance(x, Math.max(0, y)) < 0.45;
+    const isDark = (x, y) => Boolean(viewer.solidCtrl && viewer.solidCtrl.isDark) || renderer.sampleLuminance(x, Math.max(0, y)) < 0.45;
     const darkTop = isDark(vw - 60, 30);
     modBar.classList.toggle('on-dark', isDark(vw * 0.5, vh - 40));
     for (const el of topLinks) el.classList.toggle('on-dark', darkTop);
@@ -185,6 +187,7 @@ function attachModeration(viewer) {
 
   function drawOverlay(ctx, vw, vh) {
     paintContrast();
+    if (inspectBar) inspectBar.paint(ctx, vw, vh);
 
     if (selectedIds.size > 0 || previewIds.size > 0 || eraseSweepIds.size > 0) {
       const strokes = renderer.getLoadedStrokes();
@@ -524,6 +527,7 @@ function attachModeration(viewer) {
     if (!batch) return;
     if (batch.nsfw) await api(`${PORTAL_BASE}/api/strokes/mark-safe`, 'POST', { canvasId: canvas.id, ids: batch.nsfw });
     else await api(`${PORTAL_BASE}/api/strokes/restore`, 'POST', { ids: batch });
+    if (inspectBar && !batch.nsfw) inspectBar.restored(batch);
     if (flaggedPanel) flaggedPanel.refresh();
     syncUi();
   }
@@ -551,13 +555,9 @@ function attachModeration(viewer) {
     flaggedPanel = createFlaggedPanel(flaggedBody, {
       portalBase: PORTAL_BASE,
       canDelete: IS_MASTER_PORTAL,
-      onJump({ x, y, z, item }) {
-        if (jumpTo) {
-          jumpTo({ x, y, z, solid: item && item.solid ? item.solid : 'flat', face: item && item.faceIndex ? item.faceIndex : 0, view: item && item.view, bbox: item && item.bbox });
-        } else {
-          camera.setView(x, y, z);
-          renderer.scheduleDraw(true);
-        }
+      onJump({ item }) {
+        if (window.innerWidth <= 760) toggleDrawer(false); // there the drawer covers the canvas
+        inspectBar.open(item);
       },
       onDeleted(ids) {
         if (ids && ids.length > 0) {
@@ -565,20 +565,23 @@ function attachModeration(viewer) {
           syncUi();
         }
       },
-      onCounts({ hateCount, totalCount, reviewCount }) {
+      onCounts({ hateCount, totalCount, reviewCount, reportCount }) {
         const parts = [];
         if (hateCount > 0) parts.push(`${hateCount} Hate`);
         else if (totalCount > 0) parts.push(String(totalCount));
         if (reviewCount > 0) parts.push(`${reviewCount} to Review`);
+        if (reportCount > 0) parts.push(`${reportCount} Reported`);
         flaggedBtn.textContent = parts.length > 0 ? `Flagged (${parts.join(', ')})` : 'Flagged';
         flaggedBtn.classList.toggle('has-hate', hateCount > 0);
       },
     });
+    inspectBar = createInspectBar({ store: flaggedPanel.store, viewer, canDelete: IS_MASTER_PORTAL, bottomEl: modBar });
     flaggedPanel.setCanvas(canvas.id, canvas.title);
 
     const toggleDrawer = (open) => {
       const next = open === undefined ? flaggedDrawer.classList.contains('hidden') : open;
       flaggedDrawer.classList.toggle('hidden', !next);
+      document.body.classList.toggle('drawer-open', next);
       flaggedBtn.setAttribute('aria-pressed', String(next));
       flaggedBtn.classList.toggle('active', next);
       if (next) flaggedPanel.refresh();

@@ -1,10 +1,10 @@
-// Everything that floats in the air around the shape in front: the marks of the 3D brush, the brush
+// Everything that floats inside the volume: the marks of the 3D brush, the brush
 // itself with its tools, the frame around a drawing somebody was sent to, and what a moderator picked.
 
-import { FACE_UNIT, getShape, toScreen } from '../shared/space-layout.js';
+import { FACE_UNIT } from '../shared/space-layout.js';
 import { SPACE_UNIT, spaceToPlane, viewBasis } from '../shared/space-math.js';
-import { quatToMat } from '../shared/solids.js';
-import { createSpaceLayer } from './space-layer.js';
+import { createSpaceLayer, insideOf } from './space-layer.js';
+import { paintLevel } from './volume-scene.js';
 import { marksAt, paintSpaceMark, spaceDepth, spaceStrength, traceMark } from './space-paint.js';
 
 const PER_FACE = FACE_UNIT / SPACE_UNIT; // units of the marks in one face unit
@@ -13,7 +13,7 @@ const SPOT_MS = 5000;
 
 export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   const redraw = () => { if (view.isOn) renderer.scheduleDraw(); };
-  const layer = createSpaceLayer({ sheetId: () => (view.focus ? solidState.spaceSheetId(view.focus) : null), onChange: redraw });
+  const layer = createSpaceLayer({ sheetId: () => (shown ? solidState.spaceSheetId(shown) : null), onChange: redraw });
   let shown = null; // the shape whose marks are loaded
   let brush = null;
   let on = false;
@@ -21,34 +21,34 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   let tool = null; // tool of the drag that is going on
   let spot = null;
   let picked = new Set();
-  let watch = false; // looked at from inside, so the shape turns to glass
   let filter = null;
-  let inside = false; // something floats inside the shape, so its faces let it shine through
 
-  function cameraOf(cx, cy, px, M) {
-    const { vw, vh } = renderer.size;
-    const back = -FAR;
-    return { M, pos: [M[6] * back, M[7] * back, M[8] * back], near: 1, camDist: FAR, fLen: (px / PER_FACE) * FAR, halfW: cx, halfH: cy, vw, vh };
-  }
+  // Looking straight on: seen from very far away nothing gets smaller with its distance.
   function getFrame() {
-    const name = view.focus;
+    const f = view.frame();
     const { vw, vh } = renderer.size;
-    const [cx, cy] = toScreen(view.camera, vw, vh, ...view.layout.centers[name]);
-    const px = view.facePx(name);
-    const q = view.turnOf(name);
-    const M = quatToMat(q);
-    return { name, cx, cy, px, q, M, camera: cameraOf(cx, cy, px, M) };
+    const pos = f.mid.map((v, k) => v / SPACE_UNIT - f.M[6 + k] * FAR);
+    return { ...f, camera: { M: f.M, pos, near: 1, camDist: FAR, fLen: (f.px / PER_FACE) * FAR, halfW: f.cx, halfH: f.cy, vw, vh } };
+  }
+  // What can be seen, cut off at the walls
+  function marksIn(f) {
+    const mid = f.mid.map((v) => v / SPACE_UNIT);
+    const unit = (f.wall / f.px) * PER_FACE;
+    return visible().map((m) => insideOf(m, f.name, mid, unit)).filter((m) => m && m.count > 0);
   }
   const visible = () => (filter ? layer.marks.filter((m) => !((filter.hideFlagged && m.f > 0) || (filter.maxTimeMs != null && m.t != null && m.t > filter.maxTimeMs))) : layer.marks);
 
   function sync() {
-    const next = view.isOn ? view.focus : null;
+    if (on && !view.isFree) setBrush(false);
+    if (!view.isOn && shown) spot = null;
+    // On the flat canvas the marks stay for a while: turning starts at once then
+    show(view.isOn ? view.focus : shown === solidState.solid ? shown : null);
+  }
+
+  function show(next) {
     if (next === shown) return;
-    if (on) setBrush(false);
     shown = next;
     spot = null;
-    watch = false;
-    inside = false;
     if (next) layer.start(); else layer.stop();
   }
 
@@ -57,7 +57,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     wanted = next;
     if (next && !brush) {
       const { createSpaceBrush } = await import('./space-brush.js');
-      if (!brush) brush = createSpaceBrush({ getFrame, getMarks: visible, host, onChange: () => { redraw(); if (onChange) onChange(); } });
+      if (!brush) brush = createSpaceBrush({ getFrame, getMarks: () => marksIn(getFrame()), host, onChange: () => { redraw(); if (onChange) onChange(); } });
     }
     if (wanted !== next || on === next || (next && (!view.focus || view.landing))) return;
     if (!next && brush.painting) brush.finish();
@@ -69,28 +69,32 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   }
 
   function eraseAt(sx, sy, isTouch) {
-    const hit = marksAt(visible(), sx, sy, getFrame().camera, isTouch ? 24 : 16)[0];
+    const at = getFrame();
+    const hit = marksAt(marksIn(at), sx, sy, at.camera, isTouch ? 24 : 16)[0];
     if (hit && typeof hit.mark.id === 'number') host.erase(hit.mark.id);
   }
 
-  // The space view asks for this once per frame.
-  function paint({ name, M, cx, cy, px, vw, vh, now, filter: f, scene }) {
+  function loadAround(mid, px) {
+    const { vw, vh } = renderer.size;
+    layer.loadAround(mid.map((v) => v / SPACE_UNIT), ((Math.hypot(vw, vh) * 1.1) / px) * PER_FACE);
+  }
+
+  // The volume asks for this once per frame.
+  function paint({ now, filter: f, ...at }) {
     filter = f;
-    const cam = cameraOf(cx, cy, px, M);
-    const reach = Math.min(vw, vh) * 1.2 * PER_FACE;
-    if (!view.flying) layer.loadAround([0, 1, 2].map((k) => (M[k] * (vw / 2 - cx) + M[3 + k] * (vh / 2 - cy)) / px * PER_FACE), reach / px);
-    else if (!view.landing) layer.loadAround([0, 0, 0], reach / view.restPx(name)); // ready when the shape arrives
+    const frame = getFrame();
+    const cam = frame.camera;
+    if (!view.flying || !layer.ready) loadAround(at.mid, at.px);
     const busy = (brush && on && brush.tick(now)) | layer.tick(now);
-    const list = visible().map((m) => ({ m, z: spaceDepth(m, cam) }));
+    const list = marksIn(frame).map((m) => ({ m, z: spaceDepth(m, cam) }));
     const live = brush && brush.live();
     if (live) list.push({ m: live, z: spaceDepth(live, cam) });
     list.sort((a, b) => b.z - a.z);
-    inside = list.some(({ m }) => Math.hypot(m.cx, m.cy, m.cz) < getShape(name).radius * PER_FACE);
     const paintPart = (ctx, isFront) => {
       for (const { m, z } of list) {
         if ((z < FAR) !== isFront) continue;
         const strength = spaceStrength(m, z, cam, (m.width3D * cam.fLen) / z);
-        if (strength > 0.01) paintSpaceMark(ctx, m, cam, strength);
+        if (strength > 0.01) paintSpaceMark(ctx, m, cam, strength, view.dark);
         if (picked.has(m.id)) traceMark(ctx, m, cam);
       }
       ctx.globalAlpha = 1;
@@ -98,15 +102,15 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     if (busy) redraw();
     return {
       behind: (ctx) => paintPart(ctx, false),
-      front(ctx) {
-        paintPart(ctx, true);
-        if (spot) paintSpot(ctx, M, cx, cy, px, now);
-        if (on && brush && host.tool() === 'draw') brush.paintGuide(ctx, { name, M, cx, cy, px }, scene.paintLevel);
+      front: (ctx) => paintPart(ctx, true),
+      over(ctx) {
+        if (spot) paintSpot(ctx, frame, now);
+        if (on && brush && host.tool() === 'draw') brush.paintGuide(ctx, frame, paintLevel);
       },
     };
   }
 
-  function paintSpot(ctx, M, cx, cy, px, now) {
+  function paintSpot(ctx, { M, cx, cy, px, at }, now) {
     if (now > spot.until) { spot = null; return; }
     const { bbox: b, view: v } = spot;
     const B = viewBasis(v);
@@ -121,7 +125,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
       [[b.minx - pad, b.miny - pad], [b.maxx + pad, b.miny - pad], [b.maxx + pad, b.maxy + pad], [b.minx - pad, b.maxy + pad]].forEach(([x, y], i) => {
         const p = [0, 1, 2].map((j) => B[j] * x + B[3 + j] * y + B[6 + j] * v.d);
         const s = spaceToPlane(M, p);
-        ctx[i === 0 ? 'moveTo' : 'lineTo'](cx + s[0] * k, cy + s[1] * k);
+        ctx[i === 0 ? 'moveTo' : 'lineTo'](cx + (s[0] - at.x) * k, cy + (s[1] - at.y) * k);
       });
       ctx.closePath();
       ctx.stroke();
@@ -130,15 +134,16 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   }
 
   const air = {
-    get glass() { return on || watch; },
-    get inside() { return inside; },
+    get ready() { return layer.ready; },
+    warm(mid, zoom) { show(solidState.solid); loadAround(mid, zoom * FACE_UNIT); },
     paint,
     sync,
     marks: layer, // takes own marks that are still being saved, like the flat renderer does
     setBrush,
     get on() { return on; },
+    get painting() { return Boolean(brush && brush.painting); },
     get plane() { return brush ? brush.plane : 'xy'; },
-    get depth() { return brush ? brush.depth / FACE_UNIT : 0; },
+    get depth() { return brush ? brush.depth : 0; }, // 0 = in the middle, 1 = as deep as a wall is away from it
     setPlane: (p) => brush.setPlane(p),
     resetDepth: () => brush.resetDepth(),
     // Pointer events of the space view while the brush is on
@@ -148,6 +153,8 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
       if (tool === 'pick') { host.pick('preview', sx, sy, e.pointerType === 'touch'); return true; }
       if (!host.canDraw()) return false;
       if (tool === 'erase') { eraseAt(sx, sy, e.pointerType === 'touch'); return true; }
+      if (view.flying) return true; // still on its way
+      view.hold();
       return brush.begin(e, sx, sy);
     },
     move(e, toLocal) {
@@ -170,12 +177,15 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     },
     leave() { if (on) { brush.leave(); host.hover(null); } },
     wheel(step) { if (!brush.painting) return false; brush.scroll(-step * 0.5); return true; },
-    marksAtScreen: (sx, sy, isTouch) => (view.focus ? marksAt(visible(), sx, sy, getFrame().camera, isTouch ? 22 : 10).map((h) => h.mark.id) : []),
+    marksAtScreen(sx, sy, isTouch) {
+      if (!view.isOn) return [];
+      const at = getFrame();
+      return marksAt(marksIn(at), sx, sy, at.camera, isTouch ? 22 : 10).map((h) => h.mark.id);
+    },
     setPicked(ids) { picked = new Set(ids); redraw(); },
     lookAt({ solid, view: v, x, y, z, bbox }) {
-      view.lookAt(solid || 'flat', v.r, { x, y, z });
+      view.lookAt(solid || 'flat', v.r, { x, y, z, d: v.d });
       sync();
-      watch = true;
       if (bbox) { spot = { view: v, bbox, until: performance.now() + SPOT_MS }; setTimeout(redraw, SPOT_MS + 50); }
       redraw();
     },

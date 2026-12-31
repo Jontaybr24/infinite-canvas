@@ -18,9 +18,14 @@ if (!isMainThread && workerData && workerData.reports) {
   db.exec('PRAGMA busy_timeout = 5000;');
   const stmts = Object.fromEntries(Object.entries(REPORT_SQL).map(([name, sql]) => [name, db.prepare(sql)]));
   const contributors = createContributorsAnalyzer({ db, stmts }, workerData.limits);
+  let last = Promise.resolve(); // one list at a time: each takes hundreds of MB on a full canvas
   const jobs = {
     stats: ({ opts, connected }) => computeDrawingStats({ db, stmts }, { size: 0, getConnectedPainterKeys: () => connected }, opts),
-    contributors: ({ rootId, safe }) => contributors.analyzeCanvas(rootId, { safe }),
+    contributors: ({ rootId, safe }) => {
+      const mine = last.then(() => contributors.analyzeCanvas(rootId, { safe }));
+      last = mine.catch(() => {});
+      return mine;
+    },
   };
   parentPort.on('message', async ({ id, job, args }) => {
     try {

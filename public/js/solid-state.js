@@ -2,6 +2,7 @@
 
 const SOLIDS_LIST = Object.freeze(['tetrahedron', 'cube', 'octahedron', 'dodecahedron', 'icosahedron']);
 const FACE_COUNTS = Object.freeze({ flat: 1, tetrahedron: 4, cube: 6, octahedron: 8, dodecahedron: 12, icosahedron: 20 });
+const OUTER_MIN = -11;
 const FACE_KEY_RE = /^(tetrahedron|cube|octahedron|dodecahedron|icosahedron)-(front|[1-9][0-9]?)$/;
 
 function faceCount(s) { return FACE_COUNTS[s] || 1; }
@@ -43,14 +44,20 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
   let solid = SOLIDS_LIST.includes(initial.solid) ? initial.solid : 'flat';
   let faceIndex = solid === 'flat' ? 0 : Math.max(0, Math.min(faceCount(solid) - 1, initial.face || 0));
   const sheetMap = new Map(), cameras = new Map();
+  const outer = new Map(); // sheet id -> zoom level of the outermost thing drawn on it
   const keyFor = (s, f) => faceKey(s, f) || 'flat';
 
   function setRootCanvas(canvas) {
     const next = canvas ? canvas.id : null;
     if (rootId !== next) { rootId = next; cameras.clear(); }
     sheetMap.clear();
+    outer.clear();
+    if (canvas && Number.isFinite(canvas.outerZ)) outer.set(canvas.id, canvas.outerZ);
     if (canvas && Array.isArray(canvas.sheets)) {
-      for (const sh of canvas.sheets) if (sh && sh.face && Number.isInteger(sh.id)) sheetMap.set(sh.face, sh.id);
+      for (const sh of canvas.sheets) if (sh && sh.face && Number.isInteger(sh.id)) {
+        sheetMap.set(sh.face, sh.id);
+        if (Number.isFinite(sh.outerZ)) outer.set(sh.id, sh.outerZ);
+      }
     }
   }
   function saveCamera(cam, s = solid, f = faceIndex) {
@@ -61,6 +68,13 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
   const getSavedCamera = (s, f) => cameras.get(keyFor(s, f)) || { x: 0, y: 0, z: 0 };
   const activeFaceKey = () => (solid === 'flat' ? null : faceKey(solid, faceIndex));
   const sheetIdFor = (s, f) => (rootId == null ? null : (!s || s === 'flat' ? rootId : (sheetMap.get(faceKey(s, f)) ?? null)));
+  // Where the outermost layer of a canvas is; 0 while nothing is drawn on it
+  const outerZ = (s, f) => outer.get(sheetIdFor(s, f)) ?? 0;
+  function noteStroke(sid, stroke) {
+    if (!stroke || stroke.view || !(stroke.q > 0) || stroke.f) return;
+    const z = Math.max(OUTER_MIN, -3 - Math.log2(stroke.q)); // q = 1 / (8 * zoom)
+    if (!outer.has(sid) || z < outer.get(sid)) outer.set(sid, z);
+  }
   const spaceSheetId = (s = solid) => sheetMap.get(`${s}-space`) ?? null; // marks of the 3D brush
   function keyOfSheet(sheetId) {
     for (const [key, id] of sheetMap) if (id === sheetId) return key;
@@ -89,7 +103,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     get faceIndex() { return faceIndex; },
     setRootCanvas,
     registerSheet(face, id) { if (face && Number.isInteger(id)) sheetMap.set(face, id); },
-    saveCamera, getSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, spaceSheetId, keyOfSheet, placeOf, setSolid, setFace,
+    saveCamera, getSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, outerZ, noteStroke, spaceSheetId, keyOfSheet, placeOf, setSolid, setFace,
     isForActiveSheet(cid) { return cid == null ? true : (activeSheetId() != null && cid === activeSheetId()); },
     getFaceLabel: () => formatFaceLabel(solid, faceIndex),
     getShareSolid: () => (solid === 'flat' ? null : solid),

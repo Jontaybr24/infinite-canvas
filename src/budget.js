@@ -149,6 +149,7 @@ export function refundBudgetInk(dbCtx, sessionId, ipKey, inkAmount, nowMs, limit
 export function createRateLimiter(limits) {
   const buckets = new Map();
   let lastPrune = 0;
+  const keepMs = Math.max(120_000, (limits.RATE_BURST / limits.RATE_PER_SEC) * 1000); // until surely full again
 
   function checkOne(key, rate, burst, nowMs) {
     let b = buckets.get(key);
@@ -170,15 +171,14 @@ export function createRateLimiter(limits) {
     if (nowMs - lastPrune < 60_000) return;
     lastPrune = nowMs;
     for (const [k, b] of buckets) {
-      if (nowMs - b.at > 120_000) buckets.delete(k);
+      if (nowMs - b.at > keepMs) buckets.delete(k);
     }
   }
 
   return {
     consume(sessionId, ipKey, nowMs) {
       prune(nowMs);
-      const sCheck = checkOne(`s:${sessionId}`, limits.RATE_PER_SEC, limits.RATE_BURST, nowMs);
-      if (!sCheck.ok) return { ok: false, reason: 'rate', retryAfter: sCheck.retryAfter };
+      // The network first: once it has had its share, visitors without a cookie leave nothing behind here
       const mult = limits.IP_MULTIPLIER;
       const ipCheck = checkOne(
         `i:${ipKey}`,
@@ -187,10 +187,13 @@ export function createRateLimiter(limits) {
         nowMs,
       );
       if (!ipCheck.ok) return { ok: false, reason: 'rate', retryAfter: ipCheck.retryAfter };
+      const sCheck = checkOne(`s:${sessionId}`, limits.RATE_PER_SEC, limits.RATE_BURST, nowMs);
+      if (!sCheck.ok) return { ok: false, reason: 'rate', retryAfter: sCheck.retryAfter };
       sCheck.bucket.tokens -= 1;
       ipCheck.bucket.tokens -= 1;
       return { ok: true };
     },
+    size: () => buckets.size,
     clear() {
       buckets.clear();
     },

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server.js';
+import { openDb } from '../src/db.js';
 import { findOldDives } from '../src/dives.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 import { parseFaceKey, sheetKey } from '../public/shared/solids.js';
@@ -74,4 +75,18 @@ test('each shape has its own front canvas, and Z-Axis strokes are found again pe
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('slices that are marked already do not stop the search for old ones, or the server', () => {
+  const dbCtx = openDb(':memory:');
+  const { stmts } = dbCtx;
+  stmts.insertCanvas.run('Old', 1000, null, 50_000_000);
+  const pts = Buffer.from(encodePoints([{ x: 0, y: 0, p: 1 }, { x: 1, y: 0, p: 1 }], 0, 0, 0.125));
+  const ids = [0.125, 0.1, 0.08].map((q, i) => Number(stmts.insertStroke
+    .run(1, 'old', 'ip', 'pen', '#112233', 1, 4, 1, 0, 0, q, pts, 20, 10, 1, 2000 + i).lastInsertRowid));
+  stmts.insertDive.run(ids[0], 1, ids[0]);
+  stmts.insertDive.run(ids[1], 1, ids[0]);
+  findOldDives(dbCtx);
+  assert.equal(dbCtx.db.prepare('SELECT COUNT(*) AS n FROM strokes_dive').get().n, 3);
+  dbCtx.close();
 });

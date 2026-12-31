@@ -63,6 +63,37 @@ const RELEASE_NOTES = [
       '- Fixed: 3D drawings no longer stay on screen when you turn to an empty face.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.1.0',
+    title: 'Free Roam Is Back',
+    showOnVisit: false,
+    body: [
+      'Turning shapes is simpler now:',
+      '- Free | Face: switch in the corner. Free lets you turn the whole shape any way you like, Face is for drawing on one side.',
+      '- Volume Spinner: drag the small shape in the corner. In Free the big shape turns along. In Face it lights up the side it will snap to and goes there when you let go.',
+      '- Same Spot: a new side opens at the same X, Y and Z you came from.',
+      '- 3D Drawings: they stay inside their shape and no longer stick out into space.',
+      '- Magnifying Glass: shows how thick your brush is while you pick its size.',
+    ].join('\n'),
+  },
+  {
+    kind: 'patch_note',
+    version: 'v1.2.0',
+    title: 'Step Inside the Shapes',
+    showOnVisit: false,
+    body: [
+      'Turning a shape now happens inside your canvas:',
+      '- Free: all faces join up around the spot you are looking at. The same square on every face of the cube makes a real cube.',
+      '- Face: the small shape in the corner turns you to the next face without leaving. X, Y and Z stay the same.',
+      '- 3D Brush: paints right inside the shape, between the drawings on its faces.',
+      '- Origin: flies out of your face and into the first one, to 0, 0, 0.',
+      '- No More Accidents: zooming out warns you before you leave the canvas, and you can move around in the outermost layer.',
+      '- All Shapes: every face shows the middle of its outermost layer.',
+      '- Report a Drawing: in the menu, for everybody, with or without an account.',
+      '- Safe Mode: finds more rude words and hides fewer harmless drawings.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

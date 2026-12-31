@@ -51,14 +51,14 @@ export function needsRim(color) {
 }
 export const RIM = 'rgba(176, 200, 255, 0.4)';
 
-export function paintSpaceMark(ctx, m, view, alpha) {
+export function paintSpaceMark(ctx, m, view, alpha, rim = true) {
   const runs = [];
   let run = null;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (let i = 0; i < m.count; i++) {
     const pt = pointAt(i);
     if (!project(m, i, view, pt)) { run = null; continue; }
-    if (!run) { run = []; runs.push(run); }
+    if (!run || m.starts?.[i]) { run = []; runs.push(run); }
     run.push(pt);
     if (pt.x < minX) minX = pt.x;
     if (pt.x > maxX) maxX = pt.x;
@@ -73,7 +73,7 @@ export function paintSpaceMark(ctx, m, view, alpha) {
     const pad = MARGIN_PX + widthAt(close) * 2;
     if (maxX < -pad || minX > view.vw + pad || maxY < -pad || minY > view.vh + pad) return;
     const style = { color: m.color, opacity: m.opacity * alpha, width: 1 };
-    if (needsRim(m.color)) {
+    if (rim && needsRim(m.color)) {
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (const pt of pts) ctx.lineTo(pt.x, pt.y);
@@ -115,7 +115,7 @@ export function traceMark(ctx, m, view) {
     let open = false;
     for (let i = 0; i < m.count; i++) {
       if (!project(m, i, view, A)) { open = false; continue; }
-      if (open) ctx.lineTo(A.x, A.y);
+      if (open && !m.starts?.[i]) ctx.lineTo(A.x, A.y);
       else { ctx.moveTo(A.x, A.y); ctx.lineTo(A.x + 0.01, A.y); }
       open = true;
     }
@@ -131,6 +131,7 @@ const B = { x: 0, y: 0, p: 0, z: 0 };
 export function marksAt(marks, sx, sy, view, reach) {
   const hits = [];
   for (const m of marks) {
+    if (m.count === 0) continue; // all of it is outside the shape
     const vz = spaceDepth(m, view);
     if (vz + m.radius < view.near) continue;
     const { M, pos, fLen, halfW, halfH } = view;
@@ -146,7 +147,7 @@ export function marksAt(marks, sx, sy, view, reach) {
     if (had && m.count === 1) { gap = Math.hypot(A.x - sx, A.y - sy); depth = A.z; }
     for (let i = 1; i < m.count; i++) {
       const has = project(m, i, view, B);
-      if (had && has) {
+      if (had && has && !m.starts?.[i]) {
         const dx = B.x - A.x, dy = B.y - A.y;
         const len = dx * dx + dy * dy;
         const t = len > 0 ? Math.max(0, Math.min(1, ((sx - A.x) * dx + (sy - A.y) * dy) / len)) : 0;

@@ -50,6 +50,19 @@ export function joinDives(raws, shape) {
   return lines;
 }
 
+// The lines of one face as they run into it when its canvas is looked at from zoom level `z`: what was drawn
+// further out than that lies before the face, what was drawn closer up behind it.
+export function linesFrom(lines, face, z) {
+  const out = [];
+  for (const line of lines) {
+    if (line.face !== face) continue;
+    const start = -3 - Math.log2(line.q) - z; // q = 1 / (8 * zoom)
+    const end = start + Math.log2((1 - line.from) / (1 - line.to));
+    if (end > 0) out.push({ ...line, from: depthOf(Math.max(0, start)), to: depthOf(end) });
+  }
+  return out;
+}
+
 // One line on the screen. `at` is the projection of its face: x = at.x + u*at.ux + v*at.vx + depth*at.dx.
 export function traceDive(ctx, line, at) {
   const { uv, count, from, to } = line;
@@ -123,13 +136,13 @@ export function createDiveLayer({ solidState, onChange, load = fetchDives }) {
     reload() { for (const e of shapes.values()) e.loaded = false; },
     clear() { shapes.clear(); },
     // Lines of one face, seen through its surface.
-    paint(ctx, lines, face, at, unitPx, strength, hidden) {
+    paint(ctx, lines, face, at, unitPx, strength, hidden, rim = true) {
       for (const line of lines) {
         if (line.face !== face || hidden(line)) continue;
         ctx.globalAlpha = strength * line.alpha;
         const width = Math.max(MIN_LINE_PX, Math.min(MAX_LINE_PX, line.width * unitPx));
         traceDive(ctx, line, at);
-        if (needsRim(line.color)) {
+        if (rim && needsRim(line.color)) {
           ctx.strokeStyle = RIM;
           ctx.lineWidth = width + 2.4;
           ctx.stroke();

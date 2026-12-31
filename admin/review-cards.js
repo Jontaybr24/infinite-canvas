@@ -1,17 +1,8 @@
 // Cards for one hidden drawing (sketch, reason, place, buttons), shared by the flagged list and the
-// review requests in the moderation panel.
+// review requests and the reports in the moderation panel.
 
 import { formatFaceKeyLabel } from '/js/solid-state.js';
-
-function reasonLabel(item) {
-  if (item.reason === 'hate_symbol') return 'Hate Symbol';
-  if (item.reason === 'hate_text') return 'Hate Speech';
-  if (item.reason === 'text') return 'Profanity (Auto-Safe)';
-  if (item.reason === 'anatomy') return 'Explicit Anatomy';
-  if (item.reason === 'shape') return 'Explicit Shape';
-  if (item.reason === 'moderator') return 'Marked by a Moderator';
-  return 'Flagged';
-}
+import { itemRef, reasonLabel } from './review-list.js';
 
 function drawThumbnail(canvas, item) {
   const w = canvas.width;
@@ -78,7 +69,8 @@ function drawThumbnail(canvas, item) {
 }
 
 // actions: [{ label, busy, danger, title, run }]; `run` answers true when it worked.
-export function buildCard(item, { portalBase, canvasId, onJump, note, actions = [] }) {
+// `notes` are texts visitors wrote: only ever shown as text.
+export function buildCard(item, { portalBase, canvasId, onJump, note, notes = [], actions = [] }) {
   const card = document.createElement('article');
   card.className = `flagged-card${item.category === 'hate' ? ' is-hate' : ''}`;
 
@@ -100,7 +92,7 @@ export function buildCard(item, { portalBase, canvasId, onJump, note, actions = 
 
   const scoreEl = document.createElement('span');
   scoreEl.className = 'mono flagged-score';
-  scoreEl.textContent = `${Math.round(item.score * 100)}% · ${item.strokeCount}m`;
+  scoreEl.textContent = `${item.reportId ? `${item.people}×` : `${Math.round(item.score * 100)}%`} · ${item.strokeCount}m`;
   badgeRow.append(badge, scoreEl);
 
   if (item.face) {
@@ -112,7 +104,7 @@ export function buildCard(item, { portalBase, canvasId, onJump, note, actions = 
 
   const qStr = item.linkQuery
     || `?x=${encodeURIComponent(item.x)}&y=${encodeURIComponent(item.y)}&z=${encodeURIComponent(item.z)}`;
-  const coordsUrl = `${portalBase}/canvas/${canvasId}${qStr}`;
+  const coordsUrl = `${portalBase}/canvas/${canvasId}${qStr}&${itemRef(item).join('=')}`; // opens the inspect bar there
   const coordLink = document.createElement('a');
   coordLink.className = 'flagged-coord-link mono';
   coordLink.href = coordsUrl;
@@ -124,9 +116,12 @@ export function buildCard(item, { portalBase, canvasId, onJump, note, actions = 
     });
   }
 
-  const noteEl = document.createElement('span');
-  noteEl.className = 'card-hint';
-  noteEl.textContent = note || '';
+  const noteEls = [note, ...notes.map((t) => `“${t}”`)].filter(Boolean).map((t) => {
+    const el = document.createElement('span');
+    el.className = 'card-hint';
+    el.textContent = t;
+    return el;
+  });
 
   const row = document.createElement('div');
   row.className = 'flagged-actions';
@@ -159,7 +154,7 @@ export function buildCard(item, { portalBase, canvasId, onJump, note, actions = 
     row.appendChild(btn);
   }
 
-  meta.append(badgeRow, coordLink, ...(note ? [noteEl] : []), row);
+  meta.append(badgeRow, coordLink, ...noteEls, row);
   card.append(thumb, meta);
   return card;
 }

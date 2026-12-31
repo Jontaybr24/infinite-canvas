@@ -1,0 +1,375 @@
+// End-to-end check in a real browser: node scripts/e2e.mjs <folder with a COPY of data> [part …]
+// Draws, reports and moderates, so it refuses the live data folder. Not part of `npm test`: it needs
+// playwright-core and a Chrome, whose places are given in PLAYWRIGHT_DIR (a node_modules folder) and CHROME.
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const [dir, ...only] = process.argv.slice(2);
+if (!dir || !fs.existsSync(path.join(dir, 'canvas.db'))) throw new Error('Give a folder with a copy of canvas.db');
+if (fs.realpathSync(dir) === path.join(root, 'data')) throw new Error('This would draw into the live canvas. Make a copy first.');
+const { chromium } = createRequire(path.join(process.env.PLAYWRIGHT_DIR || path.join(root, 'node_modules'), '/'))('playwright-core');
+const shots = process.env.SHOTS || '';
+const port = 3990 + (process.pid % 900);
+const base = `http://localhost:${port}`;
+const password = 'end-to-end';
+
+const server = spawn(process.execPath, ['--no-warnings', 'server.js'], {
+  cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PORT: String(port), DATA_DIR: dir, MASTER_PASSWORD: password, PUBLIC_ORIGIN: '' },
+});
+let serverLog = '';
+for (const s of [server.stdout, server.stderr]) s.on('data', (d) => { serverLog += d; });
+for (let i = 0; ; i++) {
+  if (await fetch(base).then((r) => r.ok, () => false)) break;
+  if (i > 200) throw new Error(`The server did not start:\n${serverLog}`);
+  await new Promise((r) => { setTimeout(r, 150); });
+}
+
+// The outermost layers are read a moment after the start
+for (let i = 0; i < 60; i++) {
+  if (/"outerZ"/.test(await fetch(`${base}/api/canvases`).then((r) => r.text(), () => ''))) break;
+  await new Promise((r) => { setTimeout(r, 250); });
+}
+
+const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ['--no-sandbox'] });
+let passed = 0;
+const failed = [];
+let part = '';
+function check(ok, what, seen = '') {
+  if (ok) passed++; else failed.push(`${part}: ${what}`);
+  console.log(`${ok ? '  ok  ' : ' FAIL '} ${part}: ${what}${ok && seen === '' ? '' : ` [${typeof seen === 'string' ? seen : JSON.stringify(seen)}]`}`);
+}
+
+async function visit(url, { w = 1280, h = 800, touch = false, context = null } = {}) {
+  const ctx = context || await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, reducedMotion: 'no-preference' });
+  await ctx.addInitScript(() => { try { localStorage.setItem('ic_age_gate', localStorage.getItem('ic_age_gate') || 'over18'); } catch { /* no storage */ } });
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) page.errors.push(m.text()); });
+  page.posts = [];
+  page.on('response', (r) => { if (r.request().method() === 'POST') page.posts.push([new URL(r.url()).pathname, r.status()]); });
+  await page.goto(base + url);
+  await page.waitForTimeout(2200);
+  for (const name of ['Close', 'Got It', 'Got it']) {
+    const b = page.getByRole('button', { name, exact: true });
+    if (await b.count()) await b.first().click({ timeout: 600 }).catch(() => {});
+  }
+  page.look = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }); };
+  page.place = () => page.evaluate(() => {
+    const n = (document.querySelector('.coords-pill')?.textContent || '').replace(/,/g, '').replace(/\u2212/g, '-').match(/X\s*([-+]?[\d.]+)\s*Y\s*([-+]?[\d.]+)\s*Z\s*([-+]?[\d.]+)/) || [];
+    return { x: Number(n[1]), y: Number(n[2]), z: Number(n[3]), face: document.querySelector('.volume-face')?.textContent || '', body: document.body.className };
+  });
+  page.drag = async (from, to, { steps = 10, button = 'left', hold = null } = {}) => {
+    await page.mouse.move(...from);
+    await page.mouse.down({ button });
+    await page.mouse.move(...to, { steps });
+    if (hold) await hold();
+    await page.mouse.up({ button });
+  };
+  // The color of the picture around a point, to see whether something changed there
+  page.patch = async (x, y, w, h) => (await page.screenshot({ clip: { x, y, width: w, height: h } })).toString('base64');
+  page.done = async (keep = false) => { check(page.errors.length === 0, 'no errors in the page', page.errors.slice(0, 3).join(' / ')); if (keep) await page.close(); else await ctx.close(); };
+  return page;
+}
+const near = (a, b, d) => Math.abs(a - b) <= d;
+const same = (a, b) => near(a.x, b.x, 1) && near(a.y, b.y, 1) && near(a.z, b.z, 0.011);
+const countPosts = (page, p) => page.posts.filter(([u, s]) => u.includes(p) && s < 300).length;
+const spin = async (page, dx, dy, opts) => {
+  const b = await page.locator('.volume-spinner').boundingBox();
+  const c = [b.x + b.width / 2, b.y + b.height / 2];
+  await page.drag(c, [c[0] + dx, c[1] + dy], { steps: 6, ...opts });
+};
+
+const parts = {
+  async drawing() {
+    const p = await visit('/?s=cube&f=0&x=30000&y=30000&z=1');
+    const before = await p.patch(480, 280, 240, 180);
+    await p.drag([500, 300], [700, 440]);
+    await p.waitForTimeout(700);
+    check(countPosts(p, '/strokes') === 1, 'a stroke is saved on the server');
+    const drawn = await p.patch(480, 280, 240, 180);
+    check(drawn !== before, 'and seen on the canvas');
+    // How long from the press until the line is on the canvas
+    await p.evaluate(() => { window.paints = []; let t0 = 0; addEventListener('pointermove', () => { t0 = performance.now(); requestAnimationFrame(() => { window.paints.push(performance.now() - t0); }); }, true); });
+    await p.drag([300, 250], [900, 600], { steps: 60 });
+    const lag = (await p.evaluate(() => window.paints)).sort((a, b) => a - b);
+    check(lag[lag.length >> 1] <= 17, 'the line follows the pointer within one frame', `${lag[lag.length >> 1]?.toFixed(1)} ms median`);
+    await p.keyboard.press('Control+z');
+    await p.waitForTimeout(500);
+    await p.keyboard.press('Control+z');
+    await p.waitForTimeout(900);
+    check(await p.patch(480, 280, 240, 180) === before, 'undo takes both away again');
+    await p.look('drawing');
+    const a = await p.place();
+    await p.mouse.move(640, 400);
+    for (let i = 0; i < 4; i++) { await p.mouse.wheel(0, -200); await p.waitForTimeout(50); }
+    await p.waitForTimeout(700);
+    const b = await p.place();
+    check(b.z > a.z + 0.5 && near(b.x, a.x, 2) && near(b.y, a.y, 2), 'the wheel zooms into the spot under the pointer', `Z ${a.z} -> ${b.z}`);
+    const slider = p.locator('.size-wrap input');
+    const box = await slider.boundingBox();
+    await p.mouse.move(box.x + 8, box.y + box.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(box.x + 30, box.y + box.height / 2, { steps: 5 });
+    await p.waitForTimeout(200);
+    check(await p.locator('[class*=magnif], [class*=size-lens], [class*=loupe]').filter({ visible: true }).count() > 0, 'the magnifier shows the size of the brush');
+    await p.look('magnifier');
+    await p.mouse.up();
+    await p.done();
+  },
+
+  async volume() {
+    const p = await visit('/?s=cube&f=2&x=300&y=200&z=2');
+    const start = await p.place();
+    check(start.x === 300 && start.y === 200 && start.z === 2, 'a link opens its place', start);
+    // Face: the spinner turns inside the volume and lands at the same X, Y and Z
+    const faces = new Set([start.face]);
+    let last = start.face;
+    for (const [dx, dy] of [[-26, 0], [-26, 0], [0, 26], [-26, 0], [0, -26], [26, 0]]) {
+      await spin(p, dx, dy);
+      await p.waitForTimeout(150);
+      const mid = await p.place();
+      check(!mid.body.includes('in-space') && near(mid.z, 2, 0.011), 'the turn stays inside the volume');
+      await p.waitForTimeout(1300);
+      const now = await p.place();
+      faces.add(now.face);
+      check(now.face !== last, `a drag by ${dx}, ${dy} turns to another face`, `${last} -> ${now.face}`);
+      last = now.face;
+      check(same(now, start) && !now.body.includes('in-volume'), 'it lands at the same X, Y and Z', now);
+    }
+    check(faces.size >= 3, 'the faces really change', [...faces]);
+    // Origin: out of this face and into the first one
+    await p.keyboard.press('0');
+    await p.waitForTimeout(400);
+    await p.look('origin');
+    await p.waitForTimeout(2200);
+    const o = await p.place();
+    check(near(o.x, 0, 1) && near(o.y, 0, 1) && near(o.z, 0, 0.011) && /front/i.test(o.face), 'and ends at 0, 0, 0 of the first face', o);
+    // Free: all faces at once, turned live, stays as it is let go
+    await p.click('.volume-mode button:has-text("Free")');
+    await p.waitForTimeout(2600);
+    await p.look('free');
+    check((await p.place()).body.includes('in-volume'), 'Free opens the volume');
+    const still = await p.patch(300, 150, 600, 500);
+    await spin(p, 30, 10, { hold: async () => { await p.waitForTimeout(80); check(await p.patch(300, 150, 600, 500) !== still, 'it turns live with the spinner'); } });
+    await p.waitForTimeout(1600);
+    const after = await p.patch(300, 150, 600, 500);
+    await p.waitForTimeout(500);
+    check(await p.patch(300, 150, 600, 500) === after && after !== still, 'and stays the way it was let go');
+    check(same(await p.place(), o), 'turning does not change the place', await p.place());
+    // 3D brush
+    const posts = countPosts(p, '/strokes');
+    await p.click('button:has-text("3D Brush")');
+    await p.waitForTimeout(700);
+    await p.mouse.move(560, 350);
+    await p.mouse.down();
+    await p.mouse.move(690, 420, { steps: 12 });
+    await p.keyboard.down('Shift');
+    await p.mouse.move(740, 330, { steps: 12 });
+    await p.look('brush');
+    await p.keyboard.up('Shift');
+    await p.mouse.up();
+    await p.waitForTimeout(900);
+    check(countPosts(p, '/strokes') === posts + 1, 'the 3D brush draws inside the volume', p.posts.slice(-2));
+    await p.keyboard.press('Control+z');
+    await p.waitForTimeout(600);
+    await p.keyboard.press('b');
+    await p.waitForTimeout(300);
+    await p.click('.volume-mode button:has-text("Face")');
+    await p.waitForTimeout(1600);
+    check(!(await p.place()).body.includes('in-'), 'Face goes back to a flat canvas');
+    await p.done();
+  },
+
+  async leaving() {
+    const p = await visit('/?s=octahedron&f=1&x=0&y=0&z=-11.5');
+    await p.mouse.move(600, 400);
+    const scroll = async (n) => { for (let i = 0; i < n; i++) { await p.mouse.wheel(0, 240); await p.waitForTimeout(60); } };
+    const warned = () => p.evaluate(() => document.querySelector('.leave-hint')?.classList.contains('open') || false);
+    await scroll(14);
+    await p.waitForTimeout(200);
+    const a = await p.place();
+    check(await warned() && !a.body.includes('in-space'), 'one long scroll only warns', a);
+    await p.look('warning');
+    await p.drag([600, 400], [760, 300], { button: 'right' });
+    await p.waitForTimeout(300);
+    const b = await p.place();
+    check(!b.body.includes('in-space') && (b.x !== a.x || b.y !== a.y), 'moving around in the outermost layer stays there', b);
+    await p.waitForTimeout(500);
+    await scroll(3);
+    await p.waitForTimeout(1800);
+    check((await p.place()).body.includes('in-space'), 'the second try leaves the canvas');
+    await p.look('overview');
+    await p.click('.space-shape:has-text("Icosahedron")');
+    await p.waitForTimeout(2200);
+    const c = await p.place();
+    check(!c.body.includes('in-') && c.z < 0, 'a shape opens at the middle of its outermost layer', c);
+    await p.done();
+  },
+
+  async reports() {
+    // Somebody without an account
+    const spot = '/?s=cube&f=0&x=50000&y=50000&z=1';
+    const p = await visit(spot);
+    await p.drag([560, 330], [720, 450]);
+    await p.waitForTimeout(700);
+    const visitor = await visit(spot);
+    const report = async (reason) => {
+      await visitor.click('.account-corner-btn');
+      await visitor.click('text=Report a Drawing');
+      await visitor.waitForTimeout(500);
+      const posts = countPosts(visitor, '/strokes');
+      await visitor.drag([300, 300], [300, 305]);
+      await visitor.drag([200, 600], [240, 600]);
+      check(countPosts(visitor, '/strokes') === posts, 'nothing is drawn while reporting');
+      await visitor.evaluate(() => 0);
+      const at = await visitor.place();
+      await visitor.mouse.click(640 + (50000 - at.x) * 2, 400 + (50000 - at.y) * 2 - 10);
+      await visitor.waitForTimeout(900);
+      await visitor.check(`[value=${reason}]`);
+      await visitor.look('report');
+      await visitor.click('.report-btn.primary');
+      await visitor.waitForTimeout(700);
+    };
+    await report('other');
+    check(visitor.posts.some(([u, s]) => u === '/api/reports' && s === 201), 'a visitor without an account can report a drawing', visitor.posts);
+    // The moderator
+    const context = await browser.newContext({ viewport: { width: 1280, height: 700 } });
+    const m = await visit('/', { context });
+    const signedIn = await m.evaluate((password) => fetch('/master/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) }).then((r) => r.status), password);
+    check(signedIn === 200, 'the owner signs in');
+    const canvasId = await m.evaluate(() => fetch('/api/state').then((r) => r.json()).then((d) => d.canvas.id));
+    await m.goto(`${base}/master/canvas/${canvasId}`);
+    await m.waitForTimeout(2500);
+    await m.click('#mod-flagged-btn');
+    await m.waitForTimeout(900);
+    await m.click('.flagged-tabs button:has-text("Reports")');
+    await m.waitForTimeout(300);
+    const cards = await m.locator('.flagged-card').count();
+    check(cards >= 1, 'the report arrives in the Reports tab', `${cards}`);
+    await m.locator('.flagged-card a.admin-btn').last().click();
+    await m.waitForTimeout(1800);
+    await m.look('inspect');
+    const bar = m.locator('.inspect-bar');
+    check(await bar.isVisible() && await bar.locator('button:has-text("Hide in Safe Mode")').count() === 1 && await bar.locator('button:has-text("Dismiss Report")').count() === 1, 'inspecting shows a bar with the answers');
+    const spotOf = () => visitor.patch(470, 250, 300, 230);
+    const seen = await spotOf();
+    await bar.locator('button:has-text("Hide in Safe Mode")').click();
+    await m.waitForTimeout(900);
+    check(/Hidden/.test(await bar.innerText()), 'Hide works from the bar', (await bar.innerText()).replace(/\n+/g, ' / '));
+    await visitor.waitForTimeout(600);
+    check(await spotOf() !== seen, 'the drawing disappears for visitors in Safe Mode at once');
+    await bar.locator('button:has-text("Mark Safe")').click();
+    await m.waitForTimeout(700);
+    check(/Marked safe/.test(await bar.innerText()) && await spotOf() === seen, 'and Mark Safe brings it back');
+    await bar.locator('button[aria-label=Close]').click();
+    check(!await bar.isVisible(), 'the X closes the bar');
+    // The list keeps its place
+    const tabs = m.locator('.flagged-tabs button');
+    for (let i = 0; i < await tabs.count(); i++) { await tabs.nth(i).click(); await m.waitForTimeout(300); if (await m.locator('.flagged-card button:has-text("Mark Safe")').count() > 8) break; }
+    const list = await m.locator('.flagged-card').count();
+    if (list > 8) {
+      const top = () => m.evaluate(() => { let n = document.querySelector('.flagged-card').parentElement; while (n && n.scrollHeight <= n.clientHeight + 1) n = n.parentElement; return n ? n.scrollTop : 0; });
+      await m.locator('.flagged-card').nth(6).scrollIntoViewIfNeeded();
+      await m.waitForTimeout(200);
+      const t0 = await top();
+      await m.locator('.flagged-card').nth(6).locator('button:has-text("Mark Safe")').click();
+      await m.waitForTimeout(1200);
+      const t1 = await top();
+      check(t0 > 100 && near(t0, t1, 4), 'Mark Safe does not scroll the list to the top', `${t0} -> ${t1}`);
+      check(await m.locator('.flagged-card').count() === list - 1, 'only the answered card goes away');
+    } else check(true, `list too short to test scrolling (${list})`);
+    await p.done();
+    await visitor.done();
+    await m.done();
+  },
+
+  async pages() {
+    const p = await visit('/');
+    await p.click('#nsfw-toggle');
+    await p.click('button:has-text("Yes, I am 18+")');
+    await p.waitForTimeout(500);
+    check(/off/i.test(await p.textContent('#nsfw-toggle')), 'Safe Mode can be turned off');
+    await p.click('#nsfw-toggle');
+    await p.waitForTimeout(300);
+    check(/on/i.test(await p.textContent('#nsfw-toggle')), 'and on again');
+    await p.goto(`${base}/signup`);
+    await p.waitForTimeout(800);
+    const name = `e2e${Date.now().toString(36)}`;
+    await p.fill('[name=username]', name);
+    await p.fill('[name=password]', 'long-enough-1');
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(1800);
+    const me = await p.evaluate(() => fetch('/api/me').then((r) => r.json()));
+    check(JSON.stringify(me).includes(name), 'an artist can sign up and is signed in', JSON.stringify(me).slice(0, 80));
+    await p.goto(`${base}/whats-new`);
+    await p.waitForTimeout(600);
+    check((await p.innerText('body')).length > 400, "What's New shows its notes");
+    await p.goto(`${base}/gallery`);
+    await p.waitForTimeout(1200);
+    await p.look('gallery');
+    const link = p.locator('a[href^="/gallery/"]').first();
+    check(await link.count() > 0, 'the gallery lists finished canvases');
+    if (await link.count()) {
+      await p.goto(base + await link.getAttribute('href'));
+      await p.waitForTimeout(2600);
+      const start = await p.place();
+      await p.look('viewer');
+      const free = p.locator('.volume-mode button:has-text("Free")');
+      if (await free.count()) {
+        await free.click();
+        await p.waitForTimeout(2200);
+        check((await p.place()).body.includes('in-volume'), 'the volume opens in the gallery too', start);
+        await p.look('viewer-free');
+      } else check(false, 'the gallery viewer has the Free | Face switch');
+    }
+    await p.done();
+  },
+
+  async phone() {
+    const p = await visit('/?s=dodecahedron&f=0&x=20000&y=20000&z=1', { w: 390, h: 800, touch: true });
+    const cdp = await p.context().newCDPSession(p);
+    const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+    const wide = await p.evaluate(() => document.documentElement.scrollWidth);
+    check(wide <= 390, 'nothing is wider than the phone', `${wide}`);
+    await touch('touchStart', [[120, 300]]);
+    for (let i = 1; i <= 10; i++) { await touch('touchMove', [[120 + i * 12, 300 + i * 8]]); await p.waitForTimeout(16); }
+    await touch('touchEnd', []);
+    await p.waitForTimeout(800);
+    check(countPosts(p, '/strokes') === 1, 'one finger draws', p.posts);
+    const a = await p.place();
+    await touch('touchStart', [[150, 400], [240, 400]]);
+    for (let i = 1; i <= 12; i++) { await touch('touchMove', [[150 - i * 5, 400], [240 + i * 5, 400]]); await p.waitForTimeout(16); }
+    await touch('touchEnd', []);
+    await p.waitForTimeout(700);
+    const b = await p.place();
+    check(b.z > a.z + 0.4, 'two fingers zoom', `Z ${a.z} -> ${b.z}`);
+    check(countPosts(p, '/strokes') === 1, 'and draw nothing');
+    await p.look('phone');
+    await p.tap('.volume-mode button:has-text("Free")');
+    await p.waitForTimeout(2600);
+    check((await p.place()).body.includes('in-volume'), 'Free opens on the phone');
+    await p.look('phone-free');
+    const small = await p.evaluate(() => [...document.querySelectorAll('button')].filter((n) => { const r = n.getBoundingClientRect(); return r.width > 0 && getComputedStyle(n).visibility !== 'hidden' && (r.right > innerWidth + 1 || r.left < -1 || r.bottom > innerHeight + 1); }).map((n) => n.textContent.slice(0, 20)));
+    check(small.length === 0, 'no button is cut off', small);
+    await p.done();
+  },
+};
+
+try {
+  for (const [name, run] of Object.entries(parts)) {
+    if (only.length > 0 && !only.includes(name)) continue;
+    part = name;
+    try { await run(); } catch (err) { check(false, 'broke off', String(err.message).split('\n')[0]); }
+  }
+} finally {
+  await browser.close();
+  server.kill();
+}
+if (/unhandled|TypeError|ReferenceError/i.test(serverLog)) { failed.push('errors in the server log'); console.log(serverLog.slice(-1500)); }
+console.log(`\n${passed} checks passed, ${failed.length} failed${failed.length > 0 ? `:\n- ${failed.join('\n- ')}` : ''}`);
+process.exitCode = failed.length > 0 ? 1 : 0;

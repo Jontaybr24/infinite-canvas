@@ -100,6 +100,9 @@ test('ink tank depletion, linear refill, session/IP daily limits, cookie clearin
     let now = 1_700_000_000_000;
     const { canvas } = startCanvas(dbCtx, { title: 'Ink Test' }, now, config);
     const rateLimiter = createRateLimiter(config.limits);
+    const flood = createRateLimiter(config.limits);
+    for (let i = 0; i < 1000; i++) flood.consume(`new-${i}`, 'one-network', 1000);
+    assert.ok(flood.size() <= config.limits.RATE_BURST * config.limits.IP_MULTIPLIER + 1, 'requests without cookies do not fill the memory');
 
     // Burst limit: 10 strokes allowed immediately, 11th returns 429 rate
     for (let i = 0; i < 10; i++) {

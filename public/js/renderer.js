@@ -22,6 +22,7 @@ export function createRenderer(canvasEl, camera) {
   let depthOverlayDraw = null;
   let overlayDraw = null;
   let liftedDraw = null;
+  let liftedPaper = false;
 
   let canvasId = null;
   let cast = null; // 3D drawings seen on this face
@@ -64,6 +65,11 @@ export function createRenderer(canvasEl, camera) {
     const now = performance.now();
     if (liftedDraw) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (liftedPaper) { // the paper is the same on every face, so it stays while the volume turns
+        updateBackground((now - lastCameraMoveAt) < MOVING_MS);
+        smoothBg.draw(ctx, vw, vh, dpr);
+        ctx.imageSmoothingEnabled = true;
+      }
       if (liftedDraw(ctx, vw, vh, dpr, now)) scheduleDraw();
       return;
     }
@@ -229,6 +235,18 @@ export function createRenderer(canvasEl, camera) {
     scheduleDraw();
   }
 
+  // Everything drawn that is on the screen right now, without the paper
+  function takeInk() {
+    const c = document.createElement('canvas');
+    c.width = canvasEl.width;
+    c.height = canvasEl.height;
+    const to = c.getContext('2d');
+    to.setTransform(dpr, 0, 0, dpr, 0, 0);
+    tileStore.drawVisible(to, camera, vw, vh, dpr, performance.now(), false);
+    for (const { stroke } of optimistic) drawStrokeIntoRect(to, stroke, camera.x - vw / 2 / camera.zoom, camera.y - vh / 2 / camera.zoom, camera.zoom);
+    return c;
+  }
+
   function sampleLuminance(sx, sy) {
     const w = camera.screenToWorld(sx, sy, vw, vh);
     const [r, g, b] = backgroundAt(w.x, w.y, camera.zoom);
@@ -296,7 +314,10 @@ export function createRenderer(canvasEl, camera) {
       scheduleDraw();
       return cast;
     },
-    setLiftedRenderer(fn) { liftedDraw = fn || null; bgDirty = true; scheduleDraw(); },
+    // Something else takes the screen, on the paper of the canvas or on nothing
+    setLiftedRenderer(fn, paper = false) { liftedDraw = fn || null; liftedPaper = Boolean(fn && paper); bgDirty = true; scheduleDraw(); },
+    takeInk,
+    getStrokesInSight: () => tileStore.getStrokesInSight(),
     setNsfwFilterEnabled,
     isNsfwFilterEnabled: () => nsfwFilterEnabled,
     setMaxTime(tsMs) { tileStore.setMaxTime(tsMs); scheduleDraw(); },

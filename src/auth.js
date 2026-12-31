@@ -504,6 +504,8 @@ export function createAuth(config, nowFn) {
     },
     getOrCreateVisitorSession,
     getOrCreatePainterKey,
+    // A visitor's name in the list of reports; without the server's secret it matches nothing else we keep
+    getReporterKey: (painterKey) => crypto.createHmac('sha256', secret).update(`report:${painterKey}`).digest('hex').slice(0, 32),
     isMaster,
     attemptMasterLogin,
     checkMasterPassword,

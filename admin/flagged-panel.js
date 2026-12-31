@@ -1,6 +1,10 @@
-// Reusable Flagged Drawings & Hate Symbols Review Panel (Master & Moderator dashboards + canvas drawer).
+// Flagged Drawings, Review Requests and Reports (Master & Moderator dashboards + canvas drawer).
+// The lists change card by card, so the page never jumps while a moderator works through them.
 
 import { buildCard } from './review-cards.js';
+import { createReviewStore, describeItem, itemKey, planCards, signature } from './review-list.js';
+
+const POLL_MS = 30_000; // new requests and reports show up without a reload
 
 async function apiJson(url, method = 'GET', body) {
   const headers = {};
@@ -16,218 +20,163 @@ async function apiJson(url, method = 'GET', body) {
   return { ok: res.ok, status: res.status, data };
 }
 
+function el(tag, className, text = '') {
+  const node = document.createElement(tag);
+  if (tag === 'button') node.type = 'button';
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
 export function createFlaggedPanel(containerEl, opts = {}) {
   const portalBase = opts.portalBase || '/master';
   const canDelete = Boolean(opts.canDelete);
-  let activeCanvasId = null;
-  let activeCanvasTitle = '';
-  let activeTab = 'hate'; // 'hate' | 'all' | 'reviews'
-  let report = null;
-  let reviews = [];
-  let loading = false;
+  let canvasTitle = '';
+  let activeTab = 'hate'; // 'hate' | 'all' | 'reviews' | 'reports'
+  let fresh = true; // nothing shown yet for this canvas
+  const cards = new Map(); // key -> { node, sig } of the open tab
 
-  const wrap = document.createElement('div');
-  wrap.className = 'flagged-panel';
+  const store = createReviewStore({
+    api: (path, method, body) => apiJson(`${portalBase}/api${path}`, method, body),
+    onDone(name, item, data) {
+      if (name === 'delete' && opts.onDeleted) opts.onDeleted((data && data.removed) || item.strokeIds);
+    },
+  });
 
-  const toolbar = document.createElement('div');
-  toolbar.className = 'flagged-tabs';
-
-  const hateTab = document.createElement('button');
-  hateTab.type = 'button';
-  hateTab.className = 'preset-btn active';
-  hateTab.textContent = 'Hate Speech & Symbols (0)';
-
-  const allTab = document.createElement('button');
-  allTab.type = 'button';
-  allTab.className = 'preset-btn';
-  allTab.textContent = 'NSFW Visuals (0)';
-
-  const reviewTab = document.createElement('button');
-  reviewTab.type = 'button';
-  reviewTab.className = 'preset-btn';
-
-  const autoSafePill = document.createElement('span');
-  autoSafePill.className = 'card-hint';
-  autoSafePill.textContent = 'Profanity: Auto-Safe';
-
-  const refreshBtn = document.createElement('button');
-  refreshBtn.type = 'button';
-  refreshBtn.className = 'admin-btn secondary sm';
-  refreshBtn.textContent = 'Rescan';
-
-  toolbar.append(hateTab, allTab, reviewTab, autoSafePill, refreshBtn);
-
-  const listEl = document.createElement('div');
-  listEl.className = 'flagged-grid';
-
-  wrap.append(toolbar, listEl);
+  const wrap = el('div', 'flagged-panel');
+  const toolbar = el('div', 'flagged-tabs');
+  const tabs = {};
+  for (const name of ['hate', 'all', 'reviews', 'reports']) {
+    tabs[name] = el('button', 'preset-btn');
+    tabs[name].addEventListener('click', () => { activeTab = name; render(); });
+  }
+  const autoSafePill = el('span', 'card-hint');
+  const refreshBtn = el('button', 'admin-btn secondary sm', 'Rescan');
+  toolbar.append(...Object.values(tabs), autoSafePill, refreshBtn);
+  const emptyEl = el('p', 'flagged-empty');
+  const listEl = el('div', 'flagged-grid');
+  wrap.append(toolbar, emptyEl, listEl);
   containerEl.textContent = '';
   containerEl.appendChild(wrap);
 
+  function emptyText() {
+    if (store.status === 'none') return 'Select a canvas to review flagged drawings.';
+    if (store.status === 'loading') return 'Scanning canvas…';
+    const name = canvasTitle || `Canvas #${store.canvasId}`;
+    if (activeTab === 'reviews') return 'No artist is waiting for a second look.';
+    if (activeTab === 'reports') return 'No reports are waiting.';
+    if (store.status === 'failed') return 'Could not load the list. Press Rescan to try again.';
+    return activeTab === 'hate'
+      ? `No hate speech or hate symbols need inspection on "${name}".`
+      : `No explicit visual drawings flagged on "${name}".`;
+  }
+
+  function renderTabs() {
+    const count = Object.fromEntries(Object.keys(tabs).map((name) => [name, store.items(name).length]));
+    tabs.hate.textContent = `Hate Speech & Symbols (${count.hate})`;
+    tabs.all.textContent = `NSFW Visuals (${count.all})`;
+    tabs.reviews.textContent = `Review Requests (${count.reviews})`;
+    tabs.reports.textContent = `Reports (${count.reports})`;
+    autoSafePill.textContent = store.autoSafe > 0 ? `Profanity: ${store.autoSafe} auto-safe` : 'Profanity: Auto-Safe';
+    for (const name of Object.keys(tabs)) {
+      tabs[name].classList.toggle('active', activeTab === name);
+      tabs[name].setAttribute('aria-pressed', String(activeTab === name));
+    }
+    tabs.hate.classList.toggle('hate-alert', count.hate > 0);
+    tabs.reviews.classList.toggle('has-requests', count.reviews > 0);
+    tabs.reports.classList.toggle('has-requests', count.reports > 0);
+    if (opts.onCounts) opts.onCounts({ hateCount: count.hate, totalCount: count.hate + count.all, reviewCount: count.reviews, reportCount: count.reports });
+  }
+
+  // Only the cards that changed are touched. A card that leaves hands the keyboard to the one after it.
   function renderList() {
-    const allItems = report && Array.isArray(report.items) ? report.items : [];
-    const hateItems = allItems.filter((it) => it.category === 'hate');
-    const visualItems = allItems.filter((it) => it.category !== 'hate' && !it.autoSafe && it.reason !== 'text');
-    const autoSafeCount = report ? (report.autoSafeCount ?? allItems.filter((it) => it.autoSafe || it.reason === 'text').length) : 0;
-    const hateCount = hateItems.length;
-    const totalCount = hateCount + visualItems.length;
-    hateTab.textContent = `Hate Speech & Symbols (${hateCount})`;
-    allTab.textContent = `NSFW Visuals (${visualItems.length})`;
-    autoSafePill.textContent = autoSafeCount > 0
-      ? `Profanity: ${autoSafeCount} auto-safe`
-      : 'Profanity: Auto-Safe';
-    hateTab.classList.toggle('active', activeTab === 'hate');
-    hateTab.classList.toggle('hate-alert', hateCount > 0);
-    allTab.classList.toggle('active', activeTab === 'all');
-    reviewTab.textContent = `Review Requests (${reviews.length})`;
-    reviewTab.classList.toggle('active', activeTab === 'reviews');
-    reviewTab.classList.toggle('has-requests', reviews.length > 0);
-
-    if (opts.onCounts) opts.onCounts({ hateCount, totalCount, reviewCount: reviews.length });
-
-    listEl.textContent = '';
-    if (loading) {
-      const p = document.createElement('p');
-      p.className = 'flagged-empty';
-      p.textContent = 'Scanning canvas…';
-      listEl.appendChild(p);
-      return;
+    const items = store.items(activeTab);
+    const { drop, add } = planCards(new Map([...cards].map(([key, c]) => [key, c.sig])), items);
+    let focusAt = -1;
+    for (const key of drop) {
+      const { node } = cards.get(key);
+      if (node.contains(document.activeElement) || node.dataset.acted) focusAt = [...listEl.children].indexOf(node);
+      node.remove();
+      cards.delete(key);
     }
-    if (!activeCanvasId) {
-      const p = document.createElement('p');
-      p.className = 'flagged-empty';
-      p.textContent = 'Select a canvas to review flagged drawings.';
-      listEl.appendChild(p);
-      return;
-    }
-    if (activeTab === 'reviews') {
-      for (const item of reviews) listEl.appendChild(reviewCard(item));
-      if (reviews.length === 0) {
-        const p = document.createElement('p');
-        p.className = 'flagged-empty';
-        p.textContent = 'No artist is waiting for a second look.';
-        listEl.appendChild(p);
+    for (const item of add) cards.set(itemKey(item), { node: cardFor(item), sig: signature(item) });
+    items.forEach((item, i) => {
+      const { node } = cards.get(itemKey(item));
+      if (listEl.children[i] !== node) listEl.insertBefore(node, listEl.children[i] || null);
+    });
+    emptyEl.textContent = emptyText();
+    emptyEl.classList.toggle('hidden', items.length > 0);
+    if (focusAt < 0 || (document.activeElement && document.activeElement !== document.body)) return;
+    const next = listEl.children[Math.min(focusAt, listEl.children.length - 1)];
+    (next ? next.querySelector('.flagged-actions a') : tabs[activeTab]).focus({ preventScroll: true });
+  }
+
+  function render() {
+    // Start where there is something to see, but never change the tab under a working moderator
+    if (fresh && store.status === 'ready') {
+      fresh = false;
+      if (store.items('hate').length === 0 && activeTab === 'hate') {
+        activeTab = ['all', 'reports', 'reviews'].find((t) => store.items(t).length > 0) || 'hate';
       }
-      return;
     }
-    const items = activeTab === 'hate' ? hateItems : visualItems;
-
-    if (items.length === 0) {
-      const p = document.createElement('p');
-      p.className = 'flagged-empty';
-      p.textContent = activeTab === 'hate'
-        ? `No hate speech or hate symbols need inspection on "${activeCanvasTitle || `Canvas #${activeCanvasId}`}".`
-        : `No explicit visual drawings flagged on "${activeCanvasTitle || `Canvas #${activeCanvasId}`}".`;
-      listEl.appendChild(p);
-      return;
-    }
-
-    for (const item of items) listEl.appendChild(flaggedCard(item));
+    renderTabs();
+    renderList();
   }
 
-  async function act(path, body, onDone) {
-    const res = await apiJson(`${portalBase}${path}`, 'POST', body);
-    if (!res.ok && res.status !== 409) return false; // 409: another moderator was faster
-    if (onDone) onDone(res.data);
-    await refresh();
-    return true;
-  }
-
-  function flaggedCard(item) {
-    const canvasId = item.canvasId || activeCanvasId;
-    const actions = [{
-      label: 'Mark Safe',
-      busy: 'Saving…',
-      title: 'Mark this drawing safe permanently (persists across rescans)',
-      run: () => act('/api/strokes/mark-safe', { canvasId, ids: item.strokeIds }, (data) => {
-        if (opts.onMarkedSafe) opts.onMarkedSafe(data?.safeIds || item.strokeIds);
-      }),
-    }];
-    if (canDelete) {
-      actions.push({
-        label: 'Delete',
-        busy: 'Deleting…',
-        danger: true,
-        run: () => act('/api/strokes/remove', { ids: item.strokeIds }, (data) => {
-          if (opts.onDeleted) opts.onDeleted(data?.removed || item.strokeIds);
-        }),
-      });
+  function cardFor(item) {
+    const action = (label, name, extra = {}) => ({
+      label,
+      busy: name === 'delete' ? 'Deleting…' : 'Saving…',
+      ...extra,
+      async run() {
+        const card = cards.get(itemKey(item));
+        if (card) card.node.dataset.acted = '1';
+        const res = await store.act(name, item);
+        if (card) delete card.node.dataset.acted;
+        return res.ok || res.gone;
+      },
+    });
+    const actions = [];
+    if (item.reviewId) {
+      actions.push(action('Show Again', 'approve', { title: 'Make this drawing visible in Safe Mode' }));
+      actions.push(action('Keep Hidden', 'deny', { title: 'Safe Mode keeps hiding this drawing' }));
+    } else if (item.reportId) {
+      actions.push(action(item.hidden === 'all' ? 'Keep Hidden' : 'Hide', 'hide', { title: 'Safe Mode hides this drawing' }));
+      actions.push(action('Dismiss', 'dismiss', { title: 'Nothing wrong with it. The report goes away.' }));
+    } else {
+      actions.push(action('Mark Safe', 'safe', { title: 'Mark this drawing safe permanently (persists across rescans)' }));
     }
-    return buildCard(item, { portalBase, canvasId: activeCanvasId, onJump: opts.onJump, actions });
-  }
-
-  function reviewCard(item) {
-    const answer = (decision) => () => act(`/api/reviews/${item.reviewId}`, { decision });
+    if (canDelete && !item.reviewId) actions.push(action('Delete', 'delete', { danger: true }));
     return buildCard(item, {
       portalBase,
-      canvasId: activeCanvasId,
+      canvasId: store.canvasId,
       onJump: opts.onJump,
-      note: 'The artist asks for a second look.',
-      actions: [
-        { label: 'Show Again', busy: 'Saving…', title: 'Make this drawing visible in Safe Mode', run: answer('approve') },
-        { label: 'Keep Hidden', busy: 'Saving…', title: 'Safe Mode keeps hiding this drawing', run: answer('deny') },
-      ],
+      note: item.reviewId || item.reportId ? describeItem(item) : '',
+      notes: item.notes,
+      actions,
     });
   }
 
-  async function refresh() {
-    if (!activeCanvasId) {
-      report = null;
-      renderList();
-      return;
-    }
-    loading = true;
-    renderList();
-    const base = `${portalBase}/api/canvases/${activeCanvasId}`;
-    const [res, asked] = await Promise.all([apiJson(`${base}/flagged`), apiJson(`${base}/reviews`)]);
-    loading = false;
-    reviews = asked.ok && asked.data ? asked.data.reviews : [];
-    if (res.ok && res.data) {
-      report = res.data;
-      // Default to All Flagged if there are 0 hate symbols so reviewers immediately see active items
-      if (report.hateCount === 0 && report.totalCount > 0 && activeTab === 'hate' && !opts.keepHateTab) {
-        activeTab = 'all';
-      }
-    } else {
-      report = null;
-    }
-    renderList();
-  }
-
-  hateTab.addEventListener('click', () => {
-    activeTab = 'hate';
-    renderList();
+  store.onChange(render);
+  refreshBtn.addEventListener('click', async () => {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = 'Scanning…';
+    await store.refresh();
+    refreshBtn.disabled = false;
+    refreshBtn.textContent = 'Rescan';
   });
-
-  allTab.addEventListener('click', () => {
-    activeTab = 'all';
-    renderList();
-  });
-
-  reviewTab.addEventListener('click', () => {
-    activeTab = 'reviews';
-    renderList();
-  });
-
-  refreshBtn.addEventListener('click', () => refresh());
-
-  // New requests show up without a reload.
-  setInterval(async () => {
-    if (!activeCanvasId || loading || document.hidden) return;
-    const id = activeCanvasId;
-    const asked = await apiJson(`${portalBase}/api/canvases/${id}/reviews`).catch(() => null);
-    if (!asked || !asked.ok || id !== activeCanvasId) return;
-    const before = reviews.map((x) => x.reviewId).join();
-    reviews = asked.data.reviews;
-    if (before !== reviews.map((x) => x.reviewId).join()) renderList();
-  }, 30_000);
+  setInterval(() => {
+    if (store.status !== 'none' && !document.hidden) store.refresh({ flagged: store.status !== 'ready' });
+  }, POLL_MS);
+  render();
 
   return {
+    store,
     setCanvas(id, title = '') {
-      activeCanvasId = id;
-      activeCanvasTitle = title;
-      refresh();
+      canvasTitle = title;
+      if (id !== store.canvasId) fresh = true;
+      store.setCanvas(id);
     },
-    refresh,
+    refresh: () => store.refresh(),
   };
 }

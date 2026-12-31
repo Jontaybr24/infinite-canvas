@@ -12,6 +12,10 @@ export const Z_SLICE_OCTAVES = 0.18; // smallest width step between Z-axis slice
 export const Z_SLICE_MIN_MS = 260;
 const Z_DIVE_RATE_OCTAVES_PER_SEC = 1.1;
 
+// Two fingers on a trackpad move the canvas; they give small steps or sideways ones. A mouse wheel zooms.
+export const isTrackpadPan = (e) => !e.ctrlKey && e.deltaMode === 0
+  && (Math.abs(e.deltaX) > 0 || (Math.abs(e.deltaY) < 40 && Math.abs(e.deltaY) !== 0 && !Number.isInteger(e.deltaY / 100)));
+
 export function shouldSliceZStroke(startZoom, curZoom, elapsedMs, stepOctaves = Z_SLICE_OCTAVES, minMs = Z_SLICE_MIN_MS) {
   if (!(startZoom > 0) || !(curZoom > 0)) return false;
   if (elapsedMs < minMs) return false;
@@ -234,11 +238,16 @@ export function createInput(canvasEl, camera, renderer, opts) {
     zDiveRaf = requestAnimationFrame(step);
   }
 
-  // Zooming out further than the canvas goes leaves it. Never in the middle of a stroke.
+  // Zooming out further than the canvas goes leaves it, after a warning. Never in the middle of a stroke.
   function leftByZoomingOut(factor) {
     if (!opts.onZoomOutPastEnd || factor >= 1 || mode === 'draw' || camera.zoom > ZOOM_MIN * 1.002) return false;
-    opts.onZoomOutPastEnd();
-    return true;
+    opts.onZoomOutPastEnd(factor); // only warns at first, so everything else goes on
+    return isLiftedNow();
+  }
+
+  function startPinch() {
+    const [p1, p2] = Array.from(pointers.values());
+    pinchState = { cx: (p1.x + p2.x) * 0.5, cy: (p1.y + p2.y) * 0.5, dist: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)) };
   }
 
   function onPointerDown(e) {
@@ -266,13 +275,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
         pickPointerId = null;
         if (opts.onPickCancel) opts.onPickCancel();
       }
-      const [p1, p2] = Array.from(pointers.values());
       mode = 'pinch';
-      pinchState = {
-        cx: (p1.x + p2.x) * 0.5,
-        cy: (p1.y + p2.y) * 0.5,
-        dist: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
-      };
+      startPinch();
       updateCursor();
       return;
     }
@@ -446,6 +450,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else if (mode === 'pinch' && pointers.size < 2) {
       mode = 'idle';
       pinchState = null;
+    } else if (mode === 'pinch') {
+      startPinch(); // of three fingers another two may be left
     } else if (mode === 'pan' && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
@@ -469,6 +475,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else if (mode === 'pinch' && pointers.size < 2) {
       mode = 'idle';
       pinchState = null;
+    } else if (mode === 'pinch') {
+      startPinch(); // of three fingers another two may be left
     } else if (mode === 'pan' && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
@@ -484,17 +492,13 @@ export function createInput(canvasEl, camera, renderer, opts) {
     const sy = e.clientY - rect.top;
     const { vw, vh } = renderer.size;
 
-    // Trackpad pinch sets ctrlKey; trackpad pan has smooth pixel deltas or horizontal delta.
-    const isTrackpadPan = !e.ctrlKey && e.deltaMode === 0
-      && (Math.abs(e.deltaX) > 0 || (Math.abs(e.deltaY) < 40 && Math.abs(e.deltaY) !== 0 && !Number.isInteger(e.deltaY / 100)));
-
-    if (isTrackpadPan) {
+    if (isTrackpadPan(e)) {
       camera.panByScreen(-e.deltaX, -e.deltaY);
       renderer.scheduleDraw(true);
       updateCursor();
       if (opts.onCameraChange) opts.onCameraChange();
     } else if (e.ctrlKey) {
-      // Trackpad pinch: 1:1 instant response
+      // Trackpad pinch sets ctrlKey: 1:1 instant response
       const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
       if (leftByZoomingOut(Math.exp(-dy * 0.01))) return;
       camera.zoomAtScreen(Math.exp(-dy * 0.01), sx, sy, vw, vh);
@@ -537,7 +541,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     const k = e.key.toLowerCase();
     if (isLiftedNow()) return;
-    if (k === 't' && opts.onSpin) { e.preventDefault(); opts.onSpin(); return; }
+    if (k === 't' && opts.onFree) { e.preventDefault(); opts.onFree(); return; }
     if (k === 'o' && opts.onAllShapes) { e.preventDefault(); opts.onAllShapes(); return; }
     if (k === 'b' && opts.onToggleBrushes) { e.preventDefault(); opts.onToggleBrushes(); }
     else if (k === '[' && opts.onStepSize) { e.preventDefault(); opts.onStepSize(-1); }
@@ -550,6 +554,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     else if (k === 'escape' && pickerMode) { e.preventDefault(); setPickerMode(false); }
     else if (k === '0') {
       e.preventDefault();
+      if (opts.onOrigin && opts.onOrigin()) return;
       camera.home();
       renderer.scheduleDraw(true);
       updateCursor();

@@ -1,6 +1,7 @@
 // Every sheet that is in use, held in memory: which strokes a tile, a view or a face shows, and the
 // finished answers. Adding, removing and hiding strokes change it in place; nothing is ever rebuilt.
 
+import { createOuterLayers } from './outer.js';
 import { flagCodeFromRow } from './safety.js';
 import { LOD_MAX_SCREEN_PX } from './stroke-lod.js';
 import { findEchoes } from './echoes.js';
@@ -58,6 +59,7 @@ export function createSpatialManager(db, stmts) {
   let strokesHeld = 0;
   let totalBuilds = 0;
   const buildsByCanvas = new Map();
+  const outer = createOuterLayers(db);
   let stopped = false;
 
   function drop(id) {
@@ -179,6 +181,7 @@ export function createSpatialManager(db, stmts) {
   }
 
   function onAddStroke(canvasId, stroke, bbox, sheet) {
+    outer.note(canvasId, stroke);
     forgetAnswers(canvasId, bbox);
     const p = packs.get(canvasId);
     if (!p) return; // a sheet being loaded reads the new stroke from the database
@@ -222,12 +225,14 @@ export function createSpatialManager(db, stmts) {
   }
 
   function onRemoveStrokes(canvasId, ids, bboxes, sheet) {
+    outer.changed(canvasId, ids);
     if (bboxes && bboxes.length > 0) for (const b of bboxes) forgetAnswers(canvasId, b);
     else forgetAnswers(canvasId, null);
     setRemoved(canvasId, ids, 1, sheet);
   }
 
   function onRestoreStrokes(canvasId, items, sheet) {
+    outer.changed(canvasId, items.map((it) => it.stroke.id));
     forgetAnswers(canvasId, null);
     setRemoved(canvasId, items.map((it) => it.stroke.id), 0, sheet, new Map(items.map((it) => [it.stroke.id, it.stroke.f])));
     if (!sheet) drop(canvasId);
@@ -235,6 +240,7 @@ export function createSpatialManager(db, stmts) {
 
   function onFlagsUpdated(canvasId, changes, newRev) {
     if (!changes || changes.length === 0) return;
+    outer.changed(canvasId, changes.map((c) => c.id));
     const p = packs.get(canvasId);
     for (const c of changes) {
       if (c.bbox) forgetAnswers(canvasId, c.bbox);
@@ -517,8 +523,10 @@ export function createSpatialManager(db, stmts) {
     getStats: () => ({
       totalBuilds, indexedSheets: packs.size, indexedStrokes: strokesHeld, buildsFor: (cid) => buildsByCanvas.get(cid) || 0,
     }),
+    outer,
     clear() {
       stopped = true;
+      outer.stop();
       packs.clear();
       answers.clear();
       answerBytes = 0;

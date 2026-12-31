@@ -120,6 +120,14 @@ export function createAccountHud(navEl, opts = {}) {
       box.className = 'account-links';
       box.setAttribute('aria-label', 'Pages');
       box.append(...links);
+      if (opts.onReport) {
+        const report = document.createElement('button');
+        report.type = 'button';
+        report.className = 'account-link';
+        report.textContent = 'Report a Drawing';
+        report.addEventListener('click', () => { close(); opts.onReport(); });
+        box.append(report);
+      }
       pop.append(box);
     }
     if (staff) pop.append(staffBox());
