@@ -28,7 +28,8 @@ src/reports.js            dashboard numbers and the contributors list, worked ou
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
-src/moderation-api.js     mark-safe, mark-nsfw, whole drawing and review routes shared by both portals
+src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
+src/moderation-api.js     mark-safe, mark-nsfw, whole drawing, review and report routes shared by both portals
 src/flagged.js            per-sheet cached server-flag review feed for Master & Moderator portals
 src/stats.js              cached anonymous drawing analytics (Ink Over Time, live unique painters, returning sessions)
 src/contributors.js       smart spatial+scale+time drawing grouping & anonymous/named contributor attribution
@@ -79,6 +80,7 @@ public/js/depth-glints.js breathing depth glints + HUD jump pill
 public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
 public/js/nsfw-filter.js  cluster orchestration: words first (so only the word is hidden), then shapes per artist
 public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask for Review, the answer
+public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
 public/js/nsfw-gore.js    splattered blood
@@ -104,7 +106,8 @@ public/shared/space-math.js   where a 3D stroke sits: its view, plane and depths
 public/shared/background.js   DONE and tested. Do not change its look or its tests.
 public/shared/brushes/    index.js (list + metadata), one file per brush family
 admin/                    outside public/: master-init.html, mod-invite.html, index.html, mod.html, canvas.html, admin.js, mod.js,
-                          moderate.js, mod-hit.js, flagged-panel.js, review-cards.js, stats-panel.js, posts-panel.js, admin.css
+                          moderate.js, mod-hit.js, flagged-panel.js, review-cards.js, review-list.js (lists and answers, no DOM),
+                          inspect-bar.js (bar over the canvas for the drawing under review), stats-panel.js, posts-panel.js, admin.css
 test/*.test.js
 scripts/backup.js         WAL-safe SQLite backup script
 scripts/forget-master-name.js  opens /master/init again when the owner forgot their username
@@ -157,6 +160,11 @@ user_bookmarks(id INTEGER PK, user_id REFERENCES users(id), label, canvas_id NUL
 strokes_space(id PK, view JSON, cx, cy, cz, radius) + strokes_space_rt (3D R*Tree): place of a 3D brush stroke
 flag_reviews(id INTEGER PK, root_id, canvas_id, painter_key, stroke_ids, state 'pending'|'approved'|'denied'|'gone',
              created_at, decided_at NULL, decided_by NULL, seen_at NULL)
+drawing_reports(id INTEGER PK, root_id, canvas_id, state 'pending'|'dismissed'|'hidden'|'gone', created_at,
+                decided_at NULL, decided_by NULL)
+drawing_report_marks(stroke_id, report_id, PK both)
+drawing_report_people(report_id, person, reason, note, created_at, PK report_id + person)
+                -- person = keyed hash that matches nothing else; deleted as soon as the report is answered
 app_meta(key PK, value)
 ```
 `seq` is the stroke id. At most ONE canvas is open, enforced by a partial unique index. WAL mode.
@@ -184,6 +192,13 @@ decision: poop, weapons, BS, WTF, damn, crap, hell. A word over a drawing hides 
 order of drawing).
 Artists in Safe Mode are told when their own drawing is hidden and may ask for a review; any moderator can answer
 (Show Again / Keep Hidden). Moderators can hide a drawing themselves (Mark NSFW); rescans never undo a moderator's choice.
+Anybody, signed in or not, can report a drawing. The server finds the whole drawing of the tapped mark itself. A report
+hides nothing, says nothing about the artist, and joins an open report that shares a mark with it (one report, a count of
+people). Moderators answer Hide (same path as Mark NSFW) or Dismiss. Marks judged that way do not come back; the drawing
+can be reported again once it holds a mark no moderator has judged. If a report grew while a moderator looked at it, the
+answer is refused (409, reason `grown`) until they have seen the new marks.
+Moderation lists change card by card and never reload from scratch, so the page keeps its place. "Inspect" links carry
+`&review=ID`, `&report=ID` or `&flag=<first stroke id>`; the canvas page opens the inspect bar for it.
 Strokes under 1.5 px wide on screen are drawn as plain lines.
 Closed canvases: tiles get a versioned ETag (`W/"c<id>-v2-r<rev>-..."`) including canvas `rev` (bumped on every
 removal, restore, or flag change), so moderation and format upgrades take effect immediately.
@@ -199,6 +214,7 @@ removal, restore, or flag change), so moderation and format upgrades take effect
 | Session per day | 600 strokes, 300 KB (0.6% of a canvas) |
 | IP per day | 3x the session limits, own ink tank also 3x (stops clearing cookies) |
 | Rate | 4 strokes/s, burst 10; request body 16 KB (public), 512 KB (signed-in moderation writes) |
+| Reports | 10 per visitor, 30 per IP, refilling over an hour; 20 waiting per visitor; note 200 characters |
 | SSE | 10 connections per IP, 2,000 total |
 
 A full tank paints roughly three quarters of one 1080p screen at zoom 1, so nobody can cover the canvas.
@@ -276,6 +292,8 @@ GET  /api/canvases/:id/tiles/:z/:x/:y    {rev, strokes:[...], echoes:[...], comp
 POST /api/canvases/:id/strokes           -> 201 {stroke, me} | 400 | 409 closed | 413 | 429 {reason, retryAfter, me} (supports face?)
 GET  /api/canvases/:id/my-hidden         the caller's own hidden drawings and review answers
 POST /api/canvases/:id/my-hidden/review {ids} | /my-hidden/seen
+GET  /api/strokes/:id/outline            the frame around the whole drawing of one mark {canvasId, solid, face, x, y, z, bbox, view?}
+POST /api/reports {strokeId, reason: nudity|hate|gore|harassment|other, note?}   -> 201 {ok} | 400 | 403 | 404 | 429
 DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces)
 GET  /api/canvases/:id/dives?solid=      Z-Axis strokes of one shape, joined from their slices
 GET  /api/canvases/:sheetId/space?x=&y=&z=&dist=   3D marks near a point; with face=&x=&y=&r= those seen on that face
@@ -301,6 +319,7 @@ POST /master/api/strokes/remove | restore | mark-safe | mark-nsfw  (and /mod/api
 ```
 GET  /master/api/strokes/:id/drawing     every mark of the same drawing by the same artist (and /mod/...)
 GET  /master/api/canvases/:id/reviews | POST /master/api/reviews/:id {decision:'approve'|'deny'}  (and /mod/...)
+GET  /master/api/canvases/:id/reports | POST /master/api/reports/:id {decision:'hide'|'dismiss', marks?}  (and /mod/...)
 Public answers never include session_id or ip_key. JSON POSTs need `Content-Type: application/json`. Headers: CSP `default-src 'self'` (no inline
 script), nosniff, `frame-ancestors 'none'`. Static serving must be safe against path traversal.
 

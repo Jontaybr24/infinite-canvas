@@ -28,6 +28,8 @@ const MOD_ALLOWED_ASSETS = new Set([
   'moderate.js',
   'flagged-panel.js',
   'review-cards.js',
+  'review-list.js',
+  'inspect-bar.js',
   'stats-panel.js',
 ]);
 
