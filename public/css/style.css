@@ -2057,3 +2057,49 @@ body.reporting .stage { cursor: pointer !important; }
 .report-radio:focus-visible + span, .report-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .report-note { flex: none; min-height: 44px; font-size: 16px; }
 /* === end of Report a Drawing === */
+
+/* === Claimed spaces (js/claim-mode.js, js/claim-panel.js) === */
+body.claiming .volume-box { display: none; }
+body.claiming .stage { cursor: grab !important; }
+body.claiming .stage:active { cursor: grabbing !important; }
+.claim-dock { max-width: min(600px, calc(100vw - 16px)); padding: 10px 10px 10px 16px; }
+.claim-state { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; }
+.claim-state::before { content: ''; flex: none; width: 12px; height: 12px; border-radius: 50%; background: #64748b; }
+.claim-dock[data-kind="free"] .claim-state::before { background: #16a34a; }
+.claim-dock[data-kind="taken"] .claim-state::before { background: #e11d48; }
+.claim-help { flex: 1 1 100%; margin: 0; font-size: 12.5px; opacity: 0.75; }
+.claim-sizes { display: flex; gap: 4px; }
+.claim-size { min-width: 44px; padding: 0 8px; }
+.claim-dock .report-buttons { order: 0; flex-wrap: wrap; }
+.claim-panel {
+  position: fixed; right: 12px; top: calc(var(--hud-top-h, 64px) + 8px); z-index: 42; width: min(340px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--hud-top-h, 64px) - var(--hud-bottom-h, 72px) - 24px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 18px; font-size: 14px;
+}
+.claim-head { display: flex; align-items: center; gap: 8px; }
+.claim-head strong { flex: 1; font-size: 16px; }
+.claim-x { min-width: 44px; font-size: 18px; }
+.claim-look, .claim-people { display: flex; flex-direction: column; gap: 8px; }
+.claim-kinds { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.claim-kinds .report-btn { padding: 0 4px; }
+.claim-colors { display: flex; flex-wrap: wrap; gap: 6px; }
+.claim-colors .report-btn { min-width: 44px; padding: 0; font-size: 18px; }
+.claim-color { appearance: none; width: 44px; height: 44px; padding: 3px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.5); background: none; cursor: pointer; }
+.claim-color::-webkit-color-swatch-wrapper { padding: 0; }
+.claim-color::-webkit-color-swatch { border: 0; border-radius: 8px; }
+.claim-color:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.claim-person { display: flex; align-items: center; gap: 8px; }
+.claim-person span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.claim-person .report-btn { min-width: 44px; padding: 0; }
+.claim-panel .account-inline-form { display: flex; gap: 6px; }
+.claim-panel .account-inp { flex: 1; min-width: 0; min-height: 44px; font-size: 16px; }
+.claim-give { border-color: rgba(244, 63, 94, 0.4); }
+@media (max-width: 640px) {
+  .claim-dock { width: calc(100vw - 16px); max-width: none; }
+  .claim-dock .report-buttons { width: 100%; }
+  .claim-dock .report-buttons .report-btn { flex: 1; padding: 0 8px; }
+  .claim-sizes { width: 100%; }
+  .claim-size { flex: 1; }
+  .claim-panel { right: 8px; left: 8px; top: auto; bottom: 8px; width: auto; max-height: 44dvh; } /* the upper part of the space stays in sight */
+}
+/* === end of Claimed spaces === */

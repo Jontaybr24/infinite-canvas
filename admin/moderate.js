@@ -2,6 +2,7 @@
 
 import { createFlaggedPanel } from './flagged-panel.js';
 import { createInspectBar } from './inspect-bar.js';
+import { createSpacesPanel } from './spaces-panel.js';
 import { findHitsAt, findStrokesInBox, traceStrokeHighlight } from './mod-hit.js';
 
 const PORTAL_BASE = window.location.pathname.startsWith('/mod')
@@ -575,6 +576,11 @@ function attachModeration(viewer) {
         flaggedBtn.classList.toggle('has-hate', hateCount > 0);
       },
     });
+    const spaces = createSpacesPanel({
+      btn: document.getElementById('mod-spaces-btn'), drawer: document.getElementById('mod-spaces-drawer'),
+      body: document.getElementById('mod-spaces-body'), closeBtn: document.getElementById('mod-spaces-close'),
+      canvasId: canvas.id, base: PORTAL_BASE, api, onOpen: () => toggleDrawer(false),
+    });
     inspectBar = createInspectBar({ store: flaggedPanel.store, viewer, canDelete: IS_MASTER_PORTAL, bottomEl: modBar });
     flaggedPanel.setCanvas(canvas.id, canvas.title);
 
@@ -587,6 +593,7 @@ function attachModeration(viewer) {
       if (next) flaggedPanel.refresh();
     };
     flaggedBtn.addEventListener('click', () => {
+      spaces.close();
       toggleDrawer();
       flaggedBtn.blur();
     });

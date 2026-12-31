@@ -4,6 +4,8 @@ import { toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
 import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
 import { checkScheduledClose, formatRootCanvas, resolveRootId } from './canvases.js';
+import { padIn3D, padOf } from '../public/shared/claims.js';
+import { claimsFor } from './claims.js';
 import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
 import { attachViews, readSpacePart, saveSpacePart } from './space-strokes.js';
@@ -45,7 +47,7 @@ export function formatPublicStroke(row) {
 }
 
 // Writes a checked stroke into a sheet, in the middle of a transaction. The people in `who` must be known already.
-export function saveStroke(dbCtx, sheetId, who, parsed, { space, dive, at }) {
+export function saveStroke(dbCtx, sheetId, who, parsed, { space, dive, at, claims = [] }) {
   const { stmts } = dbCtx;
   const id = Number(stmts.insertStrokeWithAuthor.run(
     sheetId, who.sessionId, who.ipKey, who.painterKey, who.userId ?? null, who.authorName ?? null,
@@ -53,7 +55,7 @@ export function saveStroke(dbCtx, sheetId, who, parsed, { space, dive, at }) {
     parsed.ox, parsed.oy, parsed.q, parsed.ptsBytes, parsed.extent, parsed.bytes, parsed.ink, at,
   ).lastInsertRowid);
   stmts.insertStrokeRt.run(id, parsed.minx, parsed.maxx, parsed.miny, parsed.maxy, sheetId);
-  if (space) saveSpacePart(dbCtx, id, sheetId, space);
+  if (space) saveSpacePart(dbCtx, id, sheetId, space, parsed.q, claims);
   if (dive !== null) stmts.insertDive.run(id, sheetId, dive);
   return id;
 }
@@ -142,6 +144,15 @@ export function addStroke(dbCtx, opts) {
       };
     }
 
+    const claims = claimsFor(dbCtx).touchedBy(root.id, faceKeyStr, space
+      ? { xyz: space.xyz, pad: padIn3D(parsed) }
+      : { points: parsed.points, pad: padOf(parsed), box: parsed });
+    const closedClaim = claims.find((c) => !claimsFor(dbCtx).isMember(c, userId));
+    if (closedClaim) {
+      const error = closedClaim.owner ? `This is ${closedClaim.owner}'s space. Only people they invite can draw here.` : 'Nobody can draw in this space.';
+      return { ok: false, status: 403, reason: 'claimed', error, scheduledClosed };
+    }
+
     let budgetPlan = null;
     if (!isMaster) {
       const evalRes = evaluateBudget(
@@ -213,7 +224,7 @@ export function addStroke(dbCtx, opts) {
 
     dbCtx.stmts.addPeople.run(sessionId, ipKey, painterKey || sessionId);
     const who = { sessionId, ipKey, painterKey: painterKey || sessionId, userId, authorName };
-    const strokeId = saveStroke(dbCtx, sheet.id, who, parsed, { space, dive, at: nowMs });
+    const strokeId = saveStroke(dbCtx, sheet.id, who, parsed, { space, dive, at: nowMs, claims });
     dbCtx.stmts.addCanvasBytes.run(parsed.bytes, sheet.id);
     dbCtx.stmts.addRootTotals.run(parsed.bytes, 1, root.id);
 
@@ -309,7 +320,7 @@ export function faceSnapBytes(dbCtx, canvas, cx, cy, span, { px, maxStrokes, min
   return dbCtx.spatial.faceBytes(canvas, area, minPx / zoom, maxStrokes, zoom * 1.5);
 }
 
-function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, limits }) {
+function undoStrokeTx(dbCtx, { strokeId, sessionId, ipKey, userId = null, isMaster = false, nowMs, limits }) {
   const scheduledClosed = checkScheduledClose(dbCtx, nowMs, limits);
   return dbCtx.tx(() => {
     const row = dbCtx.stmts.getStrokeWithBbox.get(strokeId);
@@ -317,14 +328,14 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, lim
       return { ok: false, status: 404, error: 'Stroke not found', scheduledClosed };
     }
     const who = dbCtx.stmts.getStrokePeople.get(row.id);
-    if (who.session !== sessionId) {
-      return { ok: false, status: 403, error: 'Not your stroke', scheduledClosed };
-    }
-    if (nowMs - row.created_at > limits.UNDO_WINDOW_MS) {
-      return { ok: false, status: 403, error: 'Undo window expired', scheduledClosed };
-    }
     const sheet = dbCtx.stmts.getCanvasById.get(row.canvas_id);
     const rootId = sheet && sheet.parent_id != null ? sheet.parent_id : row.canvas_id;
+    const isOwn = who.session === sessionId;
+    const inTime = nowMs - row.created_at <= limits.UNDO_WINDOW_MS;
+    // In a claimed space its people erase everything, however old it is
+    if (!(isOwn && inTime) && !claimsFor(dbCtx).touchedByRow(rootId, sheet.face, row).some((c) => claimsFor(dbCtx).isMember(c, userId))) {
+      return { ok: false, status: 403, error: isOwn ? 'Undo window expired' : 'Not your stroke', scheduledClosed };
+    }
     const root = dbCtx.stmts.getCanvasById.get(rootId);
     if (!sheet || !root || root.state !== 'open') {
       return { ok: false, status: 409, reason: 'closed', error: 'Canvas is closed', scheduledClosed };
@@ -335,11 +346,11 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, lim
     }
     dbCtx.stmts.subCanvasBytes.run(row.bytes, 1, sheet.id);
     dbCtx.stmts.subRootTotals.run(row.bytes, 1, rootId);
-    refundBudgetInk(dbCtx, sessionId, who.ip, row.ink, nowMs, limits);
+    if (isOwn && inTime) refundBudgetInk(dbCtx, sessionId, who.ip, row.ink, nowMs, limits);
     const updatedSheet = dbCtx.stmts.getCanvasById.get(sheet.id);
     const updatedRoot = dbCtx.stmts.getCanvasById.get(rootId);
     const updatedCanvas = formatRootCanvas(dbCtx, updatedRoot, nowMs, limits);
-    const me = getBudgetSnapshot(dbCtx, sessionId, who.ip, nowMs, isMaster, limits);
+    const me = getBudgetSnapshot(dbCtx, sessionId, isOwn ? who.ip : ipKey ?? who.ip, nowMs, isMaster, limits);
     return {
       ok: true,
       id: row.id,

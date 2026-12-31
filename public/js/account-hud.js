@@ -86,7 +86,7 @@ export function createAccountHud(navEl, opts = {}) {
     const next = encodeURIComponent(window.location.pathname + window.location.search);
     const hint = document.createElement('p');
     hint.className = 'account-empty';
-    hint.textContent = 'Drawing works without an account. Sign in to keep bookmarks and put your name on your art.';
+    hint.textContent = 'Drawing works without an account. Sign in to claim a space of your own, keep bookmarks and put your name on your art.';
     box.append(menuLink('Sign In', `/login?next=${next}`, 'primary'), hint);
     return box;
   }
@@ -120,6 +120,15 @@ export function createAccountHud(navEl, opts = {}) {
       box.className = 'account-links';
       box.setAttribute('aria-label', 'Pages');
       box.append(...links);
+      const spaceLabel = opts.spaceLabel ? opts.spaceLabel() : '';
+      if (spaceLabel) {
+        const space = document.createElement('button');
+        space.type = 'button';
+        space.className = 'account-link';
+        space.textContent = spaceLabel;
+        space.addEventListener('click', () => { close(); opts.onSpace(); });
+        box.append(space);
+      }
       if (opts.onReport) {
         const report = document.createElement('button');
         report.type = 'button';

@@ -4,8 +4,9 @@
 // moderation all work with them. Nothing is stored twice: the picture is worked out from the 3D mark.
 
 import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
+import { boxOf, boxesMeet, castOffset, claimPoly, claimsAround, lineTouches, padIn3D, padOf } from '../shared/claims.js';
 import { decodePoints, fromBase64, measurePoints } from '../shared/codec.js';
-import { faceKey, parseSpaceKey } from '../shared/solids.js';
+import { parseSpaceKey, sheetKey } from '../shared/solids.js';
 import { FACE_UNIT, getShape } from '../shared/space-layout.js';
 import { placeInSpace, readDepths } from '../shared/space-math.js';
 import { fetchFaceCast } from './net.js';
@@ -16,11 +17,12 @@ const MAX_MARKS = 3000;
 const FEW = 6; // so many new strokes are painted one by one, more of them together
 const pause = () => new Promise((r) => { setTimeout(r, 0); });
 
+
+const dot = (a, x, y, z) => a[0] * x + a[1] * y + a[2] * z;
+
 // The same mark is another stroke on every face. The fraction keeps its place in time among the others.
 export const castId = (id, face) => id + (face + 1) / 32;
 export const sourceId = (id) => Math.floor(id);
-
-const dot = (a, x, y, z) => a[0] * x + a[1] * y + a[2] * z;
 
 function asStroke(src, face, pts) {
   const width = src.width;
@@ -32,11 +34,12 @@ function asStroke(src, face, pts) {
 }
 
 // A mark of the 3D brush as it is seen through a face.
-export function castMark(raw, face) {
+export function castMark(raw, face, solid) {
   const pts = decodePoints(fromBase64(raw.pts), raw.ox, raw.oy, raw.q);
   const { xyz } = placeInSpace(pts, raw.view, readDepths(raw.view, raw.q, pts.length));
+  const [dx, dy] = castOffset(solid, face.index, raw.view.a);
   return asStroke(raw, face, pts.map(({ p }, i) => ({
-    x: dot(face.U, xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]), y: dot(face.V, xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]), p,
+    x: dx + dot(face.U, xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]), y: dy + dot(face.V, xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]), p,
   })));
 }
 
@@ -52,7 +55,17 @@ export function castDive(line, shape, face) {
   return asStroke({ ...line, width: line.width * FACE_UNIT }, face, pts);
 }
 
-export function createFaceCast({ solidState, dives, tiles, onChange, load = fetchFaceCast }) {
+// A claimed space shows what lies in its own body, but nothing that only passes in front of it or behind it.
+export function isCovered(stroke, raw, face, claims) {
+  const over = claims.filter((c) => boxesMeet(boxOf(c), stroke._bbox) && lineTouches(stroke._pts, padOf(stroke), claimPoly(c, face.index)));
+  if (over.length === 0) return false;
+  if (!raw.view) return true; // Z-Axis lines belong to their own face
+  const pts = decodePoints(fromBase64(raw.pts), raw.ox, raw.oy, raw.q);
+  const { xyz } = placeInSpace(pts, raw.view, readDepths(raw.view, raw.q, pts.length));
+  return claimsAround(over, xyz, padIn3D(raw)).length < over.length;
+}
+
+export function createFaceCast({ solidState, dives, tiles, onChange, claims = null, load = fetchFaceCast }) {
   let key = null; // the face the list is for
   let shape = null;
   let face = null;
@@ -67,6 +80,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, load = fetc
   let made = new Map(); // everything worked out for this face so far
   let lines = null;
   let running = 0;
+  let covered = new Map(); // cast id -> is it hidden by a claimed space? Until the spaces change
 
   // Brings the strokes on the face in line with the marks and lines that are known now.
   async function refresh() {
@@ -78,25 +92,34 @@ export function createFaceCast({ solidState, dives, tiles, onChange, load = fetc
     const flags = [];
     const keep = async (src, make) => {
       const id = castId(src.id, at.index);
+      const anchor = String(src.view?.a ?? '');
       let s = made.get(id);
-      if (!s) {
+      if (!s || s._anchor !== anchor) {
         try { s = make(); } catch { return; /* damaged stroke */ }
+        s._anchor = anchor;
         made.set(id, s);
+        covered.delete(id);
+      }
+      if (taken.length > 0) {
+        if (!covered.has(id)) covered.set(id, isCovered(s, src, at, taken));
+        if (covered.get(id)) return;
       }
       next.set(id, s);
-      if (!list.has(id)) fresh.push(s);
-      if (s.f !== (src.f || 0)) { if (list.has(id)) flags.push({ id, f: src.f || 0 }); else s.f = src.f || 0; }
+      const shown = list.get(id) === s;
+      if (!shown) fresh.push(s);
+      if (s.f !== (src.f || 0)) { if (shown) flags.push({ id, f: src.f || 0 }); else s.f = src.f || 0; }
       if (performance.now() - since > SLICE_MS) { await pause(); since = performance.now(); }
     };
     const own = shape;
+    const taken = claims ? claims.on(own.name) : [];
     const from = lines;
-    for (const raw of [...marks.values()]) { await keep(raw, () => castMark(raw, at)); if (run !== running) return; }
+    for (const raw of [...marks.values()]) { await keep(raw, () => castMark(raw, at, own.name)); if (run !== running) return; }
     for (const line of from || []) {
       if (line.face !== at.index) await keep(line, () => castDive(line, own, at));
       if (run !== running) return;
     }
-    const gone = [...list.keys()].filter((id) => !next.has(id));
-    for (const id of gone) made.delete(id);
+    const gone = [...list].filter(([id, s]) => next.get(id) !== s).map(([id]) => id); // or shown at another place now
+    for (const id of gone) if (!next.has(id) && !covered.get(id)) made.delete(id);
     list = next;
     for (const { id, f } of flags) next.get(id).f = f; // only now: a newer run may have taken over
     if (gone.length) tiles.applyRemove(gone, null);
@@ -139,7 +162,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, load = fetc
     else if (type === 'flags') for (const u of p.updates) { const raw = marks.get(u.id); if (raw) marks.set(u.id, { ...raw, f: u.f || 0 }); }
   }
 
-  const blankOf = (solid, index) => (solidState.rootId == null ? null : `blank:${solidState.rootId}:${solid === 'flat' ? 'flat' : faceKey(solid, index)}`);
+  const blankOf = (solid, index) => (solidState.rootId == null ? null : `blank:${solidState.rootId}:${solid === 'flat' ? 'flat' : sheetKey(solid, index)}`);
   const activeId = () => solidState.activeSheetId() ?? blankOf(solidState.solid, solidState.faceIndex);
 
   function changesLines(solid, type, p) {
@@ -161,7 +184,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, load = fetc
       if (solidState.rootId == null) return;
       if (nextKey !== key || nextSheet !== sheet) {
         if (nextSheet !== sheet) { marks = new Map(); all = false; }
-        if (nextKey !== key) { list = new Map(); made = new Map(); }
+        if (nextKey !== key) { list = new Map(); made = new Map(); covered = new Map(); }
         key = nextKey;
         sheet = nextSheet;
         shape = getShape(solid);
@@ -200,6 +223,8 @@ export function createFaceCast({ solidState, dives, tiles, onChange, load = fetc
       onChange();
     },
     reload() { region = ''; all = false; doubt = true; },
+    // Marks may have got another place on the faces, and others are covered now
+    claimsChanged() { if (shape) { covered = new Map(); loading = null; region = ''; all = false; doubt = true; refresh(); } },
     get size() { return list.size; },
   };
 }

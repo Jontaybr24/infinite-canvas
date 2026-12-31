@@ -12,7 +12,9 @@ import { initHudLayout } from './hud-layout.js';
 import { brushCursorDiameter, createBrushCursor } from './brush-cursor.js';
 import { createNavBar } from './nav-bar.js';
 import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
-import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
+import { connectEvents, deleteStroke, fetchClaims, fetchState, postStroke } from './net.js';
+import { createClaims } from './claims.js';
+import { SPACE_UNIT } from '../shared/space-math.js';
 import { createStrokeOutbox } from './stroke-outbox.js';
 
 let findEraserHitsFn = null;
@@ -45,7 +47,9 @@ const spaceHost = {
   zAxis: () => input.zAxisMode,
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   onStroke: (payload, line) => handleStrokeComplete(payload, line),
-  erase(id) { if (ownStrokeIds.has(id)) eraseOwnStrokeById(id); },
+  erase(id, mark) {
+    if (ownStrokeIds.has(id) || claims.mayEraseInAir(faceInFront().solid, mark.p3.map((v) => v * SPACE_UNIT), { brush: mark.brush, width: mark.width3D * SPACE_UNIT })) eraseOwnStrokeById(id);
+  },
   hover(sx, sy) {
     const s = toolbar.getState();
     if (sx == null || spaceHost.tool() !== 'draw') brushCursor.hide();
@@ -111,6 +115,7 @@ function ensureSolidController() {
         onLandFace(_faceIdx, announce) {
           syncActiveSheet(announce);
         },
+        claims,
         spaceHost,
       });
       solidCtrl.setNsfwFilterEnabled(nsfwCtl.isEnabled());
@@ -144,6 +149,24 @@ const solidState = createSolidState(initialSolid);
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
+const claims = createClaims({
+  solidState,
+  fetchClaims,
+  onChange(moved) {
+    renderer.scheduleDraw();
+    if (solidCtrl) solidCtrl.claimsChanged(moved);
+    if (claimPanel) claimPanel.sync();
+    updateAdaptiveContrast();
+  },
+});
+renderer.setClaims(claims);
+let claimPanel = null;
+let lastClaimToastAt = 0;
+function tellClaimed(claim) {
+  if (Date.now() - lastClaimToastAt < 2500) return;
+  lastClaimToastAt = Date.now();
+  showToast(claim.owner ? `This is ${claim.owner}'s space. Only people they invite can draw here.` : 'Nobody can draw in this space.', 3200);
+}
 
 initHudLayout();
 let nsfwCtl = null;
@@ -364,6 +387,7 @@ function updateAdaptiveContrast() {
   if (depthHud) depthHud.updateContrast(darkTopLeft);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
   if (accountHud) accountHud.updateContrast(darkTopRight);
+  if (claimPanel) claimPanel.setDark(darkTopRight);
 }
 
 renderer.setContrastHandler(updateAdaptiveContrast);
@@ -371,6 +395,7 @@ renderer.setContrastHandler(updateAdaptiveContrast);
 function applyCanvas(canvas) {
   const switched = !currentCanvas || !canvas || currentCanvas.id !== canvas.id;
   currentCanvas = canvas;
+  claims.load(canvas ? canvas.id : null);
   solidState.setRootCanvas(canvas);
   if (solidCtrl) solidCtrl.syncRootCanvas();
   if (switched) {
@@ -398,9 +423,15 @@ async function handleStrokeComplete(payload, line = 0) {
   const inSpace = Boolean(payload.view); // painted in the air by the 3D brush
   const face = inSpace ? payload.face : solidState.activeFaceKey();
   const marks = inSpace ? solidCtrl.spaceMarks : renderer;
+  const claim = claims.refuses(payload);
   const body = face ? { ...payload, face } : payload;
   const localId = `local-${localSeq++}`;
   marks.addOptimistic(localId, { id: -localSeq, ...payload });
+  if (claim) { // it fades away again
+    marks.rejectOptimistic(localId);
+    tellClaimed(claim);
+    return;
+  }
   if (hiddenNotice) hiddenNotice.postpone();
 
   const own = { id: null, at: Date.now(), sheetId: null, face, dive: payload.dive || line, localId, marks };
@@ -537,6 +568,51 @@ async function jumpToSpot({ solid, face, x, y, z }) {
   if (coordsHud) coordsHud.sync();
 }
 
+// Somebody who had to sign in first comes back with ?claim=1
+let wantsSpace = new URLSearchParams(window.location.search).has('claim');
+if (wantsSpace) {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('claim');
+  window.history.replaceState(null, '', url.pathname + url.search);
+}
+
+// "Claim a Space", or the settings of the one the person has
+async function openSpace() {
+  if (!currentCanvas || currentCanvas.state !== 'open') return;
+  if (!accountHud.getUser()) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('claim', '1');
+    window.location.href = `/login?next=${encodeURIComponent(url.pathname + url.search)}`;
+    return;
+  }
+  try {
+    if (claims.own) {
+      claimPanel = (await import('./claim-panel.js')).openClaimPanel({ claims, onGo: goToClaim, onToast: showToast });
+      updateAdaptiveContrast();
+      return;
+    }
+    const { startClaimMode } = await import('./claim-mode.js');
+    const lifted = solidCtrl && solidCtrl.isLifted;
+    startClaimMode({
+      stageEl, camera, renderer, solidState, claims, rootId: currentCanvas.id, onToast: showToast, jumpTo: jumpToSpot, hold: (on) => input.setHandMode(on),
+      place: lifted ? (solidCtrl.place.solid ? solidCtrl.place : { solid: solidState.solid, face: solidState.faceIndex }) : null,
+      isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
+      onMove() {
+        toolbar.syncZoom(camera.zoom);
+        if (coordsHud) coordsHud.sync();
+      },
+      onClaimed() {
+        showToast('This space is yours. Pick a background and invite people.', 4000);
+        openSpace();
+      },
+    });
+  } catch { showToast('No connection. Please try again.'); }
+}
+function goToClaim(claim) {
+  const { vw, vh } = renderer.size;
+  jumpToSpot({ solid: claim.solid, face: claim.solid === solidState.solid ? solidState.faceIndex : 0, x: claim.x, y: claim.y, z: Math.log2((Math.min(vw, vh) * 0.62) / (2 * claim.r)) });
+}
+
 async function showOwnDrawing(d) {
   if (d.view) { (await ensureSolidController()).lookAt(d); return; }
   await jumpToSpot(d);
@@ -584,7 +660,7 @@ function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
     wy,
     camera.zoom,
     radiusPx,
-    (s) => ownStrokeIds.has(s.id) && !erasingInFlight.has(s.id),
+    (s) => !erasingInFlight.has(s.id) && (ownStrokeIds.has(s.id) || claims.mayErase(s)),
   );
   if (ownHits.length > 0) {
     for (const h of ownHits) eraseOwnStrokeById(h.id);
@@ -630,6 +706,11 @@ input = createInput(stageEl, camera, renderer, {
     return brushCursorDiameter(s.size, s.brush) < 24 ? 'none' : 'crosshair';
   },
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
+  mayStartAt: (x, y) => !claims.refusesAt(x, y),
+  onRefused(x, y) {
+    const claim = claims.refusesAt(x, y);
+    if (claim) tellClaimed(claim);
+  },
   getToolState: () => toolbar.getState(),
   onStrokeComplete: (payload) => handleStrokeComplete(payload),
   onUndo: handleUndo,
@@ -749,6 +830,10 @@ function attachEvents(canvasId) {
       }
       if (solidCtrl && data && Array.isArray(data.updates) && data.canvasId) solidCtrl.onLiveEvent('flags', data.canvasId, data);
     },
+    claims(news) {
+      if (claimPanel && news?.claim && news.claim.id === claims.own?.id) return; // the panel knows better: it is changing it
+      claims.onNews(news, Boolean(accountHud && accountHud.getUser()));
+    },
     'my-flags': () => { if (hiddenNotice) hiddenNotice.refreshSoon(); },
     status(data) {
       if (data && data.canvas && currentCanvas && data.canvas.id === currentCanvas.id) {
@@ -808,7 +893,7 @@ window.addEventListener('resize', () => {
 });
 
 toolbar.syncZoom(camera.zoom);
-loadInitialState();
+const currentReady = loadInitialState();
 
 // Defer non-critical shell modules (age prompt, posts, corner account HUD, PWA) so first paint is instant
 Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pwa.js'), import('./hidden-notice.js')]).then(
@@ -837,6 +922,14 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
         };
       },
       onJumpBookmark: jumpToSpot,
+      onUserChange(user) {
+        if (!user && claimPanel) claimPanel.close();
+        claims.load();
+        if (user && wantsSpace) /* the list tells whether there is one already */ currentReady.then(() => claims.load()).then(openSpace);
+        wantsSpace = false;
+      },
+      spaceLabel: () => (!currentCanvas || currentCanvas.state !== 'open' ? '' : claims.own ? 'My Space' : 'Claim a Space'),
+      onSpace: openSpace,
       onReport: () => import('./report-mode.js').then((m) => m.startReportMode({
         stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo: jumpToSpot, hold: (on) => input.setHandMode(on),
       })).catch(() => showToast('No connection. Please try again.')),

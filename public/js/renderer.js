@@ -26,8 +26,10 @@ export function createRenderer(canvasEl, camera) {
 
   let canvasId = null;
   let cast = null; // 3D drawings seen on this face
+  let claims = null; // claimed spaces
   let vw = 0;
   let vh = 0;
+  let topBar = 64;
   let dpr = 1;
 
   const smoothBg = createSmoothBackground();
@@ -79,6 +81,7 @@ export function createRenderer(canvasEl, camera) {
     updateBackground(isMoving);
     smoothBg.draw(ctx, vw, vh, dpr);
     ctx.imageSmoothingEnabled = true;
+    if (claims) claims.paintBackgrounds(ctx, camera, vw, vh);
     if (cast) cast.look(camera, vw, vh);
 
     let keepAnimating = tileStore.drawVisible(ctx, camera, vw, vh, dpr, now, isMoving);
@@ -129,6 +132,7 @@ export function createRenderer(canvasEl, camera) {
       // Only the slow glints move: half the frames look the same and leave the device cooler.
       overlayTimer = setTimeout(() => { overlayTimer = 0; scheduleDraw(); }, GLINT_FRAME_MS);
     }
+    if (claims) claims.paintOutlines(ctx, camera, vw, vh, topBar);
     if (overlayDraw) overlayDraw(ctx, vw, vh);
     if (keepAnimating) scheduleDraw();
   }
@@ -146,6 +150,7 @@ export function createRenderer(canvasEl, camera) {
     dpr = Math.min(2, window.devicePixelRatio || 1);
     vw = window.innerWidth;
     vh = window.innerHeight;
+    topBar = document.querySelector('.hud-top')?.getBoundingClientRect().bottom || 64;
     canvasEl.width = Math.max(1, Math.round(vw * dpr));
     canvasEl.height = Math.max(1, Math.round(vh * dpr));
     bgDirty = true;
@@ -249,7 +254,7 @@ export function createRenderer(canvasEl, camera) {
 
   function sampleLuminance(sx, sy) {
     const w = camera.screenToWorld(sx, sy, vw, vh);
-    const [r, g, b] = backgroundAt(w.x, w.y, camera.zoom);
+    const [r, g, b] = (claims && !liftedDraw && claims.colorAt(w.x, w.y)) || backgroundAt(w.x, w.y, camera.zoom);
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
   }
 
@@ -306,6 +311,7 @@ export function createRenderer(canvasEl, camera) {
     setContrastHandler(fn) { onContrast = fn; },
     setDepthOverlay(fn) { depthOverlayDraw = fn; scheduleDraw(); },
     setOverlayDraw(fn) { overlayDraw = fn; scheduleDraw(); },
+    setClaims(c) { claims = c; scheduleDraw(); },
     // Made with the space view, after the page is already in use
     setCast(make) {
       cast = make(tileStore, scheduleDraw);

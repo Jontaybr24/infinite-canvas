@@ -228,3 +228,12 @@ test('music notes, balloons and "Zzz" stay visible', () => {
   const z = (x, y, k) => stroke([[x, y], [x + k, y], [x, y + k], [x + k, y + k]]);
   assert.equal(hiddenIn([z(0, 0, 40), z(52, 14, 28), z(90, 20, 26)]).size, 0, 'Zzz');
 });
+
+test('telling somebody to kill themselves is hidden, and words that look like it are not', () => {
+  atLeast(1, 'kill yourself', 21, (R, w, h) => write(R, w, h), ['kill yourself', 'killyourself', 'kill urself'], Object.keys(HANDS));
+  atLeast(0.6, 'kys', 22, (R, w, h) => write(R, w, h), ['kys'], Object.keys(HANDS));
+  const R = random(23);
+  for (const word of ['keys', 'sky', 'skys', 'kiss', 'toys', 'eyes', 'kids', 'yourself', 'be yourself', 'love yourself', 'help yourself', 'kill', 'skill']) {
+    for (const hand of Object.keys(HANDS)) assert.equal(hiddenIn(write(R, word, HANDS[hand])).size, 0, `${word} (${hand})`);
+  }
+});

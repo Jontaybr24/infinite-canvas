@@ -71,7 +71,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   function eraseAt(sx, sy, isTouch) {
     const at = getFrame();
     const hit = marksAt(marksIn(at), sx, sy, at.camera, isTouch ? 24 : 16)[0];
-    if (hit && typeof hit.mark.id === 'number') host.erase(hit.mark.id);
+    if (hit && typeof hit.mark.id === 'number') host.erase(hit.mark.id, hit.mark);
   }
 
   function loadAround(mid, px) {

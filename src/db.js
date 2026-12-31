@@ -142,8 +142,31 @@ CREATE TABLE IF NOT EXISTS strokes_space (
   cx REAL NOT NULL,
   cy REAL NOT NULL,
   cz REAL NOT NULL,
-  radius REAL NOT NULL
+  radius REAL NOT NULL,
+  ax REAL NOT NULL DEFAULT 0, -- the X, Y of the canvases it belongs to
+  ay REAL NOT NULL DEFAULT 0
 );
+
+-- Claimed spaces: the same part of every face of a shape and the body between them (public/shared/claims.js)
+CREATE TABLE IF NOT EXISTS claims (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  root_id INTEGER NOT NULL REFERENCES canvases(id),
+  solid TEXT NOT NULL,
+  x REAL NOT NULL,
+  y REAL NOT NULL,
+  r REAL NOT NULL,
+  user_id INTEGER REFERENCES users(id), -- NULL on an imported canvas
+  ip_key TEXT NOT NULL DEFAULT '',
+  bg TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (root_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS claim_guests (
+  claim_id INTEGER NOT NULL REFERENCES claims(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  PRIMARY KEY (claim_id, user_id)
+) WITHOUT ROWID;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS strokes_space_rt USING rtree(
   id, minx, maxx, miny, maxy, minz, maxz, +canvas_id INTEGER
@@ -383,6 +406,9 @@ export function openDb(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_flag
       ON strokes(canvas_id, flag) WHERE removed_at IS NULL AND flag IS NOT NULL
   `);
+  const spaceCols = new Set(db.prepare('PRAGMA table_info(strokes_space)').all().map((c) => c.name));
+  if (!spaceCols.has('ax')) db.exec('ALTER TABLE strokes_space ADD COLUMN ax REAL NOT NULL DEFAULT 0');
+  if (!spaceCols.has('ay')) db.exec('ALTER TABLE strokes_space ADD COLUMN ay REAL NOT NULL DEFAULT 0');
   const shortened = shortenPeople(db, dbPath);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_painter
@@ -715,7 +741,28 @@ export function openDb(dataDir) {
     `),
     // 3D brush
     insertSpaceStroke: db.prepare(`
-      INSERT INTO strokes_space (id, view, cx, cy, cz, radius) VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO strokes_space (id, view, cx, cy, cz, radius, ax, ay) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    setAnchor: db.prepare(`UPDATE strokes_space SET ax = ?, ay = ? WHERE id = ?`),
+    nearestSpaceStroke: db.prepare(`
+      SELECT ax, ay FROM (SELECT s.id, sp.ax, sp.ay, sp.cx, sp.cy, sp.cz
+      FROM strokes_space_rt rt
+      JOIN strokes_space sp ON sp.id = rt.id
+      JOIN strokes s ON s.id = rt.id
+      WHERE rt.id < ? AND rt.canvas_id = ?
+        AND rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ? AND rt.maxz >= ? AND rt.minz <= ?
+        AND s.removed_at IS NULL AND s.q BETWEEN ? AND ?
+        AND (sp.ax - ?) * (sp.ax - ?) + (sp.ay - ?) * (sp.ay - ?) <= ? LIMIT 60)
+      ORDER BY ABS(cx - ?) + ABS(cy - ?) + ABS(cz - ?), id LIMIT 1
+    `),
+    listSpaceInBox: db.prepare(`
+      SELECT s.id, s.canvas_id, s.brush, s.width, s.ox, s.oy, s.q, s.pts, s.author_name, s.user_id, s.session_id, s.painter_key, sp.view, sp.ax, sp.ay, sp.cx, sp.cy, sp.cz, sp.radius
+      FROM strokes_space_rt rt
+      JOIN strokes_space sp ON sp.id = rt.id
+      JOIN strokes s ON s.id = rt.id
+      WHERE rt.canvas_id = ?
+        AND rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ? AND rt.maxz >= ? AND rt.minz <= ?
+        AND s.removed_at IS NULL
     `),
     insertSpaceRt: db.prepare(`
       INSERT INTO strokes_space_rt (id, minx, maxx, miny, maxy, minz, maxz, canvas_id)
@@ -724,7 +771,7 @@ export function openDb(dataDir) {
     getSpaceStroke: db.prepare(REPORT_SQL.getSpaceStroke),
     querySpaceStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts,
-             s.created_at, s.flag, s.flag_override, sp.view
+             s.created_at, s.flag, s.flag_override, sp.view, sp.ax, sp.ay
       FROM strokes_space_rt rt
       JOIN strokes_space sp ON sp.id = rt.id
       JOIN strokes s ON s.id = rt.id

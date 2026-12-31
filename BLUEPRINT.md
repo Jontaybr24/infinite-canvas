@@ -27,6 +27,8 @@ src/space-strokes.js      3D brush strokes: save, load around a point, sort by v
 src/reports.js            dashboard numbers and the contributors list, worked out in a worker thread on a big canvas
 src/canvas-file.js        one canvas as a file: export, and import as a closed canvas
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
+src/claims.js             claimed spaces: who may draw and erase there, what is in the way, finding a free place
+src/claim-routes.js       their public API   (moderators: list and release in moderation-api.js)
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
 src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
@@ -87,6 +89,9 @@ public/js/depth-glints.js breathing depth glints + HUD jump pill
 public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
 public/js/nsfw-filter.js  cluster orchestration: words first (so only the word is hidden), then shapes per artist
 public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask for Review, the answer
+public/shared/claims.js   what belongs to a claimed space: its part of every face and the body between them, its background
+public/js/claims.js       claimed spaces on screen: backgrounds, outlines, what the person may draw or erase
+public/js/claim-mode.js   "Claim a Space": the frame, what is in its way, Next Free Spot   claim-panel.js "My Space"
 public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
@@ -116,7 +121,7 @@ public/shared/background.js   DONE and tested. Do not change its look or its tes
 public/shared/brushes/    index.js (list + metadata), one file per brush family
 admin/                    outside public/: master-init.html, mod-invite.html, index.html, mod.html, canvas.html, admin.js, mod.js,
                           moderate.js, mod-hit.js, flagged-panel.js, review-cards.js, review-list.js (lists and answers, no DOM),
-                          inspect-bar.js (bar over the canvas for the drawing under review), stats-panel.js, posts-panel.js,
+                          inspect-bar.js (bar over the canvas for the drawing under review), stats-panel.js, posts-panel.js, spaces-panel.js,
                           canvas-files.js (export and import), admin.css
 test/*.test.js            test/helpers/handwriting.js writes words in many hands and tricks
 scripts/backup.js         WAL-safe SQLite backup script
@@ -168,7 +173,9 @@ mod_invites(id INTEGER PK, token_hash UNIQUE, label, created_at, expires_at, use
 posts(id INTEGER PK, kind 'announcement'|'patch', version NULL, title, body, show_on_visit, published_at, archived_at NULL)
 users(id INTEGER PK, username UNIQUE, display_name, password_hash, credit_by_default, created_at)
 user_bookmarks(id INTEGER PK, user_id REFERENCES users(id), label, canvas_id NULL, url, created_at)
-strokes_space(id PK, view JSON, cx, cy, cz, radius) + strokes_space_rt (3D R*Tree): place of a 3D brush stroke
+strokes_space(id PK, view JSON, cx, cy, cz, radius, ax, ay) + strokes_space_rt (3D R*Tree): place of a 3D brush stroke; ax, ay = the X, Y it belongs to
+claims(id PK, root_id, solid, x, y, r, user_id NULL on an import, ip_key, bg JSON, created_at) UNIQUE (root_id, user_id)
+claim_guests(claim_id, user_id)
 flag_reviews(id INTEGER PK, root_id, canvas_id, painter_key, stroke_ids, state 'pending'|'approved'|'denied'|'gone',
              created_at, decided_at NULL, decided_by NULL, seen_at NULL)
 drawing_reports(id INTEGER PK, root_id, canvas_id, state 'pending'|'dismissed'|'hidden'|'gone', created_at,
@@ -306,10 +313,17 @@ GET  /api/canvases/:id/my-hidden         the caller's own hidden drawings and re
 POST /api/canvases/:id/my-hidden/review {ids} | /my-hidden/seen
 GET  /api/strokes/:id/outline            the frame around the whole drawing of one mark {canvasId, solid, face, x, y, z, bbox, view?}
 POST /api/reports {strokeId, reason: nudity|hate|gore|harassment|other, note?}   -> 201 {ok} | 400 | 403 | 404 | 429
-DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces)
+DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces); in a claimed space everything, by its people
+GET  /api/canvases/:id/claims            {claims:[{id, solid, x, y, r, bg, owner, role?, guests? (owner only)}]}
+POST /api/canvases/:id/claims {solid, x, y, r, bg?}   account needed; one per account and canvas -> 201 | 401 | 409 {reason, check?}
+GET  /api/canvases/:id/claims/check?solid=&x=&y=&r=   {ok, reason?, marks, faces, space}: is this place free, and what is in the way
+GET  /api/canvases/:id/claims/free?solid=&x=&y=&r=    {place}: the nearest free one
+PATCH /api/claims/:id {bg} | DELETE /api/claims/:id   its owner only
+POST /api/claims/:id/guests {username} | DELETE /api/claims/:id/guests/:username
+                                         changes: 1.5/s per browser, then 429; everybody gets the event `claims` {claim, people?} or {gone: id}
 GET  /api/canvases/:id/dives?solid=      Z-Axis strokes of one shape, joined from their slices
 GET  /api/canvases/:sheetId/space?x=&y=&z=&dist=   3D marks near a point; with face=&x=&y=&r= those seen on that face
-GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, status, closed, started; 25 s heartbeat
+GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, claims, status, closed, started; 25 s heartbeat
 GET  /api/posts                          active Master announcements & What's New patch notes
 GET  /api/me                             optional signed-in account profile & bookmarks (or {user:null})
 POST /api/auth/signup | login | logout   optional public account auth (scrypt + isolated rate limit)
@@ -332,6 +346,7 @@ POST /master/api/canvases/import         (such a file becomes a closed canvas of
 POST /master/api/strokes/remove | restore | mark-safe | mark-nsfw  (and /mod/api/strokes/*, /admin/api/strokes/*)
 ```
 GET  /master/api/strokes/:id/drawing     every mark of the same drawing by the same artist (and /mod/...)
+GET  /master/api/canvases/:id/claims | DELETE /master/api/claims/:id   claimed spaces: list, give back to everybody (and /mod/...)
 GET  /master/api/canvases/:id/reviews | POST /master/api/reviews/:id {decision:'approve'|'deny'}  (and /mod/...)
 GET  /master/api/canvases/:id/reports | POST /master/api/reports/:id {decision:'hide'|'dismiss', marks?}  (and /mod/...)
 Public answers never include session_id or ip_key. JSON POSTs need `Content-Type: application/json`. Headers: CSP `default-src 'self'` (no inline

@@ -48,7 +48,7 @@ async function site(fn) {
 }
 
 const count = (app, table) => app.dbCtx.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
-const TABLES = ['canvases', 'strokes', 'strokes_rt', 'strokes_space', 'strokes_space_rt', 'strokes_dive', 'people'];
+const TABLES = ['canvases', 'strokes', 'strokes_rt', 'strokes_space', 'strokes_space_rt', 'strokes_dive', 'people', 'claims', 'claim_guests'];
 const linesOf = (file) => gunzipSync(file).toString('utf8').trim().split('\n').map((l) => JSON.parse(l));
 const pack = (lines) => gzipSync(lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
 

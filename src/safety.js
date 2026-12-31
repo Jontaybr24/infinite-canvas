@@ -6,7 +6,7 @@ import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 import { resolveRootId } from './canvases.js';
 import { attachViews, isSpaceFace, pointsSeenFrom, spaceNeighbors, splitByView } from './space-strokes.js';
 
-export const CURRENT_SAFETY_VERSION = '7';
+export const CURRENT_SAFETY_VERSION = '8';
 const MAX_STEPS = 120_000; // of reading per check while people wait: about 60 ms; ordinary writing takes a few thousand
 const ARTIST_RECENT = 48; // strokes of the same hand that are read together with a new one
 
