@@ -85,6 +85,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
         dbCtx.close();
         resolve();
       });
+      setTimeout(() => server.closeAllConnections(), 2000).unref(); // half-sent requests
     });
   }
 

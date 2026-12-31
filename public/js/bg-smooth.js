@@ -246,7 +246,7 @@ export function createSmoothBackground() {
     const ph = Math.max(1, Math.round(vh * dpr));
     const useGl = Boolean(glState) && !glState.gl.isContextLost();
     const coarse = moving && !useGl;
-    const k = `${coarse ? 'c' : ''}${camera.x.toFixed(6)},${camera.y.toFixed(6)},${camera.zoom.toFixed(8)},${pw}x${ph}`;
+    const k = `${useGl ? 'g' : coarse ? 'c' : ''}${camera.x.toFixed(6)},${camera.y.toFixed(6)},${camera.zoom.toFixed(8)},${pw}x${ph}`;
     if (!force && k === renderedKey) return false;
     renderedKey = k;
 

@@ -85,7 +85,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, load = fetc
       }
       next.set(id, s);
       if (!list.has(id)) fresh.push(s);
-      if (s.f !== (src.f || 0)) { s.f = src.f || 0; if (list.has(id)) flags.push({ id, f: s.f }); }
+      if (s.f !== (src.f || 0)) { if (list.has(id)) flags.push({ id, f: src.f || 0 }); else s.f = src.f || 0; }
       if (performance.now() - since > SLICE_MS) { await pause(); since = performance.now(); }
     };
     const own = shape;
@@ -98,6 +98,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, load = fetc
     const gone = [...list.keys()].filter((id) => !next.has(id));
     for (const id of gone) made.delete(id);
     list = next;
+    for (const { id, f } of flags) next.get(id).f = f; // only now: a newer run may have taken over
     if (gone.length) tiles.applyRemove(gone, null);
     if (flags.length) tiles.applyFlags(flags, null);
     if (fresh.length > FEW) tiles.addStrokes(fresh); else for (const s of fresh) tiles.applyStroke(s, s._bbox);

@@ -8,7 +8,7 @@ import { startCanvas } from '../src/canvases.js';
 import { computeDrawingStats } from '../src/stats.js';
 import { createReports } from '../src/reports.js';
 import { createContributorsAnalyzer } from '../src/contributors.js';
-import { addStroke } from '../src/strokes.js';
+import { addStroke, removeStrokes } from '../src/strokes.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 
 test('dashboard numbers and contributors from the worker thread match the ones added up in place', async () => {
@@ -36,6 +36,9 @@ test('dashboard numbers and contributors from the worker thread match the ones a
     const inPlace = await createContributorsAnalyzer(app.dbCtx, app.config.limits).analyzeCanvas(canvas.id);
     assert.equal(inPlace.totalArtists, 3);
     assert.deepEqual(await reader.contributors(canvas.id), inPlace);
+    const mine = app.dbCtx.db.prepare("SELECT s.id FROM strokes s JOIN people p ON p.id = s.session_id WHERE p.name = 's1'").all().map((r) => r.id);
+    removeStrokes(app.dbCtx, { ids: mine, nowMs, limits: app.config.limits });
+    assert.equal((await reader.contributors(canvas.id)).totalArtists, 2, 'a removed artist is gone at once');
     await assert.rejects(reader.contributors(999), { status: 404 });
     const unfinished = reader.stats({ canvasId: canvas.id, range: '24h', nowMs: nowMs + 60_000 });
     const refused = assert.rejects(unfinished, /stopped/);

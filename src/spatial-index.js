@@ -203,7 +203,7 @@ export function createSpatialManager(db, stmts) {
     }
   }
 
-  function setRemoved(canvasId, ids, removed, sheet) {
+  function setRemoved(canvasId, ids, removed, sheet, flags = null) {
     const p = packs.get(canvasId);
     for (const pack of [p, loading.get(canvasId)?.pack]) {
       if (!pack) continue;
@@ -211,6 +211,7 @@ export function createSpatialManager(db, stmts) {
         const i = findStroke(pack, id);
         if (i < 0) continue;
         pack.removed[i] = removed;
+        if (flags) pack.flag[i] = flags.get(id) || 0; // may have been forgotten while it was removed
         forgetCovers(pack, i);
       }
     }
@@ -228,7 +229,7 @@ export function createSpatialManager(db, stmts) {
 
   function onRestoreStrokes(canvasId, items, sheet) {
     forgetAnswers(canvasId, null);
-    setRemoved(canvasId, items.map((it) => it.stroke.id), 0, sheet);
+    setRemoved(canvasId, items.map((it) => it.stroke.id), 0, sheet, new Map(items.map((it) => [it.stroke.id, it.stroke.f])));
     if (!sheet) drop(canvasId);
   }
 

@@ -222,6 +222,9 @@ function backupBefore(db, dbPath, label, what) {
     if (!st.isFile() || st.size <= 0) throw new Error('the backup file is empty');
   } catch (err) {
     try { db.close(); } catch { /* ignore */ }
+    for (const part of ['', '-journal']) { // or each restart fills the disk more
+      try { fs.rmSync(backupPath + part, { force: true }); } catch { /* there is no such folder */ }
+    }
     throw new Error(`Refusing ${what}: backup failed (${err.message})`);
   }
 }

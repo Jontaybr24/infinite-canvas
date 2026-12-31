@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../src/db.js';
@@ -47,6 +47,19 @@ test('an older database gets short visitor ids once, with a backup, and people s
     assert.equal(undo('session-2'.padEnd(32, 'x')).status, 403);
     assert.equal(undo(ctx.db.prepare('SELECT session_id FROM strokes WHERE id = 2').get().session_id).status, 403);
     assert.equal(undo(mine).ok, true);
+    ctx.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('without a good copy the old database is not touched', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-people-'));
+  try {
+    makeOld(dir, 10);
+    writeFileSync(join(dir, 'backups'), 'in the way'); // no folder can be made here
+    assert.throws(() => openDb(dir), /backup failed/);
+    rmSync(join(dir, 'backups'));
+    const ctx = openDb(dir);
+    assert.equal(ctx.stmts.getStrokePeople.get(2).session, 'session-1'.padEnd(32, 'x'));
     ctx.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

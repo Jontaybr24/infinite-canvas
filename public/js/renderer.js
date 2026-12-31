@@ -43,6 +43,7 @@ export function createRenderer(canvasEl, camera) {
   const tileStore = createTileStore(() => scheduleDraw());
   tileStore.setNsfwFilterEnabled(nsfwFilterEnabled);
   const sheetOrBlank = (id) => id ?? (cast && cast.blankId());
+  let shownSheet = null; // faces nobody drew on all have the id null, but each is a sheet of its own
 
   function updateBackground(isMoving) {
     const changed = smoothBg.update(camera, vw, vh, dpr, bgDirty, isMoving);
@@ -146,10 +147,12 @@ export function createRenderer(canvasEl, camera) {
   }
 
   function setCanvasId(id, opts) {
-    if (canvasId === id && !(opts && opts.clearCache)) return;
+    const sheet = sheetOrBlank(id);
+    if (canvasId === id && shownSheet === sheet && !(opts && opts.clearCache)) return;
+    shownSheet = sheet;
     canvasId = id;
     if (cast) cast.look(camera, vw, vh);
-    tileStore.setCanvasId(sheetOrBlank(id), opts);
+    tileStore.setCanvasId(sheet, opts);
     optimistic.length = 0;
     liveStroke = null;
     scheduleDraw(true);
@@ -158,6 +161,7 @@ export function createRenderer(canvasEl, camera) {
   function attachCreatedSheetId(id) {
     if (canvasId === id) return;
     canvasId = id;
+    shownSheet = id;
     tileStore.setCanvasId(id);
     scheduleDraw();
   }
@@ -288,7 +292,7 @@ export function createRenderer(canvasEl, camera) {
     setCast(make) {
       cast = make(tileStore, scheduleDraw);
       tileStore.setExtra(cast.strokesFor);
-      if (canvasId == null) tileStore.setCanvasId(sheetOrBlank(null));
+      if (canvasId == null) { shownSheet = sheetOrBlank(null); tileStore.setCanvasId(shownSheet); }
       scheduleDraw();
       return cast;
     },

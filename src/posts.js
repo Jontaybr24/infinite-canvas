@@ -50,6 +50,19 @@ const RELEASE_NOTES = [
       '- Speed: long zooms no longer freeze the page.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.0.0',
+    title: 'Version 1.0',
+    showOnVisit: false,
+    body: [
+      'The first full release:',
+      '- Faster: moving, zooming and turning shapes run smoothly on a full canvas, also on devices without a graphics card.',
+      '- No More Pauses: drawing no longer stops for a moment when a canvas gets busy.',
+      '- Undo: answers right away.',
+      '- Fixed: 3D drawings no longer stay on screen when you turn to an empty face.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

@@ -98,3 +98,17 @@ test('removing the fine art under a large stroke also takes its cover away', () 
   restoreStrokes(db, { ids: [fine], nowMs: NOW, limits: LIMITS });
   assert.ok(cover());
 });
+
+test('a hidden stroke stays hidden when it is taken away, the canvas closes, and it comes back', () => {
+  const { db, canvas, draw, tile, row } = site();
+  const id = draw(50, 50);
+  draw(90, 90);
+  db.stmts.updateStrokeFlag.run('nsfw', 'test', 1, id);
+  db.stmts.bumpCanvasRev.run(canvas.id);
+  db.spatial.onFlagsUpdated(canvas.id, [{ id, f: 1 }], row().rev);
+  removeStrokes(db, { ids: [id], nowMs: NOW, limits: LIMITS });
+  db.stmts.closeCanvas.run(NOW, 'master', canvas.id, canvas.id);
+  assert.equal(tile(0, 0, 0).strokes.length, 1);
+  restoreStrokes(db, { ids: [id], nowMs: NOW, limits: LIMITS });
+  assert.equal(tile(0, 0, 0).strokes[0].f, 1);
+});

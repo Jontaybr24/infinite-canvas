@@ -304,7 +304,7 @@ export function createSpaceView({ stageEl, camera, renderer, solidState, texture
       const [cx, cy] = [vw / 2 + (view.at[name][0] - cam.x) * cam.s, vh / 2 + (view.at[name][1] - cam.y) * cam.s];
       const bob = floats ? Math.sin(now / 1400 + view.at[name][0] * 1.7) * 0.025 : 0;
       if (scene.paintShape(ctx, name, {
-        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name), budgetMs: paintUntil - performance.now(),
+        M, cam: view, bob, dpr, vw, vh, now, cover, lit: glow.get(name), budgetMs: Math.max(1, paintUntil - performance.now()),
         hero: isFront && px > 300 ? aim.get(name) : -1,
         glass: isFront ? glass : 0,
         inside: isFront && extra ? extra.paint({ name, M, q: turn.get(name), cx, cy, px, vw, vh, now, filter, scene }) : null,

@@ -105,7 +105,8 @@ export function createReports(dbCtx, events, limits, { smallDb = SMALL_DB_STROKE
 
   function contributors(rootId, { safe = true } = {}) {
     if (isSmall()) return local.analyzeCanvas(rootId, { safe });
-    return shared(`contributors:${rootId}:${safe}`, Date.now(), 'contributors', () => ({ rootId, safe }));
+    // Not `shared`: a name removed a second ago must be gone. The caller keeps the answer (answers.js).
+    return ask('contributors', { rootId, safe });
   }
 
   return { stats, contributors, stop };
