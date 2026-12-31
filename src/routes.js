@@ -12,10 +12,9 @@ import {
 } from './canvases.js';
 import {
   addStroke,
-  extractTileEchoes,
+  faceSnapBytes,
   FACE_SNAP_SIZES,
   formatPublicStroke,
-  queryFaceSnap,
   queryTile,
   undoStroke,
 } from './strokes.js';
@@ -24,8 +23,6 @@ import { queryFaceCast } from './face-cast.js';
 import { SPACE_MAX_STROKES, isSpaceFace, querySpace } from './space-strokes.js';
 import {
   encodeBinaryBatch,
-  encodeBinaryTile,
-  encodeDeduplicatedTileBatch,
 } from '../public/shared/tile-bin.js';
 import { SOLIDS, faceCount, parseSpaceKey } from '../public/shared/solids.js';
 import { createAdminHandler } from './admin-routes.js';
@@ -48,6 +45,9 @@ import {
   serveStaticFile,
   setBaseHeaders,
 } from './http-utils.js';
+
+const nextTurn = () => new Promise((resolve) => { setImmediate(resolve); });
+const asBuffer = (u8) => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
 
 function encodeCompactTile(tile) {
   const brushes = [];
@@ -92,6 +92,15 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
     if (!repeatKey) return;
     recentPosts.set(repeatKey, answer);
     if (recentPosts.size > 4000) recentPosts.delete(recentPosts.keys().next().value);
+  }
+
+  // A sheet by id, once its strokes are in memory (at once, except on its first use)
+  async function loadedSheet(cid) {
+    const row = dbCtx.stmts.getCanvasById.get(cid);
+    const wait = row && dbCtx.spatial.ready(row);
+    if (!wait) return row;
+    await wait;
+    return dbCtx.stmts.getCanvasById.get(cid);
   }
 
   function maybeCheckSchedule() {
@@ -237,7 +246,7 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
           sendJson(req, res, 400, { error: 'Invalid tile coordinates' });
           return;
         }
-        const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
+        const canvasRow = await loadedSheet(cid);
         if (!canvasRow) {
           sendJson(req, res, 404, { error: 'Canvas not found' });
           return;
@@ -262,30 +271,15 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         const cacheKeyRev = `${tagPrefix}:${canvasRow.rev}`;
         let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, cacheKeyRev, z, x, y) : null;
         if (!cached) {
-          const tileOpts = faceLod
-            ? { binary: isBin, compact: !isBin, maxStrokes: 360, minScreenPx: 3.2, skipEchoes: true, skipCover: true }
-            : isBin
-              ? { binary: true }
-              : compact
-                ? { compact: true }
-                : null;
-          const tile = queryTile(dbCtx, cid, z, x, y, limits, tileOpts);
+          const tileOpts = { compact, ...(faceLod ? { compact: !isBin, maxStrokes: 360, minScreenPx: 3.2, skipEchoes: true, skipCover: true } : {}) };
           let rawBuf;
           if (isBin) {
-            const u8 = encodeBinaryTile(tile);
-            rawBuf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+            rawBuf = asBuffer(dbCtx.spatial.tileBytes(canvasRow, z, x, y, limits, tileOpts));
           } else {
-            const jsonStr = (compact || faceLod)
-              ? encodeCompactTile(tile)
-              : (tile.payloadJsons
-                ? `{"rev":${tile.rev},"strokes":[${tile.payloadJsons.join(',')}],"echoes":${JSON.stringify(tile.echoes)},"complete":${tile.complete ? 'true' : 'false'}}`
-                : JSON.stringify({
-                  rev: tile.rev,
-                  strokes: tile.strokes,
-                  echoes: tile.echoes,
-                  complete: tile.complete,
-                }));
-            rawBuf = Buffer.from(jsonStr, 'utf8');
+            const tile = queryTile(dbCtx, cid, z, x, y, limits, tileOpts);
+            rawBuf = Buffer.from(compact || faceLod ? encodeCompactTile(tile) : JSON.stringify({
+              rev: tile.rev, strokes: tile.strokes, echoes: tile.echoes, complete: tile.complete,
+            }), 'utf8');
           }
           // Binary tiles are already delta+zigzag varint packed (~15% gzip gain vs high CPU cost); serve raw unless huge.
           const minGzBytes = isBin ? 262144 : 512;
@@ -350,8 +344,8 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         return;
       }
 
-      const getFaceSnapBuf = (cid, x, y, span, hero = false) => {
-        const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
+      const getFaceSnapBuf = async (cid, x, y, span, hero = false) => {
+        const canvasRow = await loadedSheet(cid);
         if (!canvasRow) return null;
         const safeSpan = Math.max(1e-4, Math.min(2 ** 28, span));
         const qStep = safeSpan * 0.02; // same grid as the browser's own cache
@@ -359,21 +353,14 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         const ry = Math.round(y / qStep);
         const rs = Math.round(Math.log2(safeSpan) * 8);
         const revKey = `${hero ? 'fsh' : 'fss'}:${canvasRow.rev}`;
-        let cached = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, revKey, rs, rx, ry) : null;
-        if (!cached) {
-          const snap = queryFaceSnap(dbCtx, cid, x, y, safeSpan, FACE_SNAP_SIZES[hero ? 'hero' : 'side']);
-          if (!snap) return null;
-          const u8 = encodeBinaryTile(snap);
-          const rawBuf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
-          if (dbCtx.spatial) {
-            const half = safeSpan * 0.52;
-            dbCtx.spatial.putCachedResponse(cid, revKey, rs, rx, ry, {
-              minx: x - half, maxx: x + half, miny: y - half, maxy: y + half,
-            }, rawBuf, null, null);
-          }
-          cached = { jsonBuf: rawBuf };
-        }
-        return cached.jsonBuf;
+        const cached = dbCtx.spatial.getCachedResponse(cid, revKey, rs, rx, ry);
+        if (cached) return cached.jsonBuf;
+        const rawBuf = asBuffer(faceSnapBytes(dbCtx, canvasRow, x, y, safeSpan, FACE_SNAP_SIZES[hero ? 'hero' : 'side']));
+        const half = safeSpan * 0.52;
+        dbCtx.spatial.putCachedResponse(cid, revKey, rs, rx, ry, {
+          minx: x - half, maxx: x + half, miny: y - half, maxy: y + half,
+        }, rawBuf, null, null);
+        return rawBuf;
       };
 
       m = pathname.match(/^\/api\/canvases\/(\d+)\/face-snap$/);
@@ -386,7 +373,7 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
           sendJson(req, res, 400, { error: 'Invalid face-snap parameters' });
           return;
         }
-        const rawBuf = getFaceSnapBuf(cid, x, y, span);
+        const rawBuf = await getFaceSnapBuf(cid, x, y, span);
         if (!rawBuf) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
         sendBody(req, res, 200, 'application/octet-stream', rawBuf, { 'Cache-Control': 'no-store' }, false);
         return;
@@ -406,12 +393,11 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
           const key = segs.length >= 5 ? Number(segs[4]) : i;
           if (!Number.isInteger(cid) || cid <= 0 || !Number.isFinite(x) || !Number.isFinite(y)
             || !Number.isFinite(span) || span <= 0 || !Number.isFinite(key)) continue;
-          const buf = getFaceSnapBuf(cid, x, y, span, segs[5] === '1');
+          const buf = await getFaceSnapBuf(cid, x, y, span, segs[5] === '1');
+          if (i % 4 === 3) await nextTurn(); // let other visitors in between
           if (buf) entries.push({ key: key >>> 0, buf });
         }
-        const packed = encodeBinaryBatch(entries);
-        const rawBuf = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
-        sendBody(req, res, 200, 'application/octet-stream', rawBuf, { 'Cache-Control': 'no-store' }, false);
+        sendBody(req, res, 200, 'application/octet-stream', asBuffer(encodeBinaryBatch(entries)), { 'Cache-Control': 'no-store' }, false);
         return;
       }
 
@@ -460,9 +446,10 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
           sendJson(req, res, 400, { error: 'Invalid zoom' });
           return;
         }
-        const canvasRow = dbCtx.stmts.getCanvasById.get(cid);
+        const canvasRow = await loadedSheet(cid);
         if (!canvasRow) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
-        const rawTiles = (url.searchParams.get('tiles') || '').split(',').filter(Boolean).slice(0, 24);
+        // 21 full tiles is the most whose strokes the two-byte stroke numbers of the answer can count
+        const rawTiles = (url.searchParams.get('tiles') || '').split(',').filter(Boolean).slice(0, 21);
         const coords = [];
         for (let i = 0; i < rawTiles.length; i++) {
           const [xs, ys] = rawTiles[i].split(':');
@@ -476,68 +463,15 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         }
         const batchKey = coords.map((c) => `${c.x}:${c.y}`).join(',');
         const batchRev = `vb3:${canvasRow.rev}`;
-        let cachedBatch = dbCtx.spatial ? dbCtx.spatial.getCachedResponse(cid, batchRev, z, batchKey, 0) : null;
+        let cachedBatch = dbCtx.spatial.getCachedResponse(cid, batchRev, z, batchKey, 0);
         if (!cachedBatch) {
-          let sharedStrokes;
-          let batchTiles;
-          let minTx = Infinity, maxTx = -Infinity, minTy = Infinity, maxTy = -Infinity;
-          for (let i = 0; i < coords.length; i++) {
-            const { x, y } = coords[i];
-            if (x < minTx) minTx = x;
-            if (x > maxTx) maxTx = x;
-            if (y < minTy) minTy = y;
-            if (y > maxTy) maxTy = y;
-          }
-          if (dbCtx.spatial && typeof dbCtx.spatial.queryTileBatch === 'function') {
-            const qb = dbCtx.spatial.queryTileBatch(canvasRow, z, coords, limits);
-            sharedStrokes = qb.strokes;
-            batchTiles = new Array(qb.tileBoxes.length);
-            for (let i = 0; i < qb.tileBoxes.length; i++) {
-              const tb = qb.tileBoxes[i];
-              const idxs = tb.vis;
-              const visMeta = new Array(idxs.length);
-              for (let j = 0; j < idxs.length; j++) visMeta[j] = qb.sharedMeta[idxs[j]];
-              const echoes = extractTileEchoes(visMeta, tb.hidden, z, qb.tw, tb.x0, tb.y0);
-              batchTiles[i] = {
-                x: tb.x, y: tb.y,
-                complete: Boolean(tb.complete),
-                echoes,
-                indices: idxs,
-              };
-            }
-          } else {
-            const strokeIndexById = new Map();
-            sharedStrokes = [];
-            batchTiles = new Array(coords.length);
-            for (let i = 0; i < coords.length; i++) {
-              const { x, y } = coords[i];
-              const t = queryTile(dbCtx, cid, z, x, y, limits, { binary: true });
-              const idxs = new Array(t.strokes.length);
-              for (let j = 0; j < t.strokes.length; j++) {
-                const s = t.strokes[j];
-                let si = strokeIndexById.get(s.id);
-                if (si === undefined) {
-                  si = sharedStrokes.length;
-                  strokeIndexById.set(s.id, si);
-                  sharedStrokes.push(s);
-                }
-                idxs[j] = si;
-              }
-              batchTiles[i] = { x, y, complete: t.complete, echoes: t.echoes, indices: idxs };
-            }
-          }
-          const packed = encodeDeduplicatedTileBatch({
-            rev: canvasRow.rev,
-            strokes: sharedStrokes,
-            tiles: batchTiles,
-          });
-          const rawBuf = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
-          if (dbCtx.spatial) {
-            const tw = limits.TILE_PX / (2 ** z);
-            dbCtx.spatial.putCachedResponse(cid, batchRev, z, batchKey, 0, {
-              minx: minTx * tw, maxx: (maxTx + 1) * tw, miny: minTy * tw, maxy: (maxTy + 1) * tw,
-            }, rawBuf, null, null);
-          }
+          const rawBuf = asBuffer(dbCtx.spatial.tileBatch(canvasRow, z, coords, limits));
+          const tw = limits.TILE_PX / (2 ** z);
+          const xs = coords.map((c) => c.x);
+          const ys = coords.map((c) => c.y);
+          dbCtx.spatial.putCachedResponse(cid, batchRev, z, batchKey, 0, {
+            minx: Math.min(...xs) * tw, maxx: (Math.max(...xs) + 1) * tw, miny: Math.min(...ys) * tw, maxy: (Math.max(...ys) + 1) * tw,
+          }, rawBuf, null, null);
           cachedBatch = { jsonBuf: rawBuf };
         }
         sendBody(req, res, 200, 'application/octet-stream', cachedBatch.jsonBuf, { 'Cache-Control': 'no-store' }, false);
@@ -650,8 +584,6 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
         });
-        const flagRes = safetyMgr.evaluateNeighborhood(result.canvasId, [{ ...result.bbox, q: result.q, id: result.id }]);
-        flagEvents.emitFlags(result.canvasId, flagRes);
         sendJson(req, res, 200, {
           ok: true,
           id: result.id,
@@ -659,6 +591,10 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
           face: result.face,
           me: result.me,
         });
+        // What is left may be harmless now; nobody has to wait for that check
+        await nextTurn();
+        const flagRes = safetyMgr.evaluateNeighborhood(result.canvasId, [{ ...result.bbox, q: result.q, id: result.id }]);
+        flagEvents.emitFlags(result.canvasId, flagRes);
         return;
       }
 

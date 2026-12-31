@@ -30,79 +30,72 @@ function pushSample(map, key, idx) {
   }
 }
 
-export function buildTieredSpatialGrid(n, minx, maxx, miny, maxy, extent, q) {
-  const tierMap = new Map();
+export function createGrid(capacity) {
+  return { tiers: [], byTier: new Map(), seen: new Int32Array(capacity), stamp: 0 };
+}
 
-  for (let i = 0; i < n; i++) {
-    const ext = extent[i];
-    const t = tierOfExtent(ext);
-    let grp = tierMap.get(t);
-    if (!grp) {
-      const cellSize = 2 ** (t + CELL_SHIFT);
-      grp = {
-        tier: t,
-        cellSize,
-        coarseSize: cellSize * (2 ** COARSE_SHIFT),
-        megaSize: cellSize * (2 ** MEGA_SHIFT),
-        minExt: ext,
-        maxExt: ext,
-        minQ: q ? q[i] : Infinity,
-        maxQ: q ? q[i] : -Infinity,
-        minx: minx[i],
-        maxx: maxx[i],
-        miny: miny[i],
-        maxy: maxy[i],
-        cells: new Map(),
-        coarseCells: new Map(),
-        megaCells: new Map(),
-        overflow: [],
-        all: [],
-      };
-      tierMap.set(t, grp);
-    }
-    if (ext < grp.minExt) grp.minExt = ext;
-    if (ext > grp.maxExt) grp.maxExt = ext;
-    if (q && q[i] < grp.minQ) grp.minQ = q[i];
-    if (q && q[i] > grp.maxQ) grp.maxQ = q[i];
-    if (minx[i] < grp.minx) grp.minx = minx[i];
-    if (maxx[i] > grp.maxx) grp.maxx = maxx[i];
-    if (miny[i] < grp.miny) grp.miny = miny[i];
-    if (maxy[i] > grp.maxy) grp.maxy = maxy[i];
-    grp.all.push(i);
+// Adds stroke `i` of a pack (see stroke-pack.js); strokes can be added at any time.
+export function gridAdd(grid, p, i) {
+  if (i >= grid.seen.length) {
+    const seen = new Int32Array(p.cap);
+    seen.set(grid.seen);
+    grid.seen = seen;
+  }
+  const minx = p.minx[i], maxx = p.maxx[i], miny = p.miny[i], maxy = p.maxy[i], ext = p.extent[i], q = p.q[i];
+  const t = tierOfExtent(ext);
+  let grp = grid.byTier.get(t);
+  if (!grp) {
+    const cellSize = 2 ** (t + CELL_SHIFT);
+    grp = {
+      tier: t,
+      cellSize,
+      coarseSize: cellSize * (2 ** COARSE_SHIFT),
+      megaSize: cellSize * (2 ** MEGA_SHIFT),
+      minExt: ext, maxExt: ext, minQ: q, maxQ: q, minx, maxx, miny, maxy,
+      cells: new Map(),
+      coarseCells: new Map(),
+      megaCells: new Map(),
+      overflow: [],
+      all: [],
+    };
+    grid.byTier.set(t, grp);
+    // Largest strokes first
+    grid.tiers.push(grp);
+    grid.tiers.sort((a, b) => b.tier - a.tier);
+  }
+  if (ext < grp.minExt) grp.minExt = ext;
+  if (ext > grp.maxExt) grp.maxExt = ext;
+  if (q < grp.minQ) grp.minQ = q;
+  if (q > grp.maxQ) grp.maxQ = q;
+  if (minx < grp.minx) grp.minx = minx;
+  if (maxx > grp.maxx) grp.maxx = maxx;
+  if (miny < grp.miny) grp.miny = miny;
+  if (maxy > grp.maxy) grp.maxy = maxy;
+  grp.all.push(i);
 
-    const inv = 1 / grp.cellSize;
-    const cx0 = Math.floor(minx[i] * inv);
-    const cx1 = Math.floor(maxx[i] * inv);
-    const cy0 = Math.floor(miny[i] * inv);
-    const cy1 = Math.floor(maxy[i] * inv);
-    const span = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
-    if (span <= MAX_CELLS_PER_STROKE) {
-      for (let cy = cy0; cy <= cy1; cy++) {
-        for (let cx = cx0; cx <= cx1; cx++) {
-          const k = cellKey(cx, cy);
-          let list = grp.cells.get(k);
-          if (!list) { list = []; grp.cells.set(k, list); }
-          list.push(i);
-        }
+  const inv = 1 / grp.cellSize;
+  const cx0 = Math.floor(minx * inv);
+  const cx1 = Math.floor(maxx * inv);
+  const cy0 = Math.floor(miny * inv);
+  const cy1 = Math.floor(maxy * inv);
+  if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) <= MAX_CELLS_PER_STROKE) {
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const k = cellKey(cx, cy);
+        const list = grp.cells.get(k);
+        if (list) list.push(i);
+        else grp.cells.set(k, [i]);
       }
-    } else {
-      grp.overflow.push(i);
     }
-
-    // Center point sample into coarse/mega grids for O(1) zoomed-out echo discovery
-    const mx = (minx[i] + maxx[i]) * 0.5;
-    const my = (miny[i] + maxy[i]) * 0.5;
-    pushSample(grp.coarseCells, cellKey(Math.floor(mx / grp.coarseSize), Math.floor(my / grp.coarseSize)), i);
-    pushSample(grp.megaCells, cellKey(Math.floor(mx / grp.megaSize), Math.floor(my / grp.megaSize)), i);
+  } else {
+    grp.overflow.push(i);
   }
 
-  // Sort tiers descending (coarsest/largest strokes first, preserving extent DESC priority)
-  const tiers = Array.from(tierMap.values()).sort((a, b) => b.tier - a.tier);
-  return {
-    tiers,
-    seen: new Int32Array(n),
-    stamp: 0,
-  };
+  // Center point sample into coarse/mega grids for O(1) zoomed-out echo discovery
+  const mx = (minx + maxx) * 0.5;
+  const my = (miny + maxy) * 0.5;
+  pushSample(grp.coarseCells, cellKey(Math.floor(mx / grp.coarseSize), Math.floor(my / grp.coarseSize)), i);
+  pushSample(grp.megaCells, cellKey(Math.floor(mx / grp.megaSize), Math.floor(my / grp.megaSize)), i);
 }
 
 export function nextSeenStamp(grid) {
@@ -114,7 +107,7 @@ export function nextSeenStamp(grid) {
   return grid.stamp;
 }
 
-function probeCellMap(seen, stamp, cellMap, cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, perCellCap = 0, satOpts = null) {
+function probeCellMap(seen, stamp, cellMap, cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, satOpts = null) {
   const inv = 1 / cellSize;
   const cx0 = Math.floor(qMinx * inv);
   const cx1 = Math.floor(qMaxx * inv);
@@ -125,22 +118,13 @@ function probeCellMap(seen, stamp, cellMap, cellSize, qMinx, qMaxx, qMiny, qMaxy
       const list = cellMap.get(cellKey(cx, cy));
       if (!list) continue;
       if (satOpts && list.length >= SAMPLE_PER_CELL) {
-        satOpts.saturated = true;
-        if (satOpts.onSaturatedCell) {
-          satOpts.onSaturatedCell(cx * cellSize, (cx + 1) * cellSize, cy * cellSize, (cy + 1) * cellSize);
-        }
+        satOpts.onSaturatedCell?.(cx * cellSize, (cx + 1) * cellSize, cy * cellSize, (cy + 1) * cellSize);
       }
-      let cellAccepted = 0;
       for (let i = 0; i < list.length; i++) {
         const idx = list[i];
         if (seen[idx] === stamp) continue;
         seen[idx] = stamp;
-        const res = onIndex(idx);
-        if (res === false) return false;
-        if (perCellCap > 0 && res === 1) {
-          cellAccepted++;
-          if (cellAccepted >= perCellCap) break;
-        }
+        if (onIndex(idx) === false) return false;
       }
     }
   }
@@ -153,7 +137,6 @@ export function visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, onInd
   }
   const seen = grid.seen;
   const sampleOk = opts ? Boolean(opts.sampleOk) : false;
-  const perCellCap = opts && opts.perCellCap > 0 ? opts.perCellCap : 0;
   const inv = 1 / grp.cellSize;
   const cx0 = Math.floor(qMinx * inv);
   const cx1 = Math.floor(qMaxx * inv);
@@ -168,7 +151,7 @@ export function visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, onInd
       seen[idx] = stamp;
       if (onIndex(idx) === false) return false;
     }
-    return probeCellMap(seen, stamp, grp.cells, grp.cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex, perCellCap, null);
+    return probeCellMap(seen, stamp, grp.cells, grp.cellSize, qMinx, qMaxx, qMiny, qMaxy, onIndex);
   }
 
   if (sampleOk) {
@@ -178,13 +161,13 @@ export function visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, onInd
     const ccCount = (Math.floor(pMaxx * cInv) - Math.floor(pMinx * cInv) + 1)
       * (Math.floor(pMaxy * cInv) - Math.floor(pMiny * cInv) + 1);
     if (ccCount <= MAX_PROBE_CELLS) {
-      return probeCellMap(seen, stamp, grp.coarseCells, grp.coarseSize, pMinx, pMaxx, pMiny, pMaxy, onIndex, 0, opts);
+      return probeCellMap(seen, stamp, grp.coarseCells, grp.coarseSize, pMinx, pMaxx, pMiny, pMaxy, onIndex, opts);
     }
     const mInv = 1 / grp.megaSize;
     const mcCount = (Math.floor(pMaxx * mInv) - Math.floor(pMinx * mInv) + 1)
       * (Math.floor(pMaxy * mInv) - Math.floor(pMiny * mInv) + 1);
     if (mcCount <= MAX_PROBE_CELLS) {
-      return probeCellMap(seen, stamp, grp.megaCells, grp.megaSize, pMinx, pMaxx, pMiny, pMaxy, onIndex, 0, opts);
+      return probeCellMap(seen, stamp, grp.megaCells, grp.megaSize, pMinx, pMaxx, pMiny, pMaxy, onIndex, opts);
     }
   }
 

@@ -287,59 +287,25 @@ export function queryTile(dbCtx, canvasId, z, x, y, limits, opts = null) {
     err.status = 404;
     throw err;
   }
-  const scale = 2 ** z;
-  const tileWorld = limits.TILE_PX / scale;
-  const minx = x * tileWorld;
-  const maxx = (x + 1) * tileWorld;
-  const miny = y * tileWorld;
-  const maxy = (y + 1) * tileWorld;
-  const minPx = (opts && opts.minScreenPx > 0) ? opts.minScreenPx : limits.TILE_MIN_EXTENT_PX;
-  const maxStrokes = (opts && opts.maxStrokes > 0) ? Math.min(limits.TILE_MAX_STROKES, opts.maxStrokes) : limits.TILE_MAX_STROKES;
-  const skipEchoes = Boolean(opts && opts.skipEchoes);
-  const minExtent = minPx / scale;
-
-  let metaRows;
-  let payloadRows;
-  let payloadJsons = null;
-  let hiddenRows;
-  let incomplete = false;
-  let preformatted = false;
   if (dbCtx.spatial) {
-    const res = dbCtx.spatial.query(
-      canvas, minx, maxx, miny, maxy, minExtent, maxStrokes, 64, z,
-      opts ? {
-        binary: Boolean(opts.binary),
-        compact: Boolean(opts.compact),
-        skipEchoes,
-        skipCover: Boolean(opts.skipCover),
-      } : null,
-    );
-    metaRows = res.visibleMeta;
-    payloadRows = res.payloads;
-    payloadJsons = res.payloadJsons || null;
-    hiddenRows = res.hiddenRows;
-    incomplete = Boolean(res.incomplete);
-    preformatted = Boolean(res.preformatted);
-  } else {
-    const rows = dbCtx.stmts.queryTile.all(
-      canvasId, minx, maxx, miny, maxy, minExtent, maxStrokes,
-    );
-    rows.sort((a, b) => a.id - b.id);
-    metaRows = rows;
-    payloadRows = rows;
-    hiddenRows = skipEchoes ? [] : dbCtx.stmts.queryTileHidden.all(canvasId, minx, maxx, miny, maxy, minExtent);
+    const { rows, complete, echoes } = dbCtx.spatial.tileRows(canvas, z, x, y, limits, opts || {});
+    return { rev: canvas.rev, state: canvas.state, strokes: rows.map(formatPublicStroke), echoes, complete };
   }
-
-  const echoes = skipEchoes ? [] : extractTileEchoes(metaRows, hiddenRows, z, tileWorld, minx, miny);
-  const complete = !skipEchoes && !incomplete && payloadRows.length < maxStrokes && hiddenRows.length === 0;
-
+  const tileWorld = limits.TILE_PX / (2 ** z);
+  const minx = x * tileWorld;
+  const miny = y * tileWorld;
+  const minExtent = limits.TILE_MIN_EXTENT_PX / (2 ** z);
+  const maxStrokes = limits.TILE_MAX_STROKES;
+  const box = [canvasId, minx, minx + tileWorld, miny, miny + tileWorld, minExtent];
+  const rows = dbCtx.stmts.queryTile.all(...box, maxStrokes);
+  rows.sort((a, b) => a.id - b.id);
+  const hiddenRows = dbCtx.stmts.queryTileHidden.all(...box);
   return {
     rev: canvas.rev,
     state: canvas.state,
-    strokes: preformatted ? payloadRows : payloadRows.map(formatPublicStroke),
-    payloadJsons,
-    echoes,
-    complete,
+    strokes: rows.map(formatPublicStroke),
+    echoes: extractTileEchoes(rows, hiddenRows, z, tileWorld, minx, miny),
+    complete: rows.length < maxStrokes && hiddenRows.length === 0,
   };
 }
 
@@ -350,39 +316,12 @@ export const FACE_SNAP_SIZES = Object.freeze({
   side: Object.freeze({ px: 448, maxStrokes: 700, minPx: 2 }),
 });
 
-export function queryFaceSnap(dbCtx, canvasId, cx, cy, spanW, size = FACE_SNAP_SIZES.side) {
-  const { px, maxStrokes, minPx } = size;
-  const canvas = dbCtx.stmts.getCanvasById.get(canvasId);
-  if (!canvas) return null;
-  const safeSpan = Math.max(1e-4, Math.min(2 ** 28, Number(spanW) || 1024));
-  const half = safeSpan * 0.52;
-  const minx = cx - half;
-  const maxx = cx + half;
-  const miny = cy - half;
-  const maxy = cy + half;
-  const effZoom = px / safeSpan;
-  const minExtent = minPx / effZoom;
-  const tileZ = Math.max(-12, Math.min(12, Math.round(Math.log2(effZoom))));
-  if (dbCtx.spatial) {
-    const res = dbCtx.spatial.query(
-      canvas, minx, maxx, miny, maxy, minExtent, maxStrokes, 0, tileZ,
-      { binary: true, skipEchoes: true, skipCover: true, lodScale: effZoom * 1.5 },
-    );
-    return {
-      rev: canvas.rev,
-      strokes: res.payloads,
-      echoes: [],
-      complete: res.payloads.length < maxStrokes,
-    };
-  }
-  const rows = dbCtx.stmts.queryTile.all(canvasId, minx, maxx, miny, maxy, minExtent, maxStrokes);
-  rows.sort((a, b) => a.id - b.id);
-  return {
-    rev: canvas.rev,
-    strokes: rows.map(formatPublicStroke),
-    echoes: [],
-    complete: rows.length < maxStrokes,
-  };
+// The strokes of one face as a binary tile.
+export function faceSnapBytes(dbCtx, canvas, cx, cy, span, { px, maxStrokes, minPx }) {
+  const half = span * 0.52;
+  const zoom = px / span;
+  const area = { x0: cx - half, x1: cx + half, y0: cy - half, y1: cy + half };
+  return dbCtx.spatial.faceBytes(canvas, area, minPx / zoom, maxStrokes, zoom * 1.5);
 }
 
 function undoStrokeTx(dbCtx, { strokeId, sessionId, isMaster = false, nowMs, limits }) {

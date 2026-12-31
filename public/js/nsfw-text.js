@@ -52,19 +52,30 @@ const LOOKALIKES = [
   'CANAL', 'CORAL', 'ARIAL', 'CUMIN', 'BUNNY', 'FUNNY', 'PUPPY', 'HAPPY', 'PUSH', 'MUSHY',
 ];
 
-function minEndpointPairDist(aPts, bPts) {
+// Up to 24 points along a stroke as x, y, x, y ...; kept, because every stroke is compared with many others
+function samplesOf(feat) {
+  if (feat._samples) return feat._samples;
+  const { pts } = feat;
+  const step = Math.max(1, Math.floor(pts.length / 12));
+  const out = new Float64Array(Math.ceil(pts.length / step) * 2);
+  for (let i = 0, k = 0; i < pts.length; i += step) { out[k++] = pts[i].x; out[k++] = pts[i].y; }
+  feat._samples = out;
+  return out;
+}
+
+function minSampleDist(a, b) {
+  const p = samplesOf(a);
+  const q = samplesOf(b);
   let best = Infinity;
-  const aStep = Math.max(1, Math.floor(aPts.length / 12));
-  const bStep = Math.max(1, Math.floor(bPts.length / 12));
-  for (let i = 0; i < aPts.length; i += aStep) {
-    const ax = aPts[i].x;
-    const ay = aPts[i].y;
-    for (let j = 0; j < bPts.length; j += bStep) {
-      const d = Math.hypot(ax - bPts[j].x, ay - bPts[j].y);
+  for (let i = 0; i < p.length; i += 2) {
+    for (let j = 0; j < q.length; j += 2) {
+      const dx = p[i] - q[j];
+      const dy = p[i + 1] - q[j + 1];
+      const d = dx * dx + dy * dy;
       if (d < best) best = d;
     }
   }
-  return best;
+  return Math.sqrt(best);
 }
 
 function strokesTouchForGlyph(a, b) {
@@ -104,7 +115,7 @@ function strokesTouchForGlyph(a, b) {
     }
   }
 
-  const d = minEndpointPairDist(a.pts, b.pts);
+  const d = minSampleDist(a, b);
   if (d > tol * 1.12) return false;
   const xOverlap = Math.min(a.maxx, b.maxx) - Math.max(a.minx, b.minx);
   const inkXOverlap = xOverlap + (a.width + b.width) * 0.5;

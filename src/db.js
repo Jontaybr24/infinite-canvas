@@ -310,8 +310,8 @@ export function openDb(dataDir) {
       ON strokes(created_at) WHERE removed_at IS NULL
   `);
   db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_strokes_canvas_id
-      ON strokes(canvas_id, id) WHERE removed_at IS NULL
+    DROP INDEX IF EXISTS idx_strokes_canvas_id;
+    CREATE INDEX IF NOT EXISTS idx_strokes_sheet ON strokes(canvas_id)
   `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_strokes_stats
@@ -384,10 +384,10 @@ export function openDb(dataDir) {
       SELECT COUNT(*) AS cnt FROM strokes WHERE created_at >= ? AND removed_at IS NULL
     `),
     getCanvasTimeBounds: db.prepare(`
-      SELECT MIN(s.created_at) AS minAt, MAX(s.created_at) AS maxAt
-      FROM strokes s
-      JOIN canvases c ON c.id = s.canvas_id
-      WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
+      SELECT MIN((SELECT MIN(created_at) FROM strokes WHERE canvas_id = c.id AND removed_at IS NULL)) AS minAt,
+             MAX((SELECT MAX(created_at) FROM strokes WHERE canvas_id = c.id AND removed_at IS NULL)) AS maxAt
+      FROM canvases c
+      WHERE c.id = ? OR c.parent_id = ?
     `),
 
     // Strokes
@@ -467,22 +467,20 @@ export function openDb(dataDir) {
       ORDER BY s.extent DESC
       LIMIT 64
     `),
-    loadCanvasSpatial: db.prepare(`
-      SELECT s.id, s.q, s.extent, s.width, s.color, s.flag, s.flag_override,
+    // Removed strokes come along too, so a restored one is already in its place
+    loadSheetChunk: db.prepare(`
+      SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts, s.extent,
+             s.created_at, s.removed_at, s.flag, s.flag_override,
              rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
-      WHERE s.canvas_id = ? AND s.removed_at IS NULL
-      ORDER BY s.extent DESC
-    `),
-    loadCanvasSpatialChunk: db.prepare(`
-      SELECT s.id, s.q, s.extent, s.width, s.color, s.flag, s.flag_override,
-             rt.minx, rt.maxx, rt.miny, rt.maxy
-      FROM strokes s
-      JOIN strokes_rt rt ON rt.id = s.id
-      WHERE s.canvas_id = ? AND s.removed_at IS NULL AND s.id > ?
+      WHERE s.canvas_id = ? AND s.id > ?
       ORDER BY s.id ASC
       LIMIT ?
+    `),
+    listSheetFlags: db.prepare(`
+      SELECT id, flag, flag_override FROM strokes
+      WHERE canvas_id = ? AND removed_at IS NULL AND flag IS NOT NULL
     `),
     loadCanvasActiveMetaChunk: db.prepare(REPORT_SQL.loadCanvasActiveMetaChunk),
     loadCanvasAllActiveStrokes: db.prepare(`

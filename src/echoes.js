@@ -3,28 +3,32 @@
 import { drawZoomFromQ } from '../public/shared/codec.js';
 import { flagCodeFromRow } from './safety.js';
 
-function rowsOverlap(a, b) {
-  return a.maxx >= b.minx && a.minx <= b.maxx && a.maxy >= b.miny && a.miny <= b.maxy;
+export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, tileOriginX = null, tileOriginY = null) {
+  const rows = [...visibleRows, ...hiddenRows];
+  const col = (name) => rows.map((r) => r[name]);
+  const flag = rows.map((r) => (typeof r.flag === 'number' ? r.flag : flagCodeFromRow(r)));
+  const cols = { ids: col('id'), q: col('q'), minx: col('minx'), maxx: col('maxx'), miny: col('miny'), maxy: col('maxy'), flag };
+  const vis = visibleRows.map((_, i) => i);
+  const hid = hiddenRows.map((_, i) => visibleRows.length + i);
+  return findEchoes(cols, vis, hid, tileZ, tileWorld, tileOriginX, tileOriginY);
 }
 
-export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, tileOriginX = null, tileOriginY = null) {
-  const vn = visibleRows.length;
-  const hn = hiddenRows.length;
+// The same on columns of numbers: `vis` and `hid` are lists of row numbers.
+export function findEchoes({ ids, q, minx, maxx, miny, maxy, flag }, vis, hid, tileZ, tileWorld, tileOriginX, tileOriginY) {
+  const vn = vis.length;
+  const hn = hid.length;
   if (vn === 0 && hn === 0) return [];
 
   let minQ = Infinity;
   let maxQ = 0;
   let baseX = tileOriginX;
   let baseY = tileOriginY;
-  for (let i = 0; i < vn; i++) {
-    const q = visibleRows[i].q;
-    if (q < minQ) minQ = q;
-    if (q > maxQ) maxQ = q;
-  }
-  for (let i = 0; i < hn; i++) {
-    const q = hiddenRows[i].q;
-    if (q < minQ) minQ = q;
-    if (q > maxQ) maxQ = q;
+  for (const list of [vis, hid]) {
+    for (let k = 0; k < list.length; k++) {
+      const v = q[list[k]];
+      if (v < minQ) minQ = v;
+      if (v > maxQ) maxQ = v;
+    }
   }
 
   const canHaveBuried = vn > 0 && maxQ >= minQ * 4;
@@ -33,45 +37,35 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
   const cellSize = Math.max(1e-6, tileWorld / 8);
   const buckets = new Map();
   let grid = null;
+  const cellOf = (v, base) => Math.max(0, Math.min(7, Math.floor((v - base) / cellSize)));
 
   if (canHaveBuried) {
     if (baseX === null || baseY === null) {
-      let gx0 = Infinity;
-      let gy0 = Infinity;
-      for (let i = 0; i < vn; i++) {
-        if (visibleRows[i].minx < gx0) gx0 = visibleRows[i].minx;
-        if (visibleRows[i].miny < gy0) gy0 = visibleRows[i].miny;
+      baseX = Infinity;
+      baseY = Infinity;
+      for (const i of vis) {
+        if (minx[i] < baseX) baseX = minx[i];
+        if (miny[i] < baseY) baseY = miny[i];
       }
-      baseX = Number.isFinite(gx0) ? gx0 : 0;
-      baseY = Number.isFinite(gy0) ? gy0 : 0;
     }
-
-    const macroThreshold = minQ * 4;
     const macros = [];
-    for (let i = 0; i < vn; i++) {
-      const m = visibleRows[i];
-      if (m.q >= macroThreshold) macros.push(m);
-    }
+    for (let k = 0; k < vn; k++) if (q[vis[k]] >= minQ * 4) macros.push(vis[k]);
     if (macros.length > 0) {
       // Single sort by q DESC (smallest macroDrawZ first), then insert up to 16 macros per cell (~50x faster than 64 sorts).
-      macros.sort((a, b) => (b.q - a.q) || (b.id - a.id));
+      macros.sort((a, b) => (q[b] - q[a]) || (ids[b] - ids[a]));
       grid = new Array(64);
       let fullCells = 0;
       const cellLimit = 16;
-      for (let i = 0; i < macros.length && fullCells < 64; i++) {
-        const m = macros[i];
-        const cx0 = Math.max(0, Math.min(7, Math.floor((m.minx - baseX) / cellSize)));
-        const cx1 = Math.max(0, Math.min(7, Math.floor((m.maxx - baseX) / cellSize)));
-        const cy0 = Math.max(0, Math.min(7, Math.floor((m.miny - baseY) / cellSize)));
-        const cy1 = Math.max(0, Math.min(7, Math.floor((m.maxy - baseY) / cellSize)));
-        for (let cy = cy0; cy <= cy1; cy++) {
-          const rowOff = cy * 8;
-          for (let cx = cx0; cx <= cx1; cx++) {
-            const ci = rowOff + cx;
-            let list = grid[ci];
+      for (let k = 0; k < macros.length && fullCells < 64; k++) {
+        const m = macros[k];
+        const cx1 = cellOf(maxx[m], baseX);
+        const cy1 = cellOf(maxy[m], baseY);
+        for (let cy = cellOf(miny[m], baseY); cy <= cy1; cy++) {
+          for (let cx = cellOf(minx[m], baseX); cx <= cx1; cx++) {
+            const ci = cy * 8 + cx;
+            const list = grid[ci];
             if (!list) {
-              list = [m];
-              grid[ci] = list;
+              grid[ci] = [m];
             } else if (list.length < cellLimit) {
               list.push(m);
               if (list.length === cellLimit) fullCells++;
@@ -82,13 +76,12 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
     }
   }
 
-  function addCandidate(r, buried, macroDrawZ) {
-    const cx = (r.minx + r.maxx) * 0.5;
-    const cy = (r.miny + r.maxy) * 0.5;
+  function addCandidate(i, buried, macroDrawZ) {
+    const cx = (minx[i] + maxx[i]) * 0.5;
+    const cy = (miny[i] + maxy[i]) * 0.5;
     const key = `${Math.floor(cx / cellSize)}:${Math.floor(cy / cellSize)}`;
-    const drawZ = Math.log2(drawZoomFromQ(r.q));
+    const drawZ = Math.log2(drawZoomFromQ(q[i]));
     const desiredZ = Math.max(tileZ + 2, Math.min(10, Math.round(drawZ)));
-    const isFlagged = typeof r.flag === 'number' ? r.flag > 0 : flagCodeFromRow(r) > 0;
     let b = buckets.get(key);
     if (!b) {
       b = { sx: 0, sy: 0, count: 0, safeSx: 0, safeSy: 0, safeCount: 0, targetZ: desiredZ, buried, macroDrawZ };
@@ -97,7 +90,7 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
     b.sx += cx;
     b.sy += cy;
     b.count += 1;
-    if (!isFlagged) {
+    if (!flag[i]) {
       b.safeSx += cx;
       b.safeSy += cy;
       b.safeCount += 1;
@@ -109,37 +102,30 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
     }
   }
 
-  function findCoveringMacroZ(s) {
+  function findCoveringMacroZ(i) {
     if (!grid) return null;
-    const cx = Math.max(0, Math.min(7, Math.floor(((s.minx + s.maxx) * 0.5 - baseX) / cellSize)));
-    const cy = Math.max(0, Math.min(7, Math.floor(((s.miny + s.maxy) * 0.5 - baseY) / cellSize)));
-    const list = grid[cy * 8 + cx];
+    const list = grid[cellOf((miny[i] + maxy[i]) * 0.5, baseY) * 8 + cellOf((minx[i] + maxx[i]) * 0.5, baseX)];
     if (!list) return null;
-    const needQ = s.q * 4;
     for (let j = 0; j < list.length; j++) {
       const m = list[j];
-      if (m.q < needQ) break;
-      if (m.id > s.id && rowsOverlap(s, m)) {
-        return Math.log2(drawZoomFromQ(m.q));
+      if (q[m] < q[i] * 4) break;
+      if (ids[m] > ids[i] && maxx[i] >= minx[m] && minx[i] <= maxx[m] && maxy[i] >= miny[m] && miny[i] <= maxy[m]) {
+        return Math.log2(drawZoomFromQ(q[m]));
       }
     }
     return null;
   }
 
   if (canHaveBuried) {
-    const fineCeiling = maxQ * 0.25;
-    for (let i = 0; i < vn; i++) {
-      const s = visibleRows[i];
-      if (s.q > fineCeiling) continue;
-      const mz = findCoveringMacroZ(s);
-      if (mz !== null) addCandidate(s, true, mz);
+    for (let k = 0; k < vn; k++) {
+      if (q[vis[k]] > maxQ * 0.25) continue;
+      const mz = findCoveringMacroZ(vis[k]);
+      if (mz !== null) addCandidate(vis[k], true, mz);
     }
   }
-
-  for (let i = 0; i < hn; i++) {
-    const s = hiddenRows[i];
-    const mz = canHaveBuried ? findCoveringMacroZ(s) : null;
-    addCandidate(s, mz !== null, mz);
+  for (let k = 0; k < hn; k++) {
+    const mz = canHaveBuried ? findCoveringMacroZ(hid[k]) : null;
+    addCandidate(hid[k], mz !== null, mz);
   }
 
   if (buckets.size === 0) return [];

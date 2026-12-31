@@ -1,1174 +1,527 @@
-// Per-canvas in-memory extent-tiered spatial index & pre-encoded tile response cache.
+// Every sheet that is in use, held in memory: which strokes a tile, a view or a face shows, and the
+// finished answers. Adding, removing and hiding strokes change it in place; nothing is ever rebuilt.
 
 import { flagCodeFromRow } from './safety.js';
-import { LOD_MAX_SCREEN_PX, VOLUME_TOLERANCE, reducePointBytes } from './stroke-lod.js';
-import { buildTieredSpatialGrid, nextSeenStamp, visitTierBox } from './spatial-grid.js';
+import { LOD_MAX_SCREEN_PX } from './stroke-lod.js';
+import { findEchoes } from './echoes.js';
+import { createGrid, gridAdd, nextSeenStamp, visitTierBox } from './spatial-grid.js';
+import {
+  createPack, encodePacked, encodeTiles, findStroke, hasTiny, pushStroke, tinyBytes,
+} from './stroke-pack.js';
 
-const MAX_INDEXED_STROKES = 500_000;
-const MAX_INDEXED_SHEETS = 64;
-const PENDING_MERGE_THRESHOLD = 256;
-const MAX_RESP_CACHE_BYTES = 160 * 1024 * 1024;
-const MAX_PAYLOAD_CACHE = 220_000;
-const PK_CHUNK_SIZE = 500;
-const GRID_MIN_STROKES = 2048;
-const PREWARM_CHUNK_SIZE = 2000;
-const MAX_COVER_CACHE = 300_000;
+const MAX_STROKES = 500_000; // about 100 MB
+const MAX_SHEETS = 64;
+const MAX_ANSWER_BYTES = 48 * 1024 * 1024;
+const LOAD_STEP = 500; // rows read before other visitors get a turn
+const WARM_MS = 4;
+const SMALL_SHEET = 2048;
+const pause = () => new Promise((resolve) => { setImmediate(resolve); });
 
-// Cached stroke payload; its reduced copies are built on first use.
-function makePayloadEntry(raw, pub = null) {
-  return { raw, pub, json: null, tinyRaw: undefined, tinyPtsB64: undefined, volumeRaw: undefined };
-}
-
-function tinyRawOf(entry) {
-  if (entry.tinyRaw === undefined) {
-    const ptsBytes = reducePointBytes(entry.raw.ptsBytes);
-    entry.tinyRaw = ptsBytes ? { ...entry.raw, ptsBytes } : null;
+// Keeps the `need` largest strokes of `list` (equal sizes: the older ones), in no special order.
+function keepLargest(list, need, extent) {
+  const v = new Float32Array(list.length);
+  for (let k = 0; k < v.length; k++) v[k] = extent[list[k]];
+  let lo = 0;
+  let hi = v.length - 1;
+  const target = need - 1;
+  while (lo < hi) {
+    const pivot = v[(lo + hi) >>> 1];
+    let i = lo;
+    let j = hi;
+    while (i <= j) {
+      while (v[i] > pivot) i++;
+      while (v[j] < pivot) j--;
+      if (i <= j) { const t = v[i]; v[i] = v[j]; v[j] = t; i++; j--; }
+    }
+    if (target <= j) hi = j;
+    else if (target >= i) lo = i;
+    else break;
   }
-  return entry.tinyRaw;
-}
-
-function volumeRawOf(entry) {
-  if (entry.volumeRaw === undefined) {
-    const ptsBytes = reducePointBytes(entry.raw.ptsBytes, VOLUME_TOLERANCE);
-    entry.volumeRaw = ptsBytes ? { ...entry.raw, ptsBytes } : entry.raw;
+  const limit = v[target];
+  const out = [];
+  const ties = [];
+  for (let k = 0; k < list.length; k++) {
+    const e = extent[list[k]];
+    if (e > limit) out.push(list[k]);
+    else if (e === limit) ties.push(list[k]);
   }
-  return entry.volumeRaw;
-}
-
-function formatRowToRaw(row) {
-  const ptsBytes = row.pts instanceof Uint8Array
-    ? row.pts
-    : (typeof row.pts === 'string' ? Buffer.from(row.pts, 'base64') : new Uint8Array(0));
-  const out = {
-    id: row.id,
-    seq: row.id,
-    brush: row.brush,
-    color: row.color,
-    opacity: row.opacity,
-    width: row.width,
-    seed: row.seed,
-    ox: row.ox,
-    oy: row.oy,
-    q: row.q,
-    ptsBytes,
-  };
-  if (row.created_at != null) out.t = row.created_at;
-  const f = flagCodeFromRow(row);
-  if (f > 0) out.f = f;
+  ties.sort((a, b) => a - b);
+  for (let k = 0; out.length < need; k++) out.push(ties[k]);
   return out;
 }
 
-function ensurePubEntry(entry) {
-  if (!entry.pub) {
-    const r = entry.raw;
-    const pb = r.ptsBytes;
-    const ptsB64 = Buffer.from(pb.buffer, pb.byteOffset, pb.byteLength).toString('base64');
-    const pub = {
-      id: r.id, seq: r.seq, brush: r.brush, color: r.color, opacity: r.opacity,
-      width: r.width, seed: r.seed, ox: r.ox, oy: r.oy, q: r.q, pts: ptsB64,
-    };
-    if (r.t != null) pub.t = r.t;
-    if (r.f) pub.f = r.f;
-    entry.pub = pub;
-  }
-  return entry.pub;
-}
-
-function ensureTinyB64(entry) {
-  if (entry.tinyPtsB64 === undefined) {
-    const tiny = tinyRawOf(entry);
-    entry.tinyPtsB64 = tiny ? Buffer.from(tiny.ptsBytes).toString('base64') : null;
-  }
-  return entry.tinyPtsB64;
-}
-
-function colorLightnessByte(hex) {
-  if (typeof hex !== 'string' || hex.length !== 7 || hex[0] !== '#') return 35;
-  const n = Number.parseInt(hex.slice(1), 16);
-  if (!Number.isFinite(n)) return 35;
-  const r = ((n >>> 16) & 255) / 255;
-  const g = ((n >>> 8) & 255) / 255;
-  const b = (n & 255) / 255;
-  const rl = r <= 0.04045 ? r / 12.92 : ((r + 0.055) / 1.055) ** 2.4;
-  const gl = g <= 0.04045 ? g / 12.92 : ((g + 0.055) / 1.055) ** 2.4;
-  const bl = b <= 0.04045 ? b / 12.92 : ((b + 0.055) / 1.055) ** 2.4;
-  const y = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
-  return Math.max(0, Math.min(255, Math.round(Math.cbrt(Math.max(0, y)) * 255)));
-}
-
-function findFirstBelowExtent(extents, minExtent) {
-  let lo = 0;
-  let hi = extents.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (extents[mid] >= minExtent) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
 export function createSpatialManager(db, stmts) {
-  const indices = new Map();
-  const respCache = new Map();
-  const payloadCache = new Map();
-  let respBytes = 0;
-  let indexedStrokes = 0;
+  const packs = new Map(); // least recently used first
+  const loading = new Map(); // sheet id -> { pack, promise }
+  const answers = new Map();
+  let answerBytes = 0;
+  let strokesHeld = 0;
   let totalBuilds = 0;
   const buildsByCanvas = new Map();
+  let stopped = false;
 
-  function dropIndex(cid) {
-    const existing = indices.get(cid);
-    if (!existing) return;
-    indices.delete(cid);
-    indexedStrokes = Math.max(0, indexedStrokes - existing.ids.length);
+  function drop(id) {
+    const p = packs.get(id);
+    if (!p) return;
+    packs.delete(id);
+    strokesHeld -= p.n;
   }
 
-  function cachePayload(pub, rawPtsBuf = null) {
-    if (payloadCache.has(pub.id)) payloadCache.delete(pub.id);
-    const ptsBytes = rawPtsBuf instanceof Uint8Array
-      ? rawPtsBuf
-      : (typeof pub.pts === 'string' ? Buffer.from(pub.pts, 'base64') : new Uint8Array(0));
-    const raw = { ...pub, ptsBytes };
-    delete raw.pts;
-    payloadCache.set(pub.id, makePayloadEntry(raw, pub));
-    while (payloadCache.size > MAX_PAYLOAD_CACHE) {
-      const oldest = payloadCache.keys().next().value;
-      payloadCache.delete(oldest);
-    }
+  function addRows(p, rows) {
+    for (const r of rows) gridAdd(p.grid, p, pushStroke(p, r, r, flagCodeFromRow(r), r.pts));
   }
 
-  const chunkStmts = new Map();
-  function getChunkStmt(len) {
-    let s = chunkStmts.get(len);
-    if (!s) {
-      const ph = new Array(len).fill('?').join(',');
-      s = db.prepare(`
-        SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at, flag, flag_override
-        FROM strokes
-        WHERE id IN (${ph})
-      `);
-      chunkStmts.set(len, s);
-    }
-    return s;
+  function newPack(canvas) {
+    const p = createPack(canvas.id, Number(canvas.stroke_count || 0) + 256);
+    p.grid = createGrid(p.cap);
+    return p;
   }
 
-  function installRowsAsIndex(canvas, rows) {
-    const n = rows.length;
-    const ids = new Int32Array(n);
-    const minx = new Float64Array(n);
-    const maxx = new Float64Array(n);
-    const miny = new Float64Array(n);
-    const maxy = new Float64Array(n);
-    const extent = new Float32Array(n);
-    const width = new Float32Array(n);
-    const q = new Float32Array(n);
-    const luma = new Uint8Array(n);
-    const flag = new Uint8Array(n);
-    let minQ = Infinity;
-    for (let i = 0; i < n; i++) {
-      const r = rows[i];
-      ids[i] = r.id;
-      minx[i] = r.minx;
-      maxx[i] = r.maxx;
-      miny[i] = r.miny;
-      maxy[i] = r.maxy;
-      extent[i] = r.extent;
-      width[i] = r.width;
-      q[i] = r.q;
-      if (r.q < minQ) minQ = r.q;
-      luma[i] = colorLightnessByte(r.color);
-      flag[i] = flagCodeFromRow(r);
-    }
-    const grid = n >= GRID_MIN_STROKES ? buildTieredSpatialGrid(n, minx, maxx, miny, maxy, extent, q) : null;
-    const idx = {
-      canvasId: canvas.id,
-      strokeCount: canvas.stroke_count,
-      rev: canvas.rev,
-      ids, minx, maxx, miny, maxy, extent, width, q, luma, flag, minQ,
-      grid,
-      pending: [],
-      removedIds: new Set(),
-      coverCache: new Map(),
-    };
+  function install(p, canvas) {
+    p.count = canvas.stroke_count;
+    p.rev = canvas.rev;
+    drop(canvas.id);
+    packs.set(canvas.id, p);
+    strokesHeld += p.n;
     totalBuilds += 1;
     buildsByCanvas.set(canvas.id, (buildsByCanvas.get(canvas.id) || 0) + 1);
-    dropIndex(canvas.id);
-    indices.set(canvas.id, idx);
-    indexedStrokes += n;
-    while (indices.size > 1 && (indexedStrokes > MAX_INDEXED_STROKES || indices.size > MAX_INDEXED_SHEETS)) {
-      const oldest = indices.keys().next().value;
-      if (oldest === canvas.id) break;
-      dropIndex(oldest);
+    for (const id of packs.keys()) {
+      if (id === canvas.id || (strokesHeld <= MAX_STROKES && packs.size <= MAX_SHEETS)) break;
+      drop(id);
     }
-    return idx;
+    return p;
   }
 
-  function buildIndex(canvas) {
-    const rows = stmts.loadCanvasSpatial.all(canvas.id);
-    return installRowsAsIndex(canvas, rows);
+  function loadNow(canvas) {
+    const p = newPack(canvas);
+    for (let last = 0; ;) {
+      const rows = stmts.loadSheetChunk.all(canvas.id, last, 5000);
+      addRows(p, rows);
+      if (rows.length < 5000) return install(p, canvas);
+      last = rows[rows.length - 1].id;
+    }
   }
 
-  let prewarmAborted = false;
-  async function prewarmCanvas(canvas) {
-    if (!canvas || !stmts.loadCanvasSpatialChunk || prewarmAborted) return null;
-    const existing = indices.get(canvas.id);
-    if (existing && existing.strokeCount === canvas.stroke_count && existing.rev === canvas.rev) {
-      return existing;
+  const isFresh = (p, canvas) => Boolean(p) && p.count === canvas.stroke_count;
+
+  function getPack(canvas) {
+    const p = packs.get(canvas.id);
+    if (!isFresh(p, canvas)) return loadNow(canvas);
+    if (p.rev !== canvas.rev) {
+      // Closed, or strokes were hidden or shown by another path: only the flags can differ.
+      p.flag.fill(0, 0, p.n);
+      for (const r of stmts.listSheetFlags.all(canvas.id)) {
+        const i = findStroke(p, r.id);
+        if (i >= 0) p.flag[i] = flagCodeFromRow(r);
+      }
+      p.rev = canvas.rev;
     }
-    const cap = Math.max(256, Number(canvas.stroke_count || 0) + 128);
-    let ids = new Int32Array(cap);
-    let minx = new Float64Array(cap);
-    let maxx = new Float64Array(cap);
-    let miny = new Float64Array(cap);
-    let maxy = new Float64Array(cap);
-    let extent = new Float32Array(cap);
-    let width = new Float32Array(cap);
-    let q = new Float32Array(cap);
-    let luma = new Uint8Array(cap);
-    let flag = new Uint8Array(cap);
-    let n = 0;
-    let minQ = Infinity;
+    packs.delete(canvas.id);
+    packs.set(canvas.id, p);
+    return p;
+  }
 
-    const grow = (need) => {
-      const nextCap = Math.max(need, ids.length * 2);
-      const growArr = (Arr, cur) => { const a = new Arr(nextCap); a.set(cur); return a; };
-      ids = growArr(Int32Array, ids);
-      minx = growArr(Float64Array, minx);
-      maxx = growArr(Float64Array, maxx);
-      miny = growArr(Float64Array, miny);
-      maxy = growArr(Float64Array, maxy);
-      extent = growArr(Float32Array, extent);
-      width = growArr(Float32Array, width);
-      q = growArr(Float32Array, q);
-      luma = growArr(Uint8Array, luma);
-      flag = growArr(Uint8Array, flag);
-    };
-
-    let lastId = 0;
-    while (!prewarmAborted) {
-      let chunk;
+  // Loads a sheet in small steps so nobody else has to wait. Returns null when it is in memory already.
+  function ready(canvas) {
+    if (!canvas || isFresh(packs.get(canvas.id), canvas)) return null;
+    const busy = loading.get(canvas.id);
+    if (busy) return busy.promise;
+    const job = { pack: newPack(canvas), promise: null };
+    loading.set(canvas.id, job);
+    job.promise = (async () => {
       try {
-        chunk = stmts.loadCanvasSpatialChunk.all(canvas.id, lastId, PREWARM_CHUNK_SIZE);
-      } catch {
-        return null;
+        for (let last = 0; !stopped;) {
+          const rows = stmts.loadSheetChunk.all(canvas.id, last, LOAD_STEP);
+          addRows(job.pack, rows);
+          if (rows.length < LOAD_STEP) {
+            // Read and installed in one go, so no stroke can slip in between
+            const now = stmts.getCanvasById.get(canvas.id);
+            if (now) install(job.pack, now);
+            return;
+          }
+          last = rows[rows.length - 1].id;
+          await pause();
+        }
+      } finally {
+        loading.delete(canvas.id);
       }
-      if (!chunk || chunk.length === 0) break;
-      if (n + chunk.length > ids.length) grow(n + chunk.length);
-      for (let i = 0; i < chunk.length; i++) {
-        const r = chunk[i];
-        ids[n] = r.id;
-        minx[n] = r.minx;
-        maxx[n] = r.maxx;
-        miny[n] = r.miny;
-        maxy[n] = r.maxy;
-        extent[n] = r.extent;
-        width[n] = r.width;
-        q[n] = r.q;
-        if (r.q < minQ) minQ = r.q;
-        luma[n] = colorLightnessByte(r.color);
-        flag[n] = flagCodeFromRow(r);
-        n++;
-      }
-      lastId = chunk[chunk.length - 1].id;
-      if (chunk.length < PREWARM_CHUNK_SIZE) break;
-      await new Promise((r) => setImmediate(r));
-    }
-    if (prewarmAborted) return null;
-    let latest;
-    try { latest = stmts.getCanvasById ? stmts.getCanvasById.get(canvas.id) : canvas; } catch { return null; }
-    if (!latest || latest.stroke_count !== canvas.stroke_count || latest.rev !== canvas.rev) return null;
-    if (indices.has(canvas.id)) {
-      const cur = indices.get(canvas.id);
-      if (cur.strokeCount === latest.stroke_count && cur.rev === latest.rev) return cur;
-    }
-
-    // Trim typed arrays to exact count; for >= GRID_MIN_STROKES the tiered grid itself handles extent ordering
-    const sIds = ids.subarray(0, n);
-    const sMinx = minx.subarray(0, n);
-    const sMaxx = maxx.subarray(0, n);
-    const sMiny = miny.subarray(0, n);
-    const sMaxy = maxy.subarray(0, n);
-    const sExtent = extent.subarray(0, n);
-    const sWidth = width.subarray(0, n);
-    const sQ = q.subarray(0, n);
-    const sLuma = luma.subarray(0, n);
-    const sFlag = flag.subarray(0, n);
-    if (n < GRID_MIN_STROKES) {
-      // Small sheets still get indexed directly without blocking or sorting huge arrays
-      const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => (sExtent[b] - sExtent[a]) || (sIds[a] - sIds[b]));
-      const oIds = new Int32Array(n), oMinx = new Float64Array(n), oMaxx = new Float64Array(n);
-      const oMiny = new Float64Array(n), oMaxy = new Float64Array(n), oExt = new Float32Array(n);
-      const oW = new Float32Array(n), oQ = new Float32Array(n), oL = new Uint8Array(n), oF = new Uint8Array(n);
-      for (let i = 0; i < n; i++) {
-        const k = order[i];
-        oIds[i] = sIds[k]; oMinx[i] = sMinx[k]; oMaxx[i] = sMaxx[k]; oMiny[i] = sMiny[k]; oMaxy[i] = sMaxy[k];
-        oExt[i] = sExtent[k]; oW[i] = sWidth[k]; oQ[i] = sQ[k]; oL[i] = sLuma[k]; oF[i] = sFlag[k];
-      }
-      const idxSmall = {
-        canvasId: latest.id, strokeCount: latest.stroke_count, rev: latest.rev,
-        ids: oIds, minx: oMinx, maxx: oMaxx, miny: oMiny, maxy: oMaxy,
-        extent: oExt, width: oW, q: oQ, luma: oL, flag: oF, minQ,
-        grid: null, pending: [], removedIds: new Set(), coverCache: new Map(),
-      };
-      totalBuilds += 1;
-      buildsByCanvas.set(latest.id, (buildsByCanvas.get(latest.id) || 0) + 1);
-      dropIndex(latest.id);
-      indices.set(latest.id, idxSmall);
-      indexedStrokes += n;
-      return idxSmall;
-    }
-
-    await new Promise((r) => setImmediate(r));
-    if (prewarmAborted) return null;
-    const grid = buildTieredSpatialGrid(n, sMinx, sMaxx, sMiny, sMaxy, sExtent, sQ);
-    const idx = {
-      canvasId: latest.id,
-      strokeCount: latest.stroke_count,
-      rev: latest.rev,
-      ids: sIds, minx: sMinx, maxx: sMaxx, miny: sMiny, maxy: sMaxy,
-      extent: sExtent, width: sWidth, q: sQ, luma: sLuma, flag: sFlag, minQ,
-      grid,
-      pending: [],
-      removedIds: new Set(),
-      coverCache: new Map(),
-    };
-    totalBuilds += 1;
-    buildsByCanvas.set(latest.id, (buildsByCanvas.get(latest.id) || 0) + 1);
-    dropIndex(latest.id);
-    indices.set(latest.id, idx);
-    indexedStrokes += n;
-    while (indices.size > 1 && (indexedStrokes > MAX_INDEXED_STROKES || indices.size > MAX_INDEXED_SHEETS)) {
-      const oldest = indices.keys().next().value;
-      if (oldest === latest.id) break;
-      dropIndex(oldest);
-    }
-    return idx;
+    })();
+    return job.promise;
   }
 
-  function getIndex(canvas) {
-    const idx = indices.get(canvas.id);
-    if (idx && idx.strokeCount === canvas.stroke_count && idx.rev === canvas.rev) {
-      indices.delete(canvas.id);
-      indices.set(canvas.id, idx);
-      return idx;
+  // Loads a sheet and works out in advance what wide views need.
+  async function prewarmCanvas(canvas) {
+    await ready(canvas);
+    const p = packs.get(canvas.id);
+    let until = performance.now() + WARM_MS;
+    for (let i = 0; p && i < p.n; i++) {
+      hasTiny(p, i);
+      if (!p.removed[i]) findCover(p, i);
+      if ((i & 31) === 0 && performance.now() > until) {
+        await pause();
+        if (stopped || packs.get(canvas.id) !== p) return null;
+        until = performance.now() + WARM_MS;
+      }
     }
-    return buildIndex(canvas);
+    return p ?? null;
   }
 
-  function invalidateRespForBox(canvasId, box) {
-    if (respCache.size === 0) return;
-    for (const [k, entry] of respCache) {
-      if (entry.cid !== canvasId) continue;
-      if (!box || (entry.maxx >= box.minx && entry.minx <= box.maxx
-        && entry.maxy >= box.miny && entry.miny <= box.maxy)) {
-        respCache.delete(k);
-        respBytes = Math.max(0, respBytes - entry.bytes);
+  // ---- changes ----
+
+  function forgetAnswers(canvasId, box) {
+    for (const [k, e] of answers) {
+      if (e.cid !== canvasId) continue;
+      if (!box || (e.maxx >= box.minx && e.minx <= box.maxx && e.maxy >= box.miny && e.miny <= box.maxy)) {
+        answers.delete(k);
+        answerBytes -= e.bytes;
       }
     }
   }
 
-  function onAddStroke(canvasId, stroke, bbox, updatedCanvas) {
-    invalidateRespForBox(canvasId, bbox);
-    cachePayload(stroke);
-    const idx = indices.get(canvasId);
-    if (!idx) return;
-    idx.strokeCount = updatedCanvas.strokeCount;
-    idx.rev = updatedCanvas.rev ?? idx.rev;
-    idx.removedIds.delete(stroke.id);
+  function onAddStroke(canvasId, stroke, bbox, sheet) {
+    forgetAnswers(canvasId, bbox);
+    const p = packs.get(canvasId);
+    if (!p) return; // a sheet being loaded reads the new stroke from the database
+    if (p.n > 0 && stroke.id <= p.ids[p.n - 1]) { drop(canvasId); return; }
+    const row = { ...stroke, created_at: stroke.t, extent: Math.max(bbox.maxx - bbox.minx, bbox.maxy - bbox.miny) };
+    gridAdd(p.grid, p, pushStroke(p, row, bbox, stroke.f || 0, Buffer.from(stroke.pts, 'base64')));
+    strokesHeld += 1;
+    p.count = sheet.strokeCount;
+    p.rev = sheet.rev ?? p.rev;
     // Covers stay valid: they describe older strokes underneath, and a new stroke is the newest of all.
-    if (stroke.q < idx.minQ) idx.minQ = stroke.q;
-    idx.pending.push({
-      id: stroke.id,
-      minx: bbox.minx, maxx: bbox.maxx, miny: bbox.miny, maxy: bbox.maxy,
-      extent: Math.max(bbox.maxx - bbox.minx, bbox.maxy - bbox.miny),
-      width: stroke.width, q: stroke.q,
-      luma: colorLightnessByte(stroke.color),
-      flag: stroke.f || 0,
-    });
-    if (idx.pending.length >= PENDING_MERGE_THRESHOLD) dropIndex(canvasId);
   }
 
-  function onRemoveStrokes(canvasId, ids, bboxes, updatedCanvas) {
-    if (bboxes && bboxes.length > 0) {
-      for (const b of bboxes) invalidateRespForBox(canvasId, b);
-    } else {
-      invalidateRespForBox(canvasId, null);
-    }
-    for (const id of ids) payloadCache.delete(id);
-    const idx = indices.get(canvasId);
-    if (!idx) return;
-    idx.coverCache.clear();
-    for (const id of ids) idx.removedIds.add(id);
-    if (idx.pending.length > 0) {
-      const idSet = new Set(ids);
-      idx.pending = idx.pending.filter((p) => !idSet.has(p.id));
-    }
-    if (updatedCanvas) {
-      idx.strokeCount = updatedCanvas.strokeCount;
-      idx.rev = updatedCanvas.rev ?? (idx.rev + 1);
+  // The cover of larger, newer strokes above stroke `i` may have come from it.
+  function forgetCovers(p, i) {
+    const stamp = nextSeenStamp(p.grid);
+    for (const grp of p.grid.tiers) {
+      if (grp.maxQ < p.q[i] * 2) continue;
+      visitTierBox(p.grid, grp, stamp, p.minx[i], p.maxx[i], p.miny[i], p.maxy[i], (m) => {
+        if (m > i) p.coverState[m] = 0;
+        return true;
+      });
     }
   }
 
-  function onRestoreStrokes(canvasId, restoredItems, updatedCanvas) {
-    for (const item of restoredItems) invalidateRespForBox(canvasId, item.bbox);
-    dropIndex(canvasId);
-    if (updatedCanvas) invalidateRespForBox(canvasId, null);
+  function setRemoved(canvasId, ids, removed, sheet) {
+    const p = packs.get(canvasId);
+    for (const pack of [p, loading.get(canvasId)?.pack]) {
+      if (!pack) continue;
+      for (const id of ids) {
+        const i = findStroke(pack, id);
+        if (i < 0) continue;
+        pack.removed[i] = removed;
+        forgetCovers(pack, i);
+      }
+    }
+    if (p && sheet) {
+      p.count = sheet.strokeCount;
+      p.rev = sheet.rev ?? p.rev + 1;
+    }
+  }
+
+  function onRemoveStrokes(canvasId, ids, bboxes, sheet) {
+    if (bboxes && bboxes.length > 0) for (const b of bboxes) forgetAnswers(canvasId, b);
+    else forgetAnswers(canvasId, null);
+    setRemoved(canvasId, ids, 1, sheet);
+  }
+
+  function onRestoreStrokes(canvasId, items, sheet) {
+    forgetAnswers(canvasId, null);
+    setRemoved(canvasId, items.map((it) => it.stroke.id), 0, sheet);
+    if (!sheet) drop(canvasId);
   }
 
   function onFlagsUpdated(canvasId, changes, newRev) {
     if (!changes || changes.length === 0) return;
-    const changeMap = new Map();
-    for (let i = 0; i < changes.length; i++) {
-      const c = changes[i];
-      changeMap.set(c.id, c.f || 0);
-      payloadCache.delete(c.id);
-      if (c.bbox) invalidateRespForBox(canvasId, c.bbox);
+    const p = packs.get(canvasId);
+    for (const c of changes) {
+      if (c.bbox) forgetAnswers(canvasId, c.bbox);
+      for (const pack of [p, loading.get(canvasId)?.pack]) {
+        const i = pack ? findStroke(pack, c.id) : -1;
+        if (i >= 0) pack.flag[i] = c.f || 0;
+      }
     }
-    const idx = indices.get(canvasId);
-    if (!idx) return;
-    const { ids, flag, pending } = idx;
-    for (let i = 0; i < ids.length; i++) {
-      const nextF = changeMap.get(ids[i]);
-      if (nextF !== undefined) flag[i] = nextF;
-    }
-    for (let i = 0; i < pending.length; i++) {
-      const nextF = changeMap.get(pending[i].id);
-      if (nextF !== undefined) pending[i].flag = nextF;
-    }
-    if (Number.isInteger(newRev)) idx.rev = newRev;
+    if (p && Number.isInteger(newRev)) p.rev = newRev;
   }
+
+  // ---- questions ----
 
   // The finest art hidden under stroke `m`. Sent with every stroke that has any, at every zoom: the
   // page needs it to treat that stroke alike in all tiles, also in tiles it cuts out of larger ones.
-  function getMacroCoverMeta(idx, m) {
-    const known = idx.coverCache.get(m.id);
-    if (known !== undefined) return known;
-    const maxFineQ = m.q * 0.5;
-    if (maxFineQ < idx.minQ) {
-      idx.coverCache.set(m.id, null);
-      return null;
-    }
-    const { ids, minx, maxx, miny, maxy, q, luma, removedIds, pending, grid } = idx;
-    const hasRemoved = removedIds.size > 0;
-    const mId = m.id;
-    const bx0 = m.minx; const bx1 = m.maxx; const by0 = m.miny; const by1 = m.maxy;
+  function findCover(p, m) {
+    if (p.coverState[m] !== 0) return;
+    const maxFineQ = p.q[m] * 0.5;
+    p.coverState[m] = 1;
+    if (maxFineQ < p.minQ) return;
+    const { minx, maxx, miny, maxy, q, luma, removed, grid } = p;
+    const bx0 = minx[m], bx1 = maxx[m], by0 = miny[m], by1 = maxy[m];
     let minFineQ = Infinity;
     let lumaSum = 0;
     let count = 0;
     let checked = 0;
-
-    const inspectIdx = (i) => {
+    const inspect = (i) => {
       if (++checked > 256) return false;
-      if (ids[i] >= mId) return true;
-      const fq = q[i];
-      if (fq > maxFineQ) return true;
+      if (i >= m || q[i] > maxFineQ || removed[i]) return true;
       if (maxx[i] < bx0 || minx[i] > bx1 || maxy[i] < by0 || miny[i] > by1) return true;
-      if (hasRemoved && removedIds.has(ids[i])) return true;
-      if (fq < minFineQ) minFineQ = fq;
+      if (q[i] < minFineQ) minFineQ = q[i];
       lumaSum += luma[i];
       count++;
       return count < 32;
     };
-
-    if (grid) {
-      const stamp = nextSeenStamp(grid);
-      for (let ti = grid.tiers.length - 1; ti >= 0 && checked <= 256 && count < 32; ti--) {
-        const grp = grid.tiers[ti];
-        if (grp.minQ > maxFineQ) continue;
-        visitTierBox(grid, grp, stamp, bx0, bx1, by0, by1, inspectIdx, { sampleOk: true });
-      }
-    } else {
-      for (let i = 0; i < ids.length; i++) {
-        if (inspectIdx(i) === false) break;
-      }
+    const stamp = nextSeenStamp(grid);
+    for (let ti = grid.tiers.length - 1; ti >= 0 && checked <= 256 && count < 32; ti--) {
+      const grp = grid.tiers[ti];
+      if (grp.minQ > maxFineQ) continue;
+      visitTierBox(grid, grp, stamp, bx0, bx1, by0, by1, inspect, { sampleOk: true });
     }
-    for (let i = 0; i < pending.length; i++) {
-      const p = pending[i];
-      if (p.id >= mId || p.q > maxFineQ) continue;
-      if (hasRemoved && removedIds.has(p.id)) continue;
-      if (p.maxx < bx0 || p.minx > bx1 || p.maxy < by0 || p.miny > by1) continue;
-      if (p.q < minFineQ) minFineQ = p.q;
-      lumaSum += p.luma;
-      count++;
-    }
-
-    const result = count > 0
-      ? {
-        fineZ: Number(Math.log2(1 / (8 * minFineQ)).toFixed(2)),
-        fineL: Number(((lumaSum / count) / 255).toFixed(3)),
-      }
-      : null;
-    if (idx.coverCache.size > MAX_COVER_CACHE) idx.coverCache.clear();
-    idx.coverCache.set(m.id, result);
-    return result;
+    if (count === 0) return;
+    p.coverState[m] = 2;
+    p.coverZ[m] = Number(Math.log2(1 / (8 * minFineQ)).toFixed(2));
+    p.coverL[m] = Number(((lumaSum / count) / 255).toFixed(3));
   }
 
-  function query(canvas, qMinx, qMaxx, qMiny, qMaxy, minExtent, maxStrokes, hiddenLimit = 64, tileZ = 0, qOpts = null) {
-    const binary = Boolean(qOpts && qOpts.binary);
-    const compact = Boolean(qOpts && qOpts.compact);
-    const skipEchoes = Boolean(qOpts && qOpts.skipEchoes);
-    const skipCover = Boolean(qOpts && qOpts.skipCover);
-    const idx = getIndex(canvas);
-    const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending, grid } = idx;
-    const n = ids.length;
-    const hasRemoved = removedIds.size > 0;
-    const scale = 2 ** tileZ;
-    const effHiddenLimit = skipEchoes ? 0 : hiddenLimit;
-
-    const visibleIdx = [];
-    const hiddenRows = [];
-    let hasMoreHidden = false;
-
-    if (grid) {
-      const stamp = nextSeenStamp(grid);
-      const tiers = grid.tiers;
-      for (let ti = 0; ti < tiers.length; ti++) {
-        const grp = tiers[ti];
-        const needVis = maxStrokes - visibleIdx.length;
-        const canVisible = grp.maxExt >= minExtent && needVis > 0;
-        const canHidden = effHiddenLimit > 0 && grp.minExt < minExtent && hiddenRows.length < effHiddenLimit;
-        if (!canVisible && !canHidden) continue;
-
-        const tierVis = canVisible ? [] : null;
-        const probeOpts = { sampleOk: !canVisible && canHidden, perCellCap: canVisible && !canHidden ? needVis : 0, saturated: false };
-        visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, (i) => {
-          if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) return true;
-          const id = ids[i];
-          if (hasRemoved && removedIds.has(id)) return true;
-          const ext = extent[i];
-          if (ext >= minExtent) {
-            if (tierVis) {
-              tierVis.push(i);
-              return 1;
-            }
-          } else if (hiddenRows.length < effHiddenLimit) {
-            hiddenRows.push({
-              id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
-              extent: ext, q: q[i], flag: flag[i],
-            });
-          }
-          if (!tierVis && hiddenRows.length >= effHiddenLimit) return false;
-          return true;
-        }, probeOpts);
-        if (probeOpts.saturated) hasMoreHidden = true;
-
-        if (tierVis && tierVis.length > 0) {
-          if (tierVis.length > needVis) {
-            tierVis.sort((a, b) => (extent[b] - extent[a]) || (ids[a] - ids[b]));
-            tierVis.length = needVis;
-          }
-          for (let k = 0; k < tierVis.length; k++) visibleIdx.push(tierVis[k]);
+  // For every box: the up to `maxPer` largest strokes of at least `minExtent`, in id order, and up to
+  // `hiddenCap` of the smaller ones. No box can use up the room of another.
+  function select(p, areas, minExtent, maxPer, hiddenCap) {
+    const { minx, maxx, miny, maxy, extent, removed, grid } = p;
+    const boxes = areas.map((a) => ({ ...a, vis: [], found: [], hidden: [], overflow: false, hasHidden: false, moreHidden: false }));
+    const stamp = nextSeenStamp(grid);
+    for (const grp of grid.tiers) {
+      const wantVis = grp.maxExt >= minExtent ? boxes.filter((b) => !b.overflow && b.vis.length < maxPer) : [];
+      const wantHid = hiddenCap > 0 && grp.minExt < minExtent
+        ? boxes.filter((b) => !b.moreHidden && b.hidden.length < hiddenCap) : [];
+      if (wantVis.length === 0 && wantHid.length === 0) continue;
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const list of [wantVis, wantHid]) {
+        for (const b of list) {
+          if (b.x0 < x0) x0 = b.x0;
+          if (b.x1 > x1) x1 = b.x1;
+          if (b.y0 < y0) y0 = b.y0;
+          if (b.y1 > y1) y1 = b.y1;
         }
       }
-    } else {
-      const split = findFirstBelowExtent(extent, minExtent);
-      for (let i = 0; i < split; i++) {
-        if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
-        const id = ids[i];
-        if (hasRemoved && removedIds.has(id)) continue;
-        visibleIdx.push(i);
-        if (visibleIdx.length >= maxStrokes) break;
-      }
-      if (effHiddenLimit > 0) {
-        for (let i = split; i < n; i++) {
-          if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) continue;
-          const id = ids[i];
-          if (hasRemoved && removedIds.has(id)) continue;
-          hiddenRows.push({
-            id, minx: minx[i], maxx: maxx[i], miny: miny[i], maxy: maxy[i],
-            extent: extent[i], q: q[i], flag: flag[i],
-          });
-          if (hiddenRows.length >= effHiddenLimit) break;
-        }
-      }
-    }
-
-    let visibleIds;
-    let visiblePending = null;
-    if (pending.length > 0) {
-      const pendVis = [];
-      for (let i = 0; i < pending.length; i++) {
-        const p = pending[i];
-        if (hasRemoved && removedIds.has(p.id)) continue;
-        if (p.maxx < qMinx || p.minx > qMaxx || p.maxy < qMiny || p.miny > qMaxy) continue;
-        if (p.extent >= minExtent) {
-          pendVis.push(p);
-        } else if (hiddenRows.length < effHiddenLimit) {
-          hiddenRows.push(p);
-        }
-      }
-      if (pendVis.length > 0) {
-        const merged = new Array(visibleIdx.length + pendVis.length);
-        for (let i = 0; i < visibleIdx.length; i++) {
-          const k = visibleIdx[i];
-          merged[i] = { id: ids[k], ext: extent[k], idx: k, p: null };
-        }
-        for (let i = 0; i < pendVis.length; i++) {
-          merged[visibleIdx.length + i] = { id: pendVis[i].id, ext: pendVis[i].extent, idx: -1, p: pendVis[i] };
-        }
-        if (merged.length > maxStrokes) {
-          merged.sort((a, b) => b.ext - a.ext);
-          merged.length = maxStrokes;
-        }
-        merged.sort((a, b) => a.id - b.id);
-        visibleIds = new Int32Array(merged.length);
-        visiblePending = merged;
-        for (let i = 0; i < merged.length; i++) visibleIds[i] = merged[i].id;
-      }
-    }
-
-    if (!visiblePending) {
-      visibleIdx.sort((a, b) => ids[a] - ids[b]);
-      visibleIds = new Int32Array(visibleIdx.length);
-      for (let i = 0; i < visibleIdx.length; i++) visibleIds[i] = ids[visibleIdx[i]];
-    }
-
-    const coverById = new Map();
-    const visLen = visibleIds.length;
-    let minVisQ = Infinity;
-    let maxVisQ = 0;
-    const visExtents = (binary || compact) ? new Float32Array(visLen) : null;
-    for (let i = 0; i < visLen; i++) {
-      let mq, mId, bx0, bx1, by0, by1, mExt;
-      if (visiblePending) {
-        const item = visiblePending[i];
-        if (item.p) {
-          mq = item.p.q; mId = item.p.id; mExt = item.p.extent;
-          bx0 = item.p.minx; bx1 = item.p.maxx; by0 = item.p.miny; by1 = item.p.maxy;
-        } else {
-          const k = item.idx;
-          mq = q[k]; mId = ids[k]; mExt = extent[k];
-          bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
-        }
-      } else {
-        const k = visibleIdx[i];
-        mq = q[k]; mId = ids[k]; mExt = extent[k];
-        bx0 = minx[k]; bx1 = maxx[k]; by0 = miny[k]; by1 = maxy[k];
-      }
-      if (visExtents) visExtents[i] = mExt;
-      if (mq < minVisQ) minVisQ = mq;
-      if (mq > maxVisQ) maxVisQ = mq;
-      if (!skipCover) {
-        const cov = getMacroCoverMeta(idx, { id: mId, q: mq, minx: bx0, maxx: bx1, miny: by0, maxy: by1 });
-        if (cov) coverById.set(mId, cov);
-      }
-    }
-
-    let visibleMeta;
-    if (!skipEchoes && visLen > 0 && (maxVisQ >= minVisQ * 4 || hiddenRows.length > 0)) {
-      const macroMinQ = minVisQ * 4;
-      const fineMaxQ = maxVisQ * 0.25;
-      visibleMeta = [];
-      for (let i = 0; i < visLen; i++) {
-        if (visiblePending && visiblePending[i].p) {
-          const p = visiblePending[i].p;
-          if (p.q >= macroMinQ || p.q <= fineMaxQ || hiddenRows.length > 0) visibleMeta.push(p);
-        } else {
-          const k = visiblePending ? visiblePending[i].idx : visibleIdx[i];
-          const sq = q[k];
-          if (sq >= macroMinQ || sq <= fineMaxQ || hiddenRows.length > 0) {
-            visibleMeta.push({
-              id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
-              extent: extent[k], width: width[k], q: sq, flag: flag[k],
-            });
+      visitTierBox(grid, grp, stamp, x0, x1, y0, y1, (i) => {
+        const sx0 = minx[i], sx1 = maxx[i], sy0 = miny[i], sy1 = maxy[i];
+        if (sx1 < x0 || sx0 > x1 || sy1 < y0 || sy0 > y1 || removed[i]) return true;
+        const visible = extent[i] >= minExtent;
+        const list = visible ? wantVis : wantHid;
+        for (let t = 0; t < list.length; t++) {
+          const b = list[t];
+          if (sx1 < b.x0 || sx0 > b.x1 || sy1 < b.y0 || sy0 > b.y1) continue;
+          if (visible) {
+            b.found.push(i);
+          } else {
+            b.hasHidden = true;
+            if (b.hidden.length < hiddenCap) b.hidden.push(i);
           }
         }
-      }
-    } else {
-      visibleMeta = [];
-    }
-
-    const missingIds = [];
-    const hitByIndex = new Array(visLen);
-    for (let i = 0; i < visLen; i++) {
-      const id = visibleIds[i];
-      const hit = payloadCache.get(id);
-      if (hit) {
-        hitByIndex[i] = hit;
-      } else {
-        missingIds.push(id);
-      }
-    }
-    const fetchedById = missingIds.length > 0 ? new Map() : null;
-    for (let off = 0; off < missingIds.length; off += PK_CHUNK_SIZE) {
-      const end = Math.min(missingIds.length, off + PK_CHUNK_SIZE);
-      const len = end - off;
-      const params = new Array(len);
-      for (let j = 0; j < len; j++) params[j] = missingIds[off + j];
-      const rows = getChunkStmt(len).all(...params);
-      for (let j = 0; j < rows.length; j++) {
-        const r = rows[j];
-        const raw = formatRowToRaw(r);
-        const entry = makePayloadEntry(raw);
-        if (payloadCache.has(raw.id)) payloadCache.delete(raw.id);
-        payloadCache.set(raw.id, entry);
-        while (payloadCache.size > MAX_PAYLOAD_CACHE) {
-          payloadCache.delete(payloadCache.keys().next().value);
+        return true;
+      }, {
+        sampleOk: wantVis.length === 0,
+        onSaturatedCell(cx0, cx1, cy0, cy1) {
+          for (const b of wantHid) if (cx1 >= b.x0 && cx0 <= b.x1 && cy1 >= b.y0 && cy0 <= b.y1) b.moreHidden = true;
+        },
+      });
+      for (const b of wantVis) {
+        const room = maxPer - b.vis.length;
+        if (b.found.length > room) {
+          b.found = keepLargest(b.found, room, extent);
+          b.overflow = true;
         }
-        fetchedById.set(raw.id, entry);
+        for (let k = 0; k < b.found.length; k++) b.vis.push(b.found[k]);
+        b.found.length = 0;
       }
     }
-
-    const payloads = new Array(visLen);
-    const payloadJsons = (binary || compact) ? null : new Array(visLen);
-    // `lodScale` is the real drawing scale of callers that do not paint at a tile zoom (0: any size).
-    const is3d = Boolean(qOpts && qOpts.lodScale !== undefined);
-    const lodScale = is3d ? qOpts.lodScale : scale;
-    const tinyThreshold = lodScale > 0 ? LOD_MAX_SCREEN_PX / lodScale : 0;
-    let reduced = false;
-    let pLen = 0;
-    for (let i = 0; i < visLen; i++) {
-      const id = visibleIds[i];
-      const entry = hitByIndex[i] || (fetchedById ? fetchedById.get(id) : null);
-      if (!entry) continue;
-      const cov = coverById.get(id);
-      if (binary) {
-        const tiny = visExtents[i] < tinyThreshold ? tinyRawOf(entry) : null;
-        if (tiny) reduced = true;
-        const baseObj = tiny || (is3d ? volumeRawOf(entry) : entry.raw);
-        payloads[pLen] = cov ? { ...baseObj, cover: cov } : baseObj;
-      } else if (compact) {
-        const pub = ensurePubEntry(entry);
-        const tinyB64 = visExtents[i] < tinyThreshold ? ensureTinyB64(entry) : null;
-        if (tinyB64) reduced = true;
-        if (cov || tinyB64) {
-          payloads[pLen] = {
-            ...pub,
-            ...(tinyB64 ? { pts: tinyB64 } : {}),
-            ...(cov ? { cover: cov } : {}),
-          };
-        } else {
-          payloads[pLen] = pub;
-        }
-      } else {
-        const pub = ensurePubEntry(entry);
-        if (entry.json === null) entry.json = JSON.stringify(pub);
-        if (cov) {
-          const merged = { ...pub, cover: cov };
-          payloads[pLen] = merged;
-          payloadJsons[pLen] = `${entry.json.slice(0, -1)},"cover":${JSON.stringify(cov)}}`;
-        } else {
-          payloads[pLen] = pub;
-          payloadJsons[pLen] = entry.json;
-        }
-      }
-      pLen++;
-    }
-    payloads.length = pLen;
-    if (payloadJsons) payloadJsons.length = pLen;
-
-    return {
-      visibleMeta,
-      payloads,
-      payloadJsons,
-      hiddenRows,
-      incomplete: reduced || hasMoreHidden || visibleIds.length >= maxStrokes || hiddenRows.length > 0,
-      preformatted: true,
-    };
+    for (const b of boxes) b.vis = Int32Array.from(b.vis).sort();
+    return boxes;
   }
 
-  function queryNeighborhoodIds(canvas, qMinx, qMaxx, qMiny, qMaxy, qMin, qMax, limit = 120, cx = null, cy = null) {
-    if (!canvas || canvas.stroke_count < GRID_MIN_STROKES) return null;
-    const idx = getIndex(canvas);
-    const { ids, minx, maxx, miny, maxy, q, removedIds, pending, grid } = idx;
-    const hasRemoved = removedIds.size > 0;
-    const hasCenter = Number.isFinite(cx) && Number.isFinite(cy);
+  const whole = (b, maxPer) => !b.overflow && !b.hasHidden && !b.moreHidden && b.vis.length < maxPer;
+
+  // All tiles of a view in one answer, each stroke once (decodeDeduplicatedTileBatch reads it)
+  function tileBatch(canvas, z, coords, limits) {
+    const p = getPack(canvas);
+    const scale = 2 ** z;
+    const tw = limits.TILE_PX / scale;
+    const maxPer = limits.TILE_MAX_STROKES;
+    const areas = coords.map(({ x, y }) => ({ x, y, x0: x * tw, x1: (x + 1) * tw, y0: y * tw, y1: (y + 1) * tw }));
+    const boxes = select(p, areas, limits.TILE_MIN_EXTENT_PX / scale, maxPer, 32);
+
+    const { mark, pos } = p;
+    const stamp = ++p.stamp;
+    const union = [];
+    for (const b of boxes) {
+      for (let j = 0; j < b.vis.length; j++) {
+        const i = b.vis[j];
+        if (mark[i] === stamp) continue;
+        mark[i] = stamp;
+        union.push(i);
+      }
+    }
+    const sel = Int32Array.from(union).sort();
+    for (let k = 0; k < sel.length; k++) {
+      pos[sel[k]] = k;
+      findCover(p, sel[k]);
+    }
+    const { bytes, kinds } = encodePacked(p, sel, { rev: canvas.rev, tinyBelow: LOD_MAX_SCREEN_PX / scale });
+    const tiles = boxes.map((b) => {
+      const list = new Uint16Array(b.vis.length);
+      let complete = whole(b, maxPer);
+      for (let j = 0; j < list.length; j++) {
+        list[j] = pos[b.vis[j]];
+        // A tile holding reduced shapes must not be reused to build closer-up tiles.
+        if (kinds[list[j]] !== 0) complete = false;
+      }
+      return { x: b.x, y: b.y, list, complete, echoes: findEchoes(p, b.vis, b.hidden, z, tw, b.x0, b.y0) };
+    });
+    return encodeTiles(bytes, tiles);
+  }
+
+  function selectTile(canvas, z, x, y, limits, { maxStrokes, minScreenPx, skipEchoes, skipCover } = {}) {
+    const p = getPack(canvas);
+    const scale = 2 ** z;
+    const tw = limits.TILE_PX / scale;
+    const maxPer = Math.min(limits.TILE_MAX_STROKES, maxStrokes || limits.TILE_MAX_STROKES);
+    const area = { x0: x * tw, x1: (x + 1) * tw, y0: y * tw, y1: (y + 1) * tw };
+    const [b] = select(p, [area], (minScreenPx || limits.TILE_MIN_EXTENT_PX) / scale, maxPer, skipEchoes ? 0 : 64);
+    const tinyBelow = LOD_MAX_SCREEN_PX / scale;
+    let complete = !skipEchoes && whole(b, maxPer);
+    for (let k = 0; k < b.vis.length; k++) {
+      const i = b.vis[k];
+      if (!skipCover) findCover(p, i);
+      if (complete && p.extent[i] < tinyBelow && hasTiny(p, i)) complete = false;
+    }
+    const echoes = skipEchoes ? [] : findEchoes(p, b.vis, b.hidden, z, tw, area.x0, area.y0);
+    return { p, sel: b.vis, complete, echoes, tinyBelow };
+  }
+
+  // One tile, ready to send (decodeBinaryTile reads it)
+  function tileBytes(canvas, z, x, y, limits, opts = {}) {
+    const { p, sel, complete, echoes, tinyBelow } = selectTile(canvas, z, x, y, limits, opts);
+    return encodePacked(p, sel, { rev: canvas.rev, tinyBelow, cover: !opts.skipCover, complete, echoes }).bytes;
+  }
+
+  const rowStmts = new Map();
+  function readRows(ids) {
+    const byId = new Map();
+    for (let at = 0; at < ids.length; at += 500) {
+      const part = ids.slice(at, at + 500);
+      let s = rowStmts.get(part.length);
+      if (!s) {
+        s = db.prepare(`
+          SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at, flag, flag_override
+          FROM strokes WHERE id IN (${part.map(() => '?').join(',')})`);
+        rowStmts.set(part.length, s);
+      }
+      for (const r of s.all(...part)) byId.set(r.id, r);
+    }
+    return ids.map((id) => byId.get(id));
+  }
+
+  // One tile as rows of the database, for the JSON answers. `cover` and reduced lines are added.
+  function tileRows(canvas, z, x, y, limits, opts = {}) {
+    const { p, sel, complete, echoes, tinyBelow } = selectTile(canvas, z, x, y, limits, opts);
+    const rows = readRows(Array.from(sel, (i) => p.ids[i])).map((r, k) => {
+      const i = sel[k];
+      const row = { ...r };
+      if (!opts.skipCover && p.coverState[i] === 2) {
+        row.cover = { fineZ: Number(p.coverZ[i].toFixed(2)), fineL: Number(p.coverL[i].toFixed(3)) };
+      }
+      if (opts.compact && p.extent[i] < tinyBelow && hasTiny(p, i)) row.pts = tinyBytes(p, i);
+      return row;
+    });
+    return { rows, complete, echoes };
+  }
+
+  // One face of a turning shape. `lodScale` is the size it is painted at, in px per unit.
+  function faceBytes(canvas, area, minExtent, maxStrokes, lodScale) {
+    const p = getPack(canvas);
+    const [b] = select(p, [area], minExtent, maxStrokes, 0);
+    return encodePacked(p, b.vis, {
+      rev: canvas.rev, tinyBelow: LOD_MAX_SCREEN_PX / lodScale, volume: true, cover: false, complete: b.vis.length < maxStrokes,
+    }).bytes;
+  }
+
+  // Ids of the up to `limit` strokes nearest to a point; null when the database can answer as fast.
+  function queryNeighborhoodIds(canvas, x0, x1, y0, y1, qMin, qMax, limit = 120, cx = null, cy = null) {
+    if (!canvas || canvas.stroke_count < SMALL_SHEET) return null;
+    if (!isFresh(packs.get(canvas.id), canvas)) {
+      ready(canvas)?.catch(() => {});
+      return null;
+    }
+    const p = getPack(canvas);
+    const { ids, minx, maxx, miny, maxy, q, removed, grid } = p;
+    const centered = Number.isFinite(cx) && Number.isFinite(cy);
     const matched = [];
-    const seenIds = new Set();
-
-    const pushMatch = (id, x0, x1, y0, y1) => {
-      if (seenIds.has(id)) return;
-      seenIds.add(id);
-      if (hasCenter) {
-        const dx = (x0 + x1) * 0.5 - cx;
-        const dy = (y0 + y1) * 0.5 - cy;
-        matched.push({ id, d2: dx * dx + dy * dy });
-      } else {
-        matched.push({ id, d2: -id });
-      }
-    };
-
-    const consider = (i) => {
-      const sq = q[i];
-      if (sq < qMin || sq > qMax) return true;
-      if (maxx[i] < qMinx || minx[i] > qMaxx || maxy[i] < qMiny || miny[i] > qMaxy) return true;
-      const id = ids[i];
-      if (hasRemoved && removedIds.has(id)) return true;
-      pushMatch(id, minx[i], maxx[i], miny[i], maxy[i]);
-      return true;
-    };
-
-    if (grid) {
-      const stamp = nextSeenStamp(grid);
-      const tiers = grid.tiers;
-      for (let ti = 0; ti < tiers.length; ti++) {
-        const grp = tiers[ti];
-        if (grp.maxQ < qMin || grp.minQ > qMax) continue;
-        visitTierBox(grid, grp, stamp, qMinx, qMaxx, qMiny, qMaxy, consider);
-      }
-    } else {
-      for (let i = 0; i < ids.length; i++) consider(i);
+    const stamp = nextSeenStamp(grid);
+    for (const grp of grid.tiers) {
+      if (grp.maxQ < qMin || grp.minQ > qMax) continue;
+      visitTierBox(grid, grp, stamp, x0, x1, y0, y1, (i) => {
+        if (q[i] < qMin || q[i] > qMax || removed[i]) return true;
+        if (maxx[i] < x0 || minx[i] > x1 || maxy[i] < y0 || miny[i] > y1) return true;
+        const dx = (minx[i] + maxx[i]) * 0.5 - cx;
+        const dy = (miny[i] + maxy[i]) * 0.5 - cy;
+        matched.push({ id: ids[i], d2: centered ? dx * dx + dy * dy : -ids[i] });
+        return true;
+      });
     }
-
-    for (let i = 0; i < pending.length; i++) {
-      const p = pending[i];
-      if (p.q < qMin || p.q > qMax) continue;
-      if (hasRemoved && removedIds.has(p.id)) continue;
-      if (p.maxx < qMinx || p.minx > qMaxx || p.maxy < qMiny || p.miny > qMaxy) continue;
-      pushMatch(p.id, p.minx, p.maxx, p.miny, p.maxy);
-    }
-
     if (matched.length > limit) {
       matched.sort((a, b) => a.d2 - b.d2);
       matched.length = limit;
     }
-    const out = new Array(matched.length);
-    for (let i = 0; i < matched.length; i++) out[i] = matched[i].id;
-    return out;
+    return matched.map((m) => m.id);
   }
+
+  // ---- finished answers ----
 
   function getCachedResponse(cid, rev, z, x, y) {
     const key = `${cid}:${rev}:${z}:${x}:${y}`;
-    const entry = respCache.get(key);
-    if (!entry) return null;
-    respCache.delete(key);
-    respCache.set(key, entry);
-    return entry;
+    const e = answers.get(key);
+    if (!e) return null;
+    answers.delete(key);
+    answers.set(key, e);
+    return e;
   }
 
   function putCachedResponse(cid, rev, z, x, y, box, jsonBuf, gzBuf, brBuf = null) {
     const key = `${cid}:${rev}:${z}:${x}:${y}`;
     const bytes = jsonBuf.length + (gzBuf ? gzBuf.length : 0) + (brBuf ? brBuf.length : 0) + 128;
-    if (bytes > MAX_RESP_CACHE_BYTES / 2) return;
-    const prev = respCache.get(key);
-    if (prev) {
-      respCache.delete(key);
-      respBytes = Math.max(0, respBytes - prev.bytes);
+    if (bytes > MAX_ANSWER_BYTES / 4) return;
+    const prev = answers.get(key);
+    if (prev) { answers.delete(key); answerBytes -= prev.bytes; }
+    answers.set(key, { cid, ...box, jsonBuf, gzBuf, brBuf, bytes });
+    answerBytes += bytes;
+    for (const [k, e] of answers) {
+      if (answerBytes <= MAX_ANSWER_BYTES) break;
+      answers.delete(k);
+      answerBytes -= e.bytes;
     }
-    respCache.set(key, {
-      cid, rev, minx: box.minx, maxx: box.maxx, miny: box.miny, maxy: box.maxy,
-      jsonBuf, gzBuf, brBuf, bytes,
-    });
-    respBytes += bytes;
-    while (respBytes > MAX_RESP_CACHE_BYTES && respCache.size > 0) {
-      const oldest = respCache.keys().next().value;
-      const old = respCache.get(oldest);
-      respCache.delete(oldest);
-      respBytes = Math.max(0, respBytes - old.bytes);
-    }
-  }
-
-  // Single-pass deduplicated viewport tile-batch query: scans each extent tier ONCE for all
-  // requested tiles with exact per-tile caps & hidden/completeness tracking (zero cross-tile
-  // starvation and zero false complete=true flags!), then fetches missing SQLite payloads ONCE.
-  function queryTileBatch(canvas, z, coords, limits) {
-    const scale = 2 ** z;
-    const tw = limits.TILE_PX / scale;
-    const minExtent = limits.TILE_MIN_EXTENT_PX / scale;
-    const maxPerTile = limits.TILE_MAX_STROKES;
-    const tileBoxes = new Array(coords.length);
-    for (let i = 0; i < coords.length; i++) {
-      const x0 = coords[i].x * tw;
-      const y0 = coords[i].y * tw;
-      tileBoxes[i] = {
-        x: coords[i].x, y: coords[i].y,
-        x0, x1: x0 + tw, y0, y1: y0 + tw,
-        visIdx: [], tierVis: [], vis: [], hidden: [],
-        overflow: false, hasHidden: false, hasMoreHidden: false, complete: false,
-      };
-    }
-
-    const idx = getIndex(canvas);
-    const { ids, minx, maxx, miny, maxy, extent, width, q, flag, removedIds, pending, grid } = idx;
-    const hasRemoved = removedIds.size > 0;
-    const HIDDEN_CAP = 32;
-
-    if (grid) {
-      const stamp = nextSeenStamp(grid);
-      for (let ti = 0; ti < grid.tiers.length; ti++) {
-        const grp = grid.tiers[ti];
-        const tierCanVis = grp.maxExt >= minExtent;
-        const tierCanHid = grp.minExt < minExtent;
-        if (!tierCanVis && !tierCanHid) continue;
-
-        const activeVis = [];
-        const activeHid = [];
-        let aMinx = Infinity, aMaxx = -Infinity, aMiny = Infinity, aMaxy = -Infinity;
-        for (let t = 0; t < tileBoxes.length; t++) {
-          const tb = tileBoxes[t];
-          let active = false;
-          if (tierCanVis && !tb.overflow && tb.visIdx.length < maxPerTile) {
-            activeVis.push(tb);
-            active = true;
-          }
-          if (tierCanHid && !tb.hasMoreHidden && tb.hidden.length < HIDDEN_CAP) {
-            activeHid.push(tb);
-            active = true;
-          }
-          if (active) {
-            if (tb.x0 < aMinx) aMinx = tb.x0;
-            if (tb.x1 > aMaxx) aMaxx = tb.x1;
-            if (tb.y0 < aMiny) aMiny = tb.y0;
-            if (tb.y1 > aMaxy) aMaxy = tb.y1;
-          }
-        }
-        if (activeVis.length === 0 && activeHid.length === 0) continue;
-
-        const wantVis = activeVis.length > 0;
-        const wantHid = activeHid.length > 0;
-        const probeOpts = {
-          sampleOk: !wantVis && wantHid,
-          perCellCap: 0,
-          saturated: false,
-          onSaturatedCell(cx0, cx1, cy0, cy1) {
-            for (let t = 0; t < activeHid.length; t++) {
-              const tb = activeHid[t];
-              if (cx1 >= tb.x0 && cx0 <= tb.x1 && cy1 >= tb.y0 && cy0 <= tb.y1) {
-                tb.hasMoreHidden = true;
-              }
-            }
-          },
-        };
-        visitTierBox(grid, grp, stamp, aMinx, aMaxx, aMiny, aMaxy, (i) => {
-          const sx0 = minx[i], sx1 = maxx[i], sy0 = miny[i], sy1 = maxy[i];
-          if (sx1 < aMinx || sx0 > aMaxx || sy1 < aMiny || sy0 > aMaxy) return true;
-          if (hasRemoved && removedIds.has(ids[i])) return true;
-          if (extent[i] >= minExtent) {
-            if (wantVis) {
-              for (let t = 0; t < activeVis.length; t++) {
-                const tb = activeVis[t];
-                if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
-                  tb.tierVis.push(i);
-                }
-              }
-            }
-          } else if (wantHid) {
-            for (let t = 0; t < activeHid.length; t++) {
-              const tb = activeHid[t];
-              if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
-                tb.hasHidden = true;
-                if (tb.hidden.length < HIDDEN_CAP) {
-                  tb.hidden.push({
-                    id: ids[i], minx: sx0, maxx: sx1, miny: sy0, maxy: sy1,
-                    extent: extent[i], q: q[i], flag: flag[i],
-                  });
-                }
-              }
-            }
-          }
-          return true;
-        }, probeOpts);
-
-        for (let t = 0; t < activeVis.length; t++) {
-          const tb = activeVis[t];
-          const tv = tb.tierVis;
-          if (tv.length === 0) continue;
-          const rem = maxPerTile - tb.visIdx.length;
-          if (tv.length > rem) {
-            tv.sort((a, b) => (extent[b] - extent[a]) || (ids[a] - ids[b]));
-            tv.length = rem;
-            tb.overflow = true;
-          }
-          for (let k = 0; k < tv.length; k++) tb.visIdx.push(tv[k]);
-          tv.length = 0;
-        }
-      }
-    } else {
-      const split = findFirstBelowExtent(extent, minExtent);
-      let uMinx = Infinity, uMaxx = -Infinity, uMiny = Infinity, uMaxy = -Infinity;
-      for (let t = 0; t < tileBoxes.length; t++) {
-        const tb = tileBoxes[t];
-        if (tb.x0 < uMinx) uMinx = tb.x0;
-        if (tb.x1 > uMaxx) uMaxx = tb.x1;
-        if (tb.y0 < uMiny) uMiny = tb.y0;
-        if (tb.y1 > uMaxy) uMaxy = tb.y1;
-      }
-      for (let i = 0; i < split; i++) {
-        const sx0 = minx[i], sx1 = maxx[i], sy0 = miny[i], sy1 = maxy[i];
-        if (sx1 < uMinx || sx0 > uMaxx || sy1 < uMiny || sy0 > uMaxy) continue;
-        if (hasRemoved && removedIds.has(ids[i])) continue;
-        for (let t = 0; t < tileBoxes.length; t++) {
-          const tb = tileBoxes[t];
-          if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
-            if (tb.visIdx.length < maxPerTile) tb.visIdx.push(i);
-            else tb.overflow = true;
-          }
-        }
-      }
-      for (let i = split; i < ids.length; i++) {
-        const sx0 = minx[i], sx1 = maxx[i], sy0 = miny[i], sy1 = maxy[i];
-        if (sx1 < uMinx || sx0 > uMaxx || sy1 < uMiny || sy0 > uMaxy) continue;
-        if (hasRemoved && removedIds.has(ids[i])) continue;
-        for (let t = 0; t < tileBoxes.length; t++) {
-          const tb = tileBoxes[t];
-          if (sx1 >= tb.x0 && sx0 <= tb.x1 && sy1 >= tb.y0 && sy0 <= tb.y1) {
-            tb.hasHidden = true;
-            if (tb.hidden.length < HIDDEN_CAP) {
-              tb.hidden.push({
-                id: ids[i], minx: sx0, maxx: sx1, miny: sy0, maxy: sy1,
-                extent: extent[i], q: q[i], flag: flag[i],
-              });
-            }
-          }
-        }
-      }
-    }
-
-    // Merge pending newly-added strokes per tile
-    const pendingByTile = pending.length > 0 ? tileBoxes.map(() => []) : null;
-    if (pending.length > 0) {
-      for (let i = 0; i < pending.length; i++) {
-        const p = pending[i];
-        if (hasRemoved && removedIds.has(p.id)) continue;
-        for (let t = 0; t < tileBoxes.length; t++) {
-          const tb = tileBoxes[t];
-          if (p.maxx < tb.x0 || p.minx > tb.x1 || p.maxy < tb.y0 || p.miny > tb.y1) continue;
-          if (p.extent >= minExtent) {
-            pendingByTile[t].push(p);
-          } else {
-            tb.hasHidden = true;
-            if (tb.hidden.length < HIDDEN_CAP) tb.hidden.push(p);
-          }
-        }
-      }
-    }
-
-    // Build deduplicated union of exact winning strokes across all tiles
-    const itemById = new Map();
-    const tileItemIds = new Array(tileBoxes.length);
-    for (let t = 0; t < tileBoxes.length; t++) {
-      const tb = tileBoxes[t];
-      const pend = pendingByTile ? pendingByTile[t] : null;
-      let merged;
-      if (pend && pend.length > 0) {
-        merged = new Array(tb.visIdx.length + pend.length);
-        for (let j = 0; j < tb.visIdx.length; j++) {
-          const k = tb.visIdx[j];
-          merged[j] = {
-            id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
-            extent: extent[k], width: width[k], q: q[k], flag: flag[k],
-          };
-        }
-        for (let j = 0; j < pend.length; j++) merged[tb.visIdx.length + j] = pend[j];
-        if (merged.length > maxPerTile) {
-          merged.sort((a, b) => (b.extent - a.extent) || (a.id - b.id));
-          merged.length = maxPerTile;
-          tb.overflow = true;
-        }
-        merged.sort((a, b) => a.id - b.id);
-      } else {
-        tb.visIdx.sort((a, b) => ids[a] - ids[b]);
-        merged = new Array(tb.visIdx.length);
-        for (let j = 0; j < tb.visIdx.length; j++) {
-          const k = tb.visIdx[j];
-          merged[j] = {
-            id: ids[k], minx: minx[k], maxx: maxx[k], miny: miny[k], maxy: maxy[k],
-            extent: extent[k], width: width[k], q: q[k], flag: flag[k],
-          };
-        }
-      }
-      const idList = new Array(merged.length);
-      for (let j = 0; j < merged.length; j++) {
-        const it = merged[j];
-        idList[j] = it.id;
-        if (!itemById.has(it.id)) itemById.set(it.id, it);
-      }
-      tileItemIds[t] = idList;
-      tb.complete = !tb.overflow && !tb.hasHidden && !tb.hasMoreHidden && idList.length < maxPerTile;
-    }
-
-    const items = Array.from(itemById.values()).sort((a, b) => a.id - b.id);
-
-    // Fetch missing payloads ONCE for the entire deduplicated union!
-    const missingIds = [];
-    const hitByIndex = new Array(items.length);
-    for (let i = 0; i < items.length; i++) {
-      const hit = payloadCache.get(items[i].id);
-      if (hit) hitByIndex[i] = hit;
-      else missingIds.push(items[i].id);
-    }
-    const fetchedById = missingIds.length > 0 ? new Map() : null;
-    for (let off = 0; off < missingIds.length; off += PK_CHUNK_SIZE) {
-      const end = Math.min(missingIds.length, off + PK_CHUNK_SIZE);
-      const len = end - off;
-      const params = new Array(len);
-      for (let j = 0; j < len; j++) params[j] = missingIds[off + j];
-      const rows = getChunkStmt(len).all(...params);
-      for (let j = 0; j < rows.length; j++) {
-        const r = rows[j];
-        const raw = formatRowToRaw(r);
-        const entry = makePayloadEntry(raw);
-        if (payloadCache.has(raw.id)) payloadCache.delete(raw.id);
-        payloadCache.set(raw.id, entry);
-        while (payloadCache.size > MAX_PAYLOAD_CACHE) payloadCache.delete(payloadCache.keys().next().value);
-        fetchedById.set(raw.id, entry);
-      }
-    }
-
-    const tinyThreshold = LOD_MAX_SCREEN_PX / scale;
-    const sharedStrokes = [];
-    const sharedMeta = [];
-    const sharedIdxById = new Map();
-    const reducedIdx = new Set();
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      const entry = hitByIndex[i] || (fetchedById ? fetchedById.get(it.id) : null);
-      if (!entry) continue;
-      const cov = getMacroCoverMeta(idx, it);
-      const tiny = it.extent < tinyThreshold ? tinyRawOf(entry) : null;
-      const baseObj = tiny || entry.raw;
-      const sIdx = sharedStrokes.length;
-      if (tiny) reducedIdx.add(sIdx);
-      sharedStrokes.push(cov ? { ...baseObj, cover: cov } : baseObj);
-      sharedMeta.push(it);
-      sharedIdxById.set(it.id, sIdx);
-    }
-
-    for (let t = 0; t < tileBoxes.length; t++) {
-      const tb = tileBoxes[t];
-      const idList = tileItemIds[t];
-      for (let j = 0; j < idList.length; j++) {
-        const sIdx = sharedIdxById.get(idList[j]);
-        if (sIdx === undefined) continue;
-        tb.vis.push(sIdx);
-        // A tile holding reduced shapes must not be reused to build closer-up tiles.
-        if (reducedIdx.has(sIdx)) tb.complete = false;
-      }
-    }
-
-    return { rev: canvas.rev, strokes: sharedStrokes, sharedMeta, tileBoxes, tw, maxPerTile };
-  }
-
-  function clear() {
-    prewarmAborted = true;
-    indices.clear();
-    respCache.clear();
-    payloadCache.clear();
-    respBytes = 0;
-    indexedStrokes = 0;
-  }
-
-  function getStats() {
-    return {
-      totalBuilds,
-      indexedSheets: indices.size,
-      indexedStrokes,
-      buildsFor: (cid) => buildsByCanvas.get(cid) || 0,
-    };
   }
 
   return {
-    query,
-    queryTileBatch,
-    queryNeighborhoodIds,
+    ready,
     prewarmCanvas,
+    tileBatch,
+    tileBytes,
+    tileRows,
+    faceBytes,
+    queryNeighborhoodIds,
     onAddStroke,
     onRemoveStrokes,
     onRestoreStrokes,
     onFlagsUpdated,
     getCachedResponse,
     putCachedResponse,
-    getStats,
-    clear,
+    getStats: () => ({
+      totalBuilds, indexedSheets: packs.size, indexedStrokes: strokesHeld, buildsFor: (cid) => buildsByCanvas.get(cid) || 0,
+    }),
+    clear() {
+      stopped = true;
+      packs.clear();
+      answers.clear();
+      answerBytes = 0;
+      strokesHeld = 0;
+    },
   };
 }
