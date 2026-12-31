@@ -19,6 +19,7 @@ if (!isMainThread && workerData && workerData.safetyScan) {
   const load = db.prepare(LOAD_SQL);
   const views = { stmts: { getSpaceStroke: db.prepare('SELECT * FROM strokes_space WHERE id = ?') } };
   for (const { id: canvasId, face } of workerData.sheets) {
+    const readAt = Date.now();
     let found;
     if (isSpaceFace(face)) {
       const rows = attachViews(views, load.all(canvasId), face);
@@ -26,7 +27,7 @@ if (!isMainThread && workerData && workerData.safetyScan) {
     } else found = classifyAll(load.iterate(canvasId));
     const { map, maxId } = found;
     const flags = Array.from(map, ([id, v]) => [id, v.flag, v.reason, v.score]);
-    parentPort.postMessage({ canvasId, maxId, flags });
+    parentPort.postMessage({ canvasId, maxId, flags, readAt });
   }
   db.close();
   parentPort.postMessage({ done: true });
@@ -51,7 +52,7 @@ export function startSafetyScan(dbCtx, safety, { onFlags = () => {}, log = () =>
     SELECT id, flag, flag_reason FROM strokes
     WHERE canvas_id = ? AND id <= ? AND removed_at IS NULL AND flag IS NOT NULL AND flag_override IS NULL`);
 
-  async function save({ canvasId, maxId, flags }) {
+  async function save({ canvasId, maxId, flags, readAt }) {
     const found = new Map(flags.map(([id, flag, reason, score]) => [id, { flag, reason, score }]));
     const before = new Map(changedRows.all(canvasId, maxId).map((r) => [r.id, r]));
     const touched = [];
@@ -63,6 +64,8 @@ export function startSafetyScan(dbCtx, safety, { onFlags = () => {}, log = () =>
     for (let i = 0; i < touched.length && !stopped; i += SAVE_STEP) {
       const rows = [];
       for (const id of touched.slice(i, i + SAVE_STEP)) {
+        // People went on drawing since this sheet was read; what was judged since then knows more
+        if (safety.judgedSince(id, readAt)) continue;
         const r = stmts.getStrokeWithBbox.get(id);
         if (r && r.removed_at == null) rows.push(r);
       }
@@ -78,6 +81,7 @@ export function startSafetyScan(dbCtx, safety, { onFlags = () => {}, log = () =>
     workerData: { safetyScan: true, dbPath: dbCtx.dbPath, sheets: sheets.map((c) => ({ id: c.id, face: c.face })) },
   });
   worker.unref();
+  safety.watch(true);
   const startedAt = Date.now();
   let queue = Promise.resolve();
   const done = new Promise((resolve) => {
@@ -93,6 +97,7 @@ export function startSafetyScan(dbCtx, safety, { onFlags = () => {}, log = () =>
     worker.on('error', (err) => { log(`Safe Mode check failed: ${err.message}`); resolve(false); });
     worker.on('exit', () => { queue.then(() => resolve(false)); });
   });
+  done.then(() => queue).finally(() => safety.watch(false));
   return {
     done,
     stop() {

@@ -234,3 +234,42 @@ test('after a rule change a big site starts at once and checks its strokes in th
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a scan never undoes what was found or cleared while it was running', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-scan-race-'));
+  try {
+    const first = createApp({ env: { MASTER_PASSWORD: 'pw', NODE_ENV: 'test' }, dataDir: dir });
+    startCanvas(first.dbCtx, { title: 'Race', closesAt: null }, Date.now(), first.config);
+    const { port } = await first.listen(0, '127.0.0.1');
+    const cid = first.dbCtx.stmts.getOpenCanvas.get().id;
+    const base = `http://127.0.0.1:${port}`;
+    const ann = visitor(base);
+    const ids = [];
+    for (const l of RUDE_WORD) ids.push((await ann.post(`/api/canvases/${cid}/strokes`, poly(l))).json.stroke.id);
+    const plain = [];
+    for (const x of [900, 1900]) plain.push((await ann.post(`/api/canvases/${cid}/strokes`, poly([[x, 900], [x + 80, 940]]))).json.stroke.id);
+    first.dbCtx.db.exec(`UPDATE strokes SET flag = NULL, flag_reason = NULL; UPDATE strokes SET flag = 'nsfw', flag_reason = 'shape' WHERE id IN (${plain}); DELETE FROM app_meta WHERE key = 'safety_version'; UPDATE canvases SET stroke_count = 5000`);
+    await first.close();
+
+    const second = createApp({ env: { MASTER_PASSWORD: 'pw', NODE_ENV: 'test' }, dataDir: dir });
+    const { db, stmts } = second.dbCtx;
+    const flagged = () => db.prepare('SELECT id FROM strokes WHERE flag IS NOT NULL ORDER BY id').all().map((r) => r.id);
+    const before = Date.now();
+    const rows = ids.map((id) => stmts.getStrokeWithBbox.get(id));
+    second.safety.evaluateNeighborhood(cid, [rows.at(-1)], { allowClear: false, strokeId: ids.at(-1) });
+    assert.deepEqual(flagged(), [...ids, ...plain], 'the word is found at once');
+    const { judgedSince } = second.safety;
+    assert.equal(judgedSince(ids[0], before), true, 'remembered while the scan runs');
+    assert.equal(judgedSince(ids[0], Date.now() + 1000), false, 'but a sheet read later knows as much');
+    assert.equal(judgedSince(plain[0], 0), false);
+    // As if the first plain stroke became part of something bad right after its sheet was read
+    second.safety.judgedSince = (id) => id === plain[0];
+    assert.equal(await second.safetyScan.done, true);
+    assert.deepEqual(flagged(), [...ids, plain[0]], 'what was judged in between is left alone, the rest is cleared');
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(judgedSince(ids[0], 0), false, 'nothing is kept after the scan');
+    await second.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

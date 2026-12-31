@@ -9,7 +9,7 @@ import {
 } from './nsfw-shapes.js';
 import { sameInk } from './nsfw-features.js';
 import { detectBloodSplatter } from './nsfw-gore.js';
-import { writingLines } from './nsfw-lines.js';
+import { goesOn, jointLines, writingLines } from './nsfw-lines.js';
 import { readRun } from './nsfw-read.js';
 
 import {
@@ -29,6 +29,7 @@ const DETECTION_THRESHOLD = 0.72;
 const MAX_SHAPE_STROKES = 60;
 const MAX_GORE_STROKES = 200;
 const MAX_PATCHED_STROKES = 24;
+const JOINT_LEAD = 0.015; // letters of several people can be combined in many ways, so they have to be clearer
 
 function byArtist(feats) {
   const map = new Map();
@@ -45,9 +46,21 @@ function byArtist(feats) {
 // word over a drawing takes only its own letters with it.
 function findWords(feats, focus) {
   const all = [];
+  const lines = []; // per person
   for (const own of byArtist(feats).values()) {
+    const written = writingLines(own.filter((f) => !f.empty), 1);
+    lines.push(written);
     if (focus && !own.some((f) => focus.has(f.id))) continue;
-    for (const run of writingLines(own.filter((f) => !f.empty))) all.push(...readRun(run, focus));
+    for (const run of written) if (run.length >= 2) all.push(...readRun(run, focus));
+  }
+  if (lines.length > 1) {
+    const artist = new Map(feats.map((f) => [f.id, f.rec.artist]));
+    for (const { feats: run, beside } of jointLines(lines, focus)) {
+      for (const hit of readRun(run, focus)) {
+        const people = new Set(hit.strokeIds.map((id) => artist.get(id)));
+        if (people.size > 1 && hit.rawAvg >= hit.floor + JOINT_LEAD && !goesOn(hit, beside)) all.push(hit);
+      }
+    }
   }
   return clearest(all);
 }

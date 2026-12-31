@@ -13,6 +13,7 @@ const TURN_STEP = 0.1; // tilted lines are read level, in steps of about 6 degre
 const STAR = LETTERS.indexOf('*');
 const DOTTED = [LETTERS.indexOf('I'), LETTERS.indexOf('J')];
 const VOWELS = new Set([...'AEIOU'].map((c) => LETTERS.indexOf(c)));
+const FREE_LEAD = 0.035;
 const HARMLESS_LEAD = 0.004; // a listed word has to be this much clearer than an everyday one
 
 const encode = (words, category) => words.map((word) => ({ word, category, code: [...word].map((c) => LETTERS.indexOf(c)) }));
@@ -133,7 +134,7 @@ function letterAt(strokes, from, n, tall) {
     }
     first.letters.set(key, cell);
   }
-  return cell && cell.h >= tall * 0.27 && cell.best > 0.72 ? cell : null;
+  return cell && cell.h >= tall * 0.24 && cell.best > 0.72 ? cell : null;
 }
 
 // Written words need a few dozen steps. Rows of parallel lines can be split into letters in millions of ways.
@@ -144,12 +145,13 @@ const MAX_STEPS = 400;
 function layWord(cells, code, at, end, floor, listed) {
   let best = null;
   let steps = 0;
+  const fits = [];
   const walk = (i, k, sum, count, path) => {
     if (++steps > MAX_STEPS) return;
     if (k === code.length) {
       if (end >= 0 && i !== end) return;
       const mean = sum / count;
-      if (!best || mean > best.fit) best = { fit: mean, path: path.slice(), end: i };
+      if (!best || mean > best.fit) best = { fit: mean, path: path.slice(), fits: fits.slice(), end: i };
       return;
     }
     const row = cells[i];
@@ -163,10 +165,12 @@ function layWord(cells, code, at, end, floor, listed) {
       if (prev && !follows(prev, c)) continue;
       const got = fit - lack * 0.8;
       path.push(c);
+      fits.push(fit);
       walk(i + c.n, k + 1, sum + got, count + 1, path);
       // drawn out, as in "shiiit"
       if (listed && lack < 0.02 && VOWELS.has(code[k]) && path.length < code.length + 6) walk(i + c.n, k, sum + got, count + 1, path);
       path.pop();
+      fits.pop();
     }
   };
   walk(at, 0, 0, 0, []);
@@ -176,10 +180,12 @@ function layWord(cells, code, at, end, floor, listed) {
 function follows(a, b) {
   const tall = Math.max(a.h, b.h);
   const gap = b.minx - a.maxx;
+  const low = Math.min(a.h, b.h);
   // The bar of an F, T or P may reach over a small letter behind it
   return gap < tall * 1.7 && gap > -Math.max(tall * 0.4, (a.maxx - a.minx) * 0.7) && b.minx + b.maxx > a.minx + a.maxx
-    && Math.min(a.maxy, b.maxy) - Math.max(a.miny, b.miny) > Math.min(a.h, b.h) * 0.15
-    && tall < Math.min(a.h, b.h) * 3.4;
+    // On a falling line a small letter may hang just below a tall one
+    && Math.min(a.maxy, b.maxy) - Math.max(a.miny, b.miny) > low * (tall > low * 2.2 ? -0.05 : 0.15)
+    && tall < low * 3.4;
 }
 
 // "!" and "?": a stroke with a dot below it
@@ -212,7 +218,8 @@ function standsAlone(strokes, at, hit) {
     const edge = h < tall * 0.3 ? tall * 0.2 : 0; // the bar of a T may lie a little above the word
     if (Math.min(s.maxy, box.maxy) - Math.max(s.miny, box.miny) + edge < Math.min(h, tall) * 0.4) return false;
     const gap = s.minx > (box.minx + box.maxx) / 2 ? s.minx - box.maxx : box.minx - s.maxx;
-    // What lies right across the word in another color is a drawing over it
+    // What lies right across the word in another color is a drawing over it, and so is a ring in its middle
+    if (s.feat.isRoundLobe && gap < tall * -0.9) return false;
     return gap < apart && (gap > tall * -0.15 || sameInk(s.feat.rec.color, ink));
   };
   // What comes before but lies at the end, or the other way round, is the same word drawn over once more
@@ -293,10 +300,25 @@ function readLevel(run, turn, upright, focus) {
       if (!hit || hit.fit < floor || !standsAlone(strokes, at, hit)) continue;
       const part = strokes.slice(at, hit.end);
       if (focus && !part.some((s) => focus.has(s.feat.id))) continue;
+      if (readsBetter(cells, at, hit, floor)) continue;
       if (!HARMLESS.some((o) => fitsAsWell(cells, o.code, code, at, hit))) hits.push(toRegion(word, category, part, hit));
     }
   }
   return hits;
+}
+
+// Do the same strokes make clearly better letters when no word is looked for? "LOST SOCK" can be forced into
+// a slur by taking "LO" for a "W". The weaker the word itself fits, the less it takes to drop it; eight or
+// more letters hardly ever fall into place by accident.
+function readsBetter(cells, at, hit, floor) {
+  const n = hit.end - at;
+  const best = new Float64Array(n + 1).fill(-Infinity); // the best sum up to each stroke
+  best[0] = 0;
+  for (let i = 0; i < n; i++) {
+    for (const c of cells[at + i]) if (i + c.n <= n) best[i + c.n] = Math.max(best[i + c.n], best[i] + c.best * c.n);
+  }
+  const own = hit.path.reduce((sum, c, i) => sum + hit.fits[i] * c.n, 0);
+  return (best[n] - own) / n > FREE_LEAD + hit.fit - floor + (hit.path.length >= 8 ? 0.02 : 0);
 }
 
 function fitsAsWell(cells, other, code, at, hit) {
@@ -316,7 +338,7 @@ function toRegion(word, category, strokes, hit) {
   }
   return {
     word, category, reason: category === 'hate' ? 'hate_text' : 'text',
-    rawAvg: hit.fit, exactRatio: 1, totalGap: 0, score: Math.min(0.99, hit.fit),
+    rawAvg: hit.fit, floor: floorFor(word.length), score: Math.min(0.99, hit.fit),
     minx, maxx, miny, maxy, strokeIds: strokes.map((s) => s.feat.id),
   };
 }

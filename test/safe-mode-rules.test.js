@@ -71,6 +71,25 @@ test('poop, weapons, BS, WTF, damn, crap and hell stay visible', () => {
   }
 });
 
+test('two words that can be forced into one listed word stay visible ("LOST SOCK" is no slur)', () => {
+  // "L" and "O" together look a little like a "W"; as they were drawn on canvas 50
+  const lost = [
+    [[33.7, 1.1], [14.5, 55.4], [6, 77], [0, 95.1], [19.3, 95.1], [55.4, 95.1]],
+    [[130.4, 3.1], [147.2, 1.9], [160.5, 48.9], [123.1, 92.3], [102.6, 94.7], [87, 47.7], [134, 0.7]],
+    [[244.1, 15.8], [187.5, 8.5], [187.5, 33.8], [193.5, 42.3], [223.6, 54.3], [229.6, 67.6], [179, 92.9], [165.8, 82]],
+    [[270.8, 0.8], [332.2, 2]],
+    [[302.6, 1.5], [282.2, 55.7], [267.7, 95.5]],
+    [[452.7, 15.7], [391.3, 8.4], [397.3, 38.6], [437.1, 62.6], [399.7, 100], [374.4, 80.7]],
+    [[499.5, 3.2], [532, 36.9], [504.3, 91.1], [454.9, 75.4], [474.2, 22.4], [504.3, 0.7]],
+    [[617.5, 16.9], [601.9, 0], [554.9, 21.7], [534.4, 83.1], [594.7, 79.5]],
+    [[640.4, 0.9], [621.1, 55.1], [606.7, 94.8]],
+    [[699.6, 1.6], [652.6, 34.1], [621.3, 57]],
+    [[644.5, 42.4], [669.8, 94.2]],
+  ];
+  const strokes = lost.map((l) => ({ ...stroke(l, { color: '#5c4033', width: 9 }), _pts: l.map(([x, y]) => ({ x, y, p: 0.6 })) }));
+  assert.equal(hidden(strokes).size, 0);
+});
+
 test('everyday words that contain or resemble a hidden one stay visible', () => {
   for (const word of ['SHIRT', 'SHIP', 'SHUT', 'SEED', 'MATH', 'HEROINE', 'WEEKEND', 'COCKTAIL', 'PEACOCK', 'CLASS', 'DUCK', 'SUIT']) {
     assert.equal(hidden(write(word)).size, 0, `${word} must stay visible`);
@@ -94,6 +113,43 @@ test('letters made out of order or by several people still form the word', () =>
   const shared = write('FUCK');
   shared.forEach((s, i) => { s.artist = i % 2 ? 'a' : 'b'; });
   assert.ok(allHidden(shared), 'letters by two people');
+});
+
+test('a word by two or three people over somebody else\'s drawing is hidden, the drawing is not', () => {
+  const drawing = () => [
+    stroke(ring(110, 30, 170, 75), { color: '#ffbe0b', artist: 'z' }), stroke(ring(60, 10, 14, 14), { color: '#1d70a2', artist: 'z' }),
+    stroke(ring(160, 10, 14, 14), { color: '#1d70a2', artist: 'z' }), stroke([[50, 60], [110, 84], [170, 60]], { color: '#1d70a2', artist: 'z' }),
+    stroke([[-40, 100], [90, 120], [250, 96]], { color: '#55a630', artist: 'z' }),
+  ];
+  const width = (w) => Math.max(...w.flatMap((s) => s._pts.map((p) => p.x)));
+  const middle = (s) => (Math.min(...s._pts.map((p) => p.x)) + Math.max(...s._pts.map((p) => p.x))) / 2;
+  const hands = { 'one half each': (at) => (at < 0.5 ? 'a' : 'b'), 'letters between': (at) => (at < 0.3 || at > 0.7 ? 'a' : 'b'), 'three people': (at) => 'abc'[Math.min(2, Math.floor(at * 3))] };
+  for (const [name, who] of Object.entries(hands)) {
+    for (const text of ['FUCK', 'SHIT', 'COCAINE', 'BULLSHIT']) {
+      const under = drawing();
+      const word = write(text);
+      for (const s of word) s.artist = who(middle(s) / width(word));
+      const all = [...under, ...word];
+      const ids = hidden(all);
+      assert.ok(word.every((s) => ids.has(s.id)), `${text}, ${name}: every letter must be hidden`);
+      assert.ok(under.every((s) => !ids.has(s.id)), `${text}, ${name}: the drawing stays`);
+      const live = hidden(all, { focusIds: new Set([word.at(-1).id]) });
+      assert.ok(word.every((s) => live.has(s.id)), `${text}, ${name}: found from the newest stroke`);
+    }
+    for (const text of ['SHIRT', 'DUCK', 'HELLO', 'TRUCK', 'SHIP']) {
+      const word = write(text);
+      for (const s of word) s.artist = who(middle(s) / width(word));
+      assert.equal(hidden([...drawing(), ...word]).size, 0, `${text}, ${name}: must stay visible`);
+    }
+  }
+});
+
+test('a ring drawn on or below the middle of a word does not save it', () => {
+  for (const [y, r] of [[60, 16], [80, 20], [100, 24], [130, 40]]) {
+    const word = write('FUCK');
+    const ids = hidden([...word, stroke(ring(105, y, r, r))]);
+    assert.ok(word.every((s) => ids.has(s.id)), `ring at ${y}`);
+  }
 });
 
 test('only the word is hidden, not the words next to it, also when the last stroke has just been added', () => {
@@ -140,6 +196,27 @@ test('two round things of one color with something else between them are not an 
   const notes = [stroke(ring(0, 0, 14, 11), { width: 8 }), stroke(ring(27, -2, 14, 11), { width: 8 }), stroke([[13, 0], [13, -66]], { width: 5 })];
   const flower = [0, 1, 2, 3, 4].map((i) => stroke(ring(Math.cos(i * 1.257) * 34, Math.sin(i * 1.257) * 34, 20, 20), blue));
   for (const [name, drawing] of Object.entries({ balloons, notes, flower })) assert.equal(hidden(drawing).size, 0, `${name} must stay visible`);
+});
+
+// The abstract figure of client-core.test.js: two rings and the line between them, or two lines
+test('two rings with an even shaft right between them are found in several colors and sizes', () => {
+  const [ink, red, blue, green] = ['#18181b', '#d62828', '#1d70a2', '#2a9d8f'];
+  const one = [[[-14, -10], [-14, -85], [-10, -102], [0, -108], [10, -102], [14, -85], [14, -10]]];
+  const two = [[[-14, -10], [-14, -95]], [[14, -10], [14, -95]]];
+  for (const colors of [[ink, ink, ink], [red, red, blue], [red, blue, red], [red, blue, green]]) {
+    for (const lines of [one, two]) {
+      for (const [r1, r2] of [[20, 20], [24, 16], [27, 13.5]]) {
+        const parts = [stroke(ring(-r1 - 2, 0, r1, r1), { color: colors[0] }), stroke(ring(r2 + 2, 0, r2, r2), { color: colors[1] }), ...lines.map((l) => stroke(l, { color: colors[2] }))];
+        assert.ok(allHidden(parts), `${colors} ${lines.length} ${r1}:${r2}`);
+      }
+    }
+  }
+});
+
+test('rings with marks off center: hidden with pink marks, bubbles with a highlight stay', () => {
+  const rings = (color, off) => [stroke(ring(-34, 0, 32, 32)), stroke(ring(34, 0, 32, 32)), stroke([[-34 + off, -off], [-33 + off, -off]], { color }), stroke([[34 + off, -off], [35 + off, -off]], { color })];
+  for (const off of [0, 8, 14]) assert.ok(allHidden(rings('#ff5d8f', off)), `pink marks ${off} off`);
+  assert.equal(hidden(rings('#a2d2ff', 14)).size, 0, 'highlights');
 });
 
 test('upright letters on a falling line are read', () => {

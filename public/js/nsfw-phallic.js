@@ -2,6 +2,14 @@
 
 import { colorBoost, sameInk } from './nsfw-features.js';
 
+const PLAIN_STROKES = 14;
+
+// Two round parts made alike: with one pen and of about the same size
+function isMatchingPair(a, b) {
+  const ratio = a.extent / Math.max(b.extent, 1e-6);
+  return ratio >= 0.55 && ratio <= 1.82 && sameInk(a.rec.color, b.rec.color);
+}
+
 function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt, twinSpan) {
   const proj = [];
   const matchedIdx = [];
@@ -92,19 +100,34 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
   }
   if (filledSlices < 3) return { score: 0, coreIndices: null };
 
-  // Both sides of the shaft are drawn with the pen of the round parts, in strokes longer than those are
-  // wide. Strings, stems, noodles, petals and tables next to two circles fail here.
-  let inkMin = Infinity; let inkMax = -Infinity; let inkLen = 0;
-  for (let i = 0; i < proj.length; i++) {
-    const { u, v, k } = proj[i];
-    const f = feats[k];
-    if ((f.isRoundLobe && f.aspect < 1.5) || !sameInk(f.rec.color, feats[skipA].rec.color)) continue;
-    if (f.extent > inkLen) inkLen = f.extent;
-    if (u < uBodyLo || u > uBodyHi) continue;
-    if (v < inkMin) inkMin = v;
-    if (v > inkMax) inkMax = v;
+  // Both sides of the shaft are drawn with one pen, in strokes longer than the round parts are wide.
+  const drawnWith = (ink) => {
+    let inkMin = Infinity; let inkMax = -Infinity; let inkLen = 0;
+    for (let i = 0; i < proj.length; i++) {
+      const { u, v, k } = proj[i];
+      const f = feats[k];
+      if ((f.isRoundLobe && f.aspect < 1.5) || !sameInk(f.rec.color, ink)) continue;
+      if (f.extent > inkLen) inkLen = f.extent;
+      if (u < uBodyLo || u > uBodyHi) continue;
+      if (v < inkMin) inkMin = v;
+      if (v > inkMax) inkMax = v;
+    }
+    return inkLen >= avgExt * 1.2 && inkMax - inkMin >= shaftW * 0.6;
+  };
+  // Usually it is the pen of the round parts. Strings, stems, noodles, petals and tables next to two circles
+  // fail here, so parts in different colors or sizes only count when the shaft is plain to see: straight, even
+  // and standing right between two rings in a drawing of few lines.
+  const a = feats[skipA];
+  const b = feats[skipB];
+  if (!isMatchingPair(a, b) || !drawnWith(a.rec.color)) {
+    const widths = [0, 1, 2].map((si) => sliceMax[si] - sliceMin[si]);
+    const isPlain = a.isRoundLobe && b.isRoundLobe && a.isClosed && b.isClosed
+      && matchedIdx.length <= 4 && feats.length <= PLAIN_STROKES
+      && uMin <= avgExt * 0.5 && uMax >= avgExt * 1.5 && Math.abs(meanV) <= avgExt * 0.25
+      && shaftW <= (twinSpan - avgExt) * 0.85 && Math.max(...widths) <= Math.min(...widths) * 1.4
+      && matchedIdx.some((k) => drawnWith(feats[k].rec.color));
+    if (!isPlain) return { score: 0, coreIndices: null };
   }
-  if (inkLen < avgExt * 1.2 || inkMax - inkMin < shaftW * 0.6) return { score: 0, coreIndices: null };
 
   let hasTipClosure = false;
   const tipStartU = uMax * 0.68;
@@ -255,7 +278,7 @@ function detectMultiStrokePhallic(feats, boost) {
       const a = feats[lobes[ai]];
       const b = feats[lobes[bi]];
       const ratio = a.extent / Math.max(b.extent, 1e-6);
-      if (ratio < 0.55 || ratio > 1.82 || !sameInk(a.rec.color, b.rec.color)) continue;
+      if (ratio < 0.45 || ratio > 2.2) continue;
       const avgExt = (a.extent + b.extent) * 0.5;
       const dist = Math.hypot(b.cx - a.cx, b.cy - a.cy);
       if (dist < avgExt * 0.42 || dist > avgExt * 1.95) continue;

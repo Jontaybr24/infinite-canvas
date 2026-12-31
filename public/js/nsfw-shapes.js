@@ -103,8 +103,8 @@ export function detectAnatomicalPairCluster(feats) {
       let aInner = 0; let bInner = 0;
       let aInsideTotal = 0; let bInsideTotal = 0;
       let innerPink = false;
-      // A mark off center is a highlight (bubbles, balloons, eyes), unless the colors are those of skin.
-      const reach = a.skinTone || b.skinTone ? 0.34 : 0.22;
+      // A mark off center is a highlight (bubbles, balloons, eyes), unless it or the rings have a color of skin.
+      const isSkin = a.skinTone || b.skinTone;
       for (let k = 0; k < feats.length; k++) {
         if (k === lobes[ai] || k === lobes[bi]) continue;
         const f = feats[k];
@@ -112,7 +112,8 @@ export function detectAnatomicalPairCluster(feats) {
         const inB = f.cx >= b.minx && f.cx <= b.maxx && f.cy >= b.miny && f.cy <= b.maxy && f.extent < b.extent * 0.85;
         if (inA) aInsideTotal++;
         if (inB) bInsideTotal++;
-        if (f.extent > avgExt * 0.28 || f.aspect > 2.4) continue;
+        if (f.extent > avgExt * 0.28 || (f.aspect > 2.4 && !(f.isDot && f.pinkAccent))) continue;
+        const reach = isSkin || f.pinkAccent ? 0.34 : 0.22;
         if (Math.hypot(f.cx - a.cx, f.cy - a.cy) <= a.extent * reach) {
           aInner++;
           if (f.pinkAccent) innerPink = true;

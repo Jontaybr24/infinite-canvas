@@ -6,7 +6,7 @@ import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 import { resolveRootId } from './canvases.js';
 import { attachViews, isSpaceFace, pointsSeenFrom, spaceNeighbors, splitByView } from './space-strokes.js';
 
-export const CURRENT_SAFETY_VERSION = '5';
+export const CURRENT_SAFETY_VERSION = '6';
 const ARTIST_RECENT = 48; // strokes of the same hand that are read together with a new one
 
 export function flagCodeFromRow(row) {
@@ -157,6 +157,9 @@ export function createSafetyManager(dbCtx) {
   const rowCache = new Map(); // strokeId -> { row, rec } LRU to avoid re-decoding crowded neighbors
   const MAX_ROW_CACHE = 4000;
   const cacheStore = createStrokeStore();
+  // While a scan of everything runs: strokeId -> when it was last judged here. The scan reads a sheet once and
+  // saves later, so what was drawn or erased in between is only known here.
+  let judged = null;
 
   function cacheRowEntry(row) {
     let entry = rowCache.get(row.id);
@@ -352,7 +355,14 @@ export function createSafetyManager(dbCtx) {
       return false;
     };
 
+    note(rows, flagMap, canClear);
     return applyEvaluatedRows(canvasId, rows, flagMap, canClear);
+  }
+
+  function note(rows, flagMap, canClear) {
+    if (!judged) return;
+    const now = Date.now();
+    for (const r of rows) if (flagMap.has(r.id) || canClear(r)) judged.set(r.id, now);
   }
 
   // The same for the 3D brush: neighbors in space, looked at from where the stroke was drawn.
@@ -368,6 +378,7 @@ export function createSafetyManager(dbCtx) {
       const store = createStrokeStore();
       const records = near.rows.map((r) => rowToRecord(store, r, near.view));
       const found = classifyRows(near.rows, adding ? new Set([id]) : null, records);
+      note(near.rows, found, () => !adding);
       const res = applyEvaluatedRows(canvasId, near.rows, found, () => !adding);
       for (const r of near.rows) done.add(r.id);
       total.updates.push(...res.updates);
@@ -473,6 +484,8 @@ export function createSafetyManager(dbCtx) {
   return {
     evaluateNeighborhood,
     applyEvaluatedRows,
+    watch(on) { judged = on ? new Map() : null; },
+    judgedSince: (id, time) => Boolean(judged) && judged.get(id) >= time,
     backfillCanvas,
     markStrokesSafe,
     markStrokesNsfw: (canvasId, ids) => overrideStrokes(canvasId, ids, 'nsfw'),
