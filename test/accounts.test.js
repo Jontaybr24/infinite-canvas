@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { createApp } from '../server.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
 
@@ -27,6 +28,11 @@ function makeClient(port) {
   let cookies = {};
   const base = `http://127.0.0.1:${port}`;
   return {
+    async raw(method, urlPath) {
+      const res = await fetch(`${base}${urlPath}`, { method, headers: { cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') } });
+      assert.equal(res.status, 200);
+      return Buffer.from(await res.arrayBuffer());
+    },
     async req(method, urlPath, { body, headers = {} } = {}) {
       const hdrs = { ...headers };
       const ck = Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ');
@@ -111,6 +117,29 @@ test('optional user accounts, bookmarks, artwork attribution choice, isolated lo
     assert.equal(signedDrawing.contributors[0].isSigned, true);
     assert.equal(anonDrawing.contributors[0].label, 'Artist 1');
     assert.equal(anonDrawing.contributors[0].isSigned, false);
+
+    // The list of artists keeps the two apart as well, also what she draws after signing out in the same browser
+    assert.equal((await alice.req('PATCH', '/api/me', { body: { signArt: true }, headers: { origin } })).status, 200);
+    assert.equal((await alice.req('POST', `/api/canvases/${rootId}/strokes`, { body: makeStroke(90, 90, 160, 90) })).status, 201);
+    assert.equal((await alice.req('POST', '/api/auth/logout', { headers: { origin } })).status, 200);
+    assert.equal((await alice.req('POST', `/api/canvases/${rootId}/strokes`, { body: makeStroke(4000, 4000, 4070, 4020) })).status, 201);
+    const { artists, drawings } = (await bob.req('GET', `/api/canvases/${rootId}/contributors?safe=1`)).json;
+    assert.deepEqual(artists.map((a) => [a.label, a.isSigned, a.strokeCount]), [['Luna', true, 2], ['Artist 1', false, 2]]);
+    const lunas = artists[0].artistNumber;
+    for (const d of drawings) assert.equal(d.contributors.some((c) => c.artistNumber === lunas), d.x < 1000, `at ${d.x}`);
+    // Neither does the frame around a drawing: signed and unsigned marks that touch have frames of their own
+    const at = async (x) => {
+      const { stroke } = (await alice.req('POST', `/api/canvases/${rootId}/strokes`, { body: makeStroke(x, 7000, x + 80, 7000) })).json;
+      return (await bob.req('GET', `/api/strokes/${stroke.id}/outline`)).json.bbox;
+    };
+    const unsigned = await at(7000);
+    assert.equal((await alice.req('POST', '/api/auth/login', { body: { username: 'alice_art', password: 'password-1234' }, headers: { origin } })).status, 200);
+
+    const signed = await at(7070);
+    assert.ok(unsigned.maxx < 7100 && signed.minx > 7050 && signed.maxx > 7140, JSON.stringify([unsigned, signed]));
+    const file = await master.raw('GET', `/master/api/canvases/${rootId}/export`);
+    const numbers = gunzipSync(file).toString().trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.pts && l.oy === 7000).map((l) => l.a);
+    assert.equal(new Set(numbers).size, 2, 'and an exported canvas numbers them as two artists');
 
     // Alice saves a 3D bookmark and lists it; Bob cannot delete Alice's bookmark
     const bm = await alice.req('POST', '/api/bookmarks', {

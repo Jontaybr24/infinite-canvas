@@ -61,7 +61,7 @@ async function visit(url, { w = 1280, h = 800, touch = false, context = null } =
   page.look = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }); };
   page.place = () => page.evaluate(() => {
     const n = (document.querySelector('.coords-pill')?.textContent || '').replace(/,/g, '').replace(/\u2212/g, '-').match(/X\s*([-+]?[\d.]+)\s*Y\s*([-+]?[\d.]+)\s*Z\s*([-+]?[\d.]+)/) || [];
-    return { x: Number(n[1]), y: Number(n[2]), z: Number(n[3]), face: document.querySelector('.volume-face')?.textContent || '', body: document.body.className };
+    return { x: Number(n[1]), y: Number(n[2]), z: Number(n[3]), face: document.querySelector('.coords-face')?.textContent || '', body: document.body.className };
   });
   page.drag = async (from, to, { steps = 10, button = 'left', hold = null } = {}) => {
     await page.mouse.move(...from);
@@ -148,7 +148,7 @@ const parts = {
     await p.look('origin');
     await p.waitForTimeout(2200);
     const o = await p.place();
-    check(near(o.x, 0, 1) && near(o.y, 0, 1) && near(o.z, 0, 0.011) && /front/i.test(o.face), 'and ends at 0, 0, 0 of the first face', o);
+    check(near(o.x, 0, 1) && near(o.y, 0, 1) && near(o.z, 0, 0.011) && /Face 1$/.test(o.face), 'and ends at 0, 0, 0 of the first face', o);
     // Free: all faces at once, turned live, stays as it is let go
     await p.click('.volume-mode button:has-text("Free")');
     await p.waitForTimeout(2600);

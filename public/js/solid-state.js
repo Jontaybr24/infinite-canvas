@@ -21,7 +21,21 @@ function parseFaceKey(raw) {
 
 const NAMES = { flat: 'Flat', tetrahedron: 'Tetrahedron', cube: 'Cube', octahedron: 'Octahedron', dodecahedron: 'Dodecahedron', icosahedron: 'Icosahedron' };
 export const solidDisplayName = (s) => (Object.prototype.hasOwnProperty.call(NAMES, s) ? NAMES[s] : 'Flat');
-export const formatFaceLabel = (s, fi) => (!s || s === 'flat' ? '' : (!fi ? `${solidDisplayName(s)} · Front` : `${solidDisplayName(s)} · ${fi + 1} of ${faceCount(s)}`));
+// Faces are numbered like a spindown die: 1 is the front and every number lies right beside the one before it.
+// Only for people: keys and links keep the index. Where the index runs from neighbor to neighbor it is index + 1.
+const FACE_NUMBERS = Object.freeze({
+  octahedron: [1, 2, 4, 6, 7, 3, 5, 8],
+  icosahedron: [1, 2, 5, 8, 10, 3, 4, 6, 7, 9, 11, 12, 14, 15, 17, 18, 19, 13, 16, 20],
+});
+export const faceNumber = (s, fi) => (Object.prototype.hasOwnProperty.call(FACE_NUMBERS, s) ? FACE_NUMBERS[s][fi] : fi + 1);
+// The face with the next (1) or previous (-1) number
+export function faceStep(s, fi, dir) {
+  const n = faceCount(s);
+  const wanted = ((faceNumber(s, fi) - 1 + dir + n) % n) + 1;
+  for (let f = 0; f < n; f++) if (faceNumber(s, f) === wanted) return f;
+  return fi;
+}
+export const formatFaceLabel = (s, fi) => (!s || s === 'flat' ? '' : `${solidDisplayName(s)} · Face ${faceNumber(s, fi || 0)}`);
 export function formatFaceKeyLabel(key) {
   if (typeof key === 'string' && key.endsWith('-space')) return `${solidDisplayName(key.slice(0, -6))} · In the Air`;
   const p = key ? parseFaceKey(key) : null;

@@ -64,7 +64,7 @@ docker run -d \
 
 When running behind Nginx, Caddy, or another reverse proxy:
 
-1. Set `TRUST_PROXY=1` and make sure the proxy appends the real client IP to `X-Forwarded-For` and forwards `X-Forwarded-Proto` and `Host`.
+1. Set `TRUST_PROXY=1` and make sure the proxy appends the real client IP to `X-Forwarded-For` and forwards `X-Forwarded-Proto` and `Host`. Without it all visitors count as one network and share one ink tank and one daily limit (1,800 marks), so soon nobody but the owner can draw; the server says so in its log.
 2. Disable response buffering for `/api/events` so Server-Sent Events stream immediately (the server sends `X-Accel-Buffering: no` and a 25 s heartbeat).
 
 Example Nginx location block:

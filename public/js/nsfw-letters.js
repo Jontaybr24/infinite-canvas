@@ -30,10 +30,13 @@ const SHAPES = {
   X: ['0,0 4,6;4,0 0,6'],
   Y: ['0,0 2,3 4,0;2,3 2,6', '0,2.3 1.6,5.8;3.1,2.3 .9,8.2', '~0,2.3 .2,4.8 1.4,5.6 2.8,4.6;~3,2.3 3,7 2.2,8.2 .4,8.1'],
   Z: ['0,0 4,0 0,6 4,6'],
-  '*': ['2,0 2,4;.3,1 3.7,3;3.7,1 .3,3', '0,0 3,3;3,0 0,3;1.5,-.4 1.5,3.4;-.4,1.5 3.4,1.5'],
+  '*': ['2,0 2,4;.3,1 3.7,3;3.7,1 .3,3', '0,0 3,3;3,0 0,3;1.5,-.4 1.5,3.4;-.4,1.5 3.4,1.5',
+    '1.2,0 .6,5.6;3,0 2.4,5.6;0,1.8 3.8,1.8;0,3.8 3.8,3.8', '2,0 3.2,5 0,1.9 4,1.9 .8,5 2,0', '~2,4.6 .3,2.6 0,1.2 .9,.2 2,1.2;~2,1.2 3.1,.2 4,1.2 3.7,2.6 2,4.6'],
 };
 // Digits and signs people write in place of letters
 const STAND_INS = {
+  C: ['~1.7,0 .5,1.6 .2,3.2 .5,4.8 1.7,6.6'],
+  U: ['0,0 2,6 4,0'],
   A: ['3,0 0,4.1 4,4.1;3,0 3,6', '~2.9,2.4 1.8,2 1.2,3 1.7,4 2.8,3.4 3,2.2 3.4,4 4.4,3.4 4.3,1.4 2.8,0 1,.6 0,2.6 .6,4.8 2.4,5.8 4,5.2'],
   B: ['o 1.7 1.5 1.4 1.5;o 1.7 4.5 1.7 1.5', '~3,1 1.6,0 .4,1.2 1.5,2.8 3,4.2 2,6 .3,5 1.2,3.2 3,1'],
   E: ['~.2,.7 1.6,0 3.1,.6 3,2.1 1.4,2.9 3.2,3.5 3.6,4.9 2.1,6 .1,5.3'],
@@ -134,6 +137,7 @@ export function describe(strokes) {
 export const LETTERS = Object.keys(SHAPES).join('');
 const HEAD = SIZE * 0.48; // compared first; many examples are ruled out by then
 const LEAST = 0.68; // a worse fit is of no use to a word and counts as none
+const WORSE = 0.12; // nor is a letter that fits so much worse than the best one
 let examples = null; // { letters, costs, aspects, tails, v } - v holds SIZE numbers per example
 
 // The scalar product of cells start to end; sums side by side are quicker than one.
@@ -183,14 +187,18 @@ export function readLetter(strokes) {
   const { v, aspect } = describe(strokes);
   const tail = tailOf(v);
   const fit = new Float32Array(LETTERS.length);
+  let least = LEAST;
   for (let e = 0, from = 0; e < letters.length; e++, from += SIZE) {
     const off = Math.abs(aspect - aspects[e]);
-    const goal = Math.max(LEAST, fit[letters[e]]);
-    let sum = overlap(v, t, from, 0, HEAD) - costs[e];
-    if (off > 0.35) sum -= Math.min(0.3, (off - 0.35) * 0.16);
+    const goal = Math.max(least, fit[letters[e]]);
+    const minus = costs[e] + (off > 0.35 ? Math.min(0.3, (off - 0.35) * 0.16) : 0);
+    if (1 - minus <= goal) continue;
+    let sum = overlap(v, t, from, 0, HEAD) - minus;
     if (sum + tail * tails[e] <= goal) continue; // the rest cannot make up for it
     sum += overlap(v, t, from, HEAD, SIZE);
-    if (sum > goal) fit[letters[e]] = sum;
+    if (sum <= goal) continue;
+    fit[letters[e]] = sum;
+    if (sum - WORSE > least) least = sum - WORSE;
   }
   let best = 0;
   for (let i = 1; i < fit.length; i++) if (fit[i] > fit[best]) best = i;

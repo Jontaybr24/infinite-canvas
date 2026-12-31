@@ -99,6 +99,20 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
     if (sliceMax[si] - sliceMin[si] >= avgExt * 0.16) filledSlices++;
   }
   if (filledSlices < 3) return { score: 0, coreIndices: null };
+  // Strings of two balloons run together
+  if (sliceMax[3] - sliceMin[3] < (sliceMax[0] - sliceMin[0]) * 0.4) return { score: 0, coreIndices: null };
+  if (hasOwnStem()) return { score: 0, coreIndices: null };
+
+  // Notes, cherries, flowers: another line like that rises from the outer side of a round part
+  function hasOwnStem() {
+    return feats.some((f, k) => {
+      if (k === skipA || k === skipB || matchedIdx.includes(k) || f.isDot || f.isWash || f.isClosed) return false;
+      const rel = f.pts.map((p) => [(p.x - mx) * px + (p.y - my) * py, (p.x - mx) * ax + (p.y - my) * ay]).sort((p, q) => p[0] - q[0]);
+      const low = rel[0], high = rel[rel.length - 1];
+      return low[0] < avgExt * 0.6 && low[0] > -avgExt * 0.7 && high[0] > avgExt * 1.2
+        && Math.abs(low[1]) > twinSpan * 0.34 && Math.abs(low[1]) < twinSpan * 0.62 && Math.abs(high[1] - low[1]) < (high[0] - low[0]) * 0.6;
+    });
+  }
 
   // Both sides of the shaft are drawn with one pen, in strokes longer than the round parts are wide.
   const drawnWith = (ink) => {
@@ -303,10 +317,16 @@ function detectMultiStrokePhallic(feats, boost) {
   return { score: best, coreIndices: bestCore };
 }
 
+function touch(a, b) {
+  const near = Math.max(a.extent, b.extent) * 0.08 + (a.width + b.width) / 2;
+  return a.pts.some((p) => b.pts.some((q) => Math.abs(p.x - q.x) <= near && Math.abs(p.y - q.y) <= near));
+}
+
 function detectSilhouettePhallic(feats, boost) {
   const active = feats.filter((f) => !f.isWash);
   // Single/few-stroke continuous outlines only (complex multi-stroke figures use detectMultiStrokePhallic)
   if (active.length === 0 || active.length > 3) return 0;
+  if (active.length > 1 && !active.every((f) => active.some((o) => o !== f && touch(f, o)))) return 0; // "Zzz", birds
   const pts = [];
   for (let i = 0; i < active.length; i++) {
     const p = active[i].pts;

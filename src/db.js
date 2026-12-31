@@ -639,7 +639,7 @@ export function openDb(dataDir) {
       LIMIT ?
     `),
     listArtistStrokesAround: db.prepare(`
-      SELECT s.id, s.q, s.width, s.created_at, rt.minx, rt.maxx, rt.miny, rt.maxy
+      SELECT s.id, s.q, s.width, s.created_at, s.author_name, rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
       WHERE s.canvas_id = ? AND COALESCE(s.painter_key, s.session_id) = ? AND s.removed_at IS NULL

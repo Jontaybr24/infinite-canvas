@@ -142,7 +142,9 @@ then always lies outside the window, so at scale 1 and no rotation the edges can
   Existing keys keep their meaning. `prefers-reduced-motion`: no spin, 120 ms cross-fade instead of turning.
 - **While lifted nobody can draw, erase or pick a color.** The brush cursor is hidden and the toolbar is dimmed but still readable.
   A stroke in progress finishes before a lift; a second finger or an interrupted touch must not leave a mark.
-- Show the face by name near the coordinates: `Cube · Front`, `Cube · 3 of 6`. Screen readers get the same text when it lands.
+- Show the face by name near the coordinates: `Cube · Face 3`. The faces of the small shape and of the open volume carry their numbers
+  like a spindown die: 1 is the front, and every number shares an edge with the one before it. Only labels use these numbers;
+  keys and links keep the permanent index. Screen readers get the same text when it lands.
 - Flat has nothing to turn: with Flat chosen there is no handle, and `T` opens the picker.
 
 **Links.** Add `s` (solid) and `f` (face number): `?s=cube&f=3&x=..&y=..&z=..`. Leave both out for Flat. Old links work unchanged. A bad `s` or

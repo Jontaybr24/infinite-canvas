@@ -61,6 +61,7 @@ public/js/volume-view.js  Free | Face inside the volume: turns, landing, the fli
 public/js/volume-layers.js  the pictures on its walls: loading, sorting into sheets of glass, painting bit by bit
 public/js/volume-controls.js  pointer, wheel and keys there   leave-guard.js asks before zooming out leaves the canvas
 public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Free | Face switch
+public/js/face-number.js  the numbers on the faces of both, like on a spindown die (`faceNumber` in solid-state.js)
 public/js/space-view.js   All Shapes: the six shapes in the dark, flights out of and into a canvas   space-scene.js paints it
 src/outer.js              the zoom level of the outermost layer of every sheet, shown on the faces in All Shapes
 public/shared/shape-bounds.js  where a shape ends, so that 3D drawings stay inside it
@@ -93,7 +94,9 @@ public/js/nsfw-gore.js    splattered blood
 public/js/nsfw-lines.js   which strokes may be a line of writing (no frames, dashes or underlines)
 public/js/nsfw-read.js    reads words stroke after stroke: tilted, spread out, drawn out, starred
 public/js/nsfw-letters.js one handwritten letter from examples (line directions on a 5x5 grid)
-public/js/nsfw-lexicon.js hidden words and the everyday words they are weighed against
+public/js/nsfw-lexicon.js hidden words (the owner's rules), which of them count inside longer ones
+public/js/nsfw-everyday.js harmless words that look like a hidden one and are weighed against it
+public/js/nsfw-prepare.js other ways to look at a line: turned, bent, stacked, mirrored, in pieces, with marks between, two rows
 public/js/input.js        pointer/touch/keys (pointercancel discard + auto-fit < 8 KB)
 public/js/eraser.js       visitor self-eraser (refunds ink) + hit testing
 public/js/eyedropper.js   HiDPI canvas color sampler (key I)
@@ -115,7 +118,7 @@ admin/                    outside public/: master-init.html, mod-invite.html, in
                           moderate.js, mod-hit.js, flagged-panel.js, review-cards.js, review-list.js (lists and answers, no DOM),
                           inspect-bar.js (bar over the canvas for the drawing under review), stats-panel.js, posts-panel.js,
                           canvas-files.js (export and import), admin.css
-test/*.test.js
+test/*.test.js            test/helpers/handwriting.js writes words in many hands and tricks
 scripts/backup.js         WAL-safe SQLite backup script
 scripts/forget-master-name.js  opens /master/init again when the owner forgot their username
 scripts/e2e.mjs           end-to-end check in a real browser on a copy of the data (needs playwright-core and Chrome)

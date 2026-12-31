@@ -3,6 +3,7 @@
 // left button paints, and two fingers turn.
 
 import { isTrackpadPan } from './input.js';
+import { faceStep } from './solid-state.js';
 
 const CLICK_PX = 6;
 const TURN_PX = 260; // so far a drag goes for one radian
@@ -127,8 +128,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
 
   function step(dir) {
     if (!view.isFree || strokeGoesOn()) return;
-    const n = view.faceCount();
-    view.show((view.face + dir + n) % n);
+    view.show(faceStep(view.focus, view.face, dir));
   }
 
   function onKey(e) {

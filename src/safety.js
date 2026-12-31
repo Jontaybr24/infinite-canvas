@@ -1,12 +1,13 @@
 // Authoritative server-side Safe Mode & Hate Symbol classification with local-neighborhood updates.
 
 import { createStrokeStore } from '../public/js/stroke-store.js';
-import { analyzeStrokesForNsfw } from '../public/js/nsfw-filter.js';
+import { analyzeStrokesForNsfw, grownLonger } from '../public/js/nsfw-filter.js';
 import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 import { resolveRootId } from './canvases.js';
 import { attachViews, isSpaceFace, pointsSeenFrom, spaceNeighbors, splitByView } from './space-strokes.js';
 
-export const CURRENT_SAFETY_VERSION = '6';
+export const CURRENT_SAFETY_VERSION = '7';
+const MAX_STEPS = 120_000; // of reading per check while people wait: about 60 ms; ordinary writing takes a few thousand
 const ARTIST_RECENT = 48; // strokes of the same hand that are read together with a new one
 
 export function flagCodeFromRow(row) {
@@ -42,10 +43,12 @@ function rowToRecord(store, r, view = null) {
   return rec;
 }
 
-export function classifyRows(rows, focusIds = null, records = null) {
+export function classifyRows(rows, focusIds = null, records = null, maxSteps = Infinity) {
   const store = records ? null : createStrokeStore();
   const recs = records || rows.map((r) => rowToRecord(store, r));
-  const map = buildFlagMap(analyzeStrokesForNsfw(recs, { focusIds }));
+  const regions = analyzeStrokesForNsfw(recs, { focusIds, maxSteps });
+  const map = buildFlagMap(regions);
+  map.cut = Boolean(regions.cut);
   if (store) store.clear();
   return map;
 }
@@ -320,8 +323,9 @@ export function createSafetyManager(dbCtx) {
       for (const r of dbCtx.stmts.listArtistRecentIds.all(canvasId, opts.painterKey, ARTIST_RECENT)) {
         if (!rowMap.has(r.id)) recentIds.push(r.id);
       }
-      const near = (r) => regions.some((g) => r.q >= g.qMin && r.q <= g.qMax
-        && r.maxx >= g.minx && r.minx <= g.maxx && r.maxy >= g.miny && r.miny <= g.maxy);
+      // Twice as far to the sides as for other people's strokes: a long word is wider than it looks
+      const near = (r) => regions.some((g) => r.q >= g.qMin && r.q <= g.qMax && r.maxy >= g.miny && r.miny <= g.maxy
+        && r.maxx >= g.minx * 1.5 - g.maxx * 0.5 && r.minx <= g.maxx * 1.5 - g.minx * 0.5);
       for (const r of fetchFullRowsByIds(recentIds.filter((id) => !fastIds.has(id)))) {
         if (near(r)) rowMap.set(r.id, r);
       }
@@ -337,12 +341,14 @@ export function createSafetyManager(dbCtx) {
     const rows = Array.from(rowMap.values()).sort((a, b) => a.id - b.id);
     const records = new Array(rows.length);
     for (let i = 0; i < rows.length; i++) records[i] = cacheRowEntry(rows[i]).rec;
-    const flagMap = classifyRows(rows, focusIds, records);
+    const flagMap = classifyRows(rows, focusIds, records, MAX_STEPS);
 
-    // Adding a nearby stroke must NEVER un-hide an already-flagged drawing;
-    // only removals/undos inside coreBox or moderator Mark Safe can clear flags.
+    // Adding a nearby stroke must NEVER un-hide an already-flagged drawing (a word that grows into a harmless
+    // one aside); only removals/undos inside coreBox or moderator Mark Safe can clear flags.
+    const grown = focusIds ? wordsGrown(rows, records, opts.strokeId, flagMap) : null;
     const canClear = (r) => {
-      if (!allowClear) return false;
+      if (!allowClear) return grown?.has(r.id) ?? false;
+      if (flagMap.cut) return false; // not everything was read
       for (let i = 0; i < regions.length; i++) {
         const reg = regions[i];
         if (
@@ -358,6 +364,13 @@ export function createSafetyManager(dbCtx) {
 
     note(rows, flagMap, canClear);
     return applyEvaluatedRows(canvasId, rows, flagMap, canClear);
+  }
+
+  function wordsGrown(rows, records, id, flagMap) {
+    const isWord = (r) => r.flag != null && r.flag_override == null && /^(hate_)?text$/.test(r.flag_reason || '') && !flagMap.has(r.id);
+    if (!rows.some(isWord)) return null;
+    const words = new Set(rows.filter(isWord).map((r) => r.id));
+    return new Set(grownLonger(records, id).filter((x) => words.has(x)));
   }
 
   function note(rows, flagMap, canClear) {
@@ -378,9 +391,11 @@ export function createSafetyManager(dbCtx) {
       const adding = opts.allowClear === false;
       const store = createStrokeStore();
       const records = near.rows.map((r) => rowToRecord(store, r, near.view));
-      const found = classifyRows(near.rows, adding ? new Set([id]) : null, records);
-      note(near.rows, found, () => !adding);
-      const res = applyEvaluatedRows(canvasId, near.rows, found, () => !adding);
+      const found = classifyRows(near.rows, adding ? new Set([id]) : null, records, MAX_STEPS);
+      const grown = adding ? wordsGrown(near.rows, records, id, found) : null;
+      const canClear = (r) => (adding ? grown?.has(r.id) ?? false : !found.cut);
+      note(near.rows, found, canClear);
+      const res = applyEvaluatedRows(canvasId, near.rows, found, canClear);
       for (const r of near.rows) done.add(r.id);
       total.updates.push(...res.updates);
       total.bboxes.push(...res.bboxes);

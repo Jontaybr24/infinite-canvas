@@ -21,6 +21,8 @@ import {
 import {
   createSolidState,
   formatFaceKeyLabel,
+  faceNumber,
+  faceStep,
   formatFaceLabel,
   parseSolidFromSearch,
 } from '../public/js/solid-state.js';
@@ -351,10 +353,10 @@ test('solid-state parses ?s=&f= links safely, preserves per-face cameras, and bu
 
   // Labels
   assert.equal(formatFaceLabel('flat', 0), '');
-  assert.equal(formatFaceLabel('cube', 0), 'Cube · Front');
-  assert.equal(formatFaceLabel('cube', 2), 'Cube · 3 of 6');
+  assert.equal(formatFaceLabel('cube', 0), 'Cube · Face 1');
+  assert.equal(formatFaceLabel('cube', 2), 'Cube · Face 3');
   assert.equal(formatFaceKeyLabel(null), 'Flat');
-  assert.equal(formatFaceKeyLabel('cube-2'), 'Cube · 3 of 6');
+  assert.equal(formatFaceKeyLabel('cube-2'), 'Cube · Face 3');
 
   // Per-face camera memory & sheet map
   const cam = createCamera();
@@ -393,4 +395,21 @@ test('solid-state parses ?s=&f= links safely, preserves per-face cameras, and bu
   st.setSolid('flat', cam, 0);
   assert.deepEqual([cam.x, cam.y, cam.z], [150, -80, 2], 'the flat canvas kept its own view');
   assert.equal(st.activeSheetId(), 10);
+});
+
+test('faces are numbered like a spindown die: every number lies beside the one before it', () => {
+  for (const name of SOLIDS) {
+    const { faces } = getSolid(name);
+    const near = (a, b) => a.n[0] * b.n[0] + a.n[1] * b.n[1] + a.n[2] * b.n[2];
+    const beside = Math.max(...faces.slice(1).map((f) => near(f, faces[0])));
+    const byNumber = [];
+    for (const f of faces) byNumber[faceNumber(name, f.index) - 1] = f;
+    assert.equal(byNumber.filter(Boolean).length, faces.length, `${name}: every number once`);
+    assert.equal(byNumber[0].index, 0, `${name}: 1 is the front`);
+    for (let i = 1; i < faces.length; i++) assert.ok(near(byNumber[i - 1], byNumber[i]) > beside - 1e-6, `${name}: ${i} and ${i + 1} share an edge`);
+    byNumber.forEach((f, i) => {
+      assert.equal(faceStep(name, f.index, 1), byNumber[(i + 1) % faces.length].index);
+      assert.equal(faceStep(name, f.index, -1), byNumber[(i + faces.length - 1) % faces.length].index);
+    });
+  }
 });
