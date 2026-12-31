@@ -8,7 +8,6 @@ import {
   removeStrokes,
   restoreStrokes,
 } from './strokes.js';
-import { computeDrawingStats } from './stats.js';
 import {
   readJsonBody,
   readRawBody,
@@ -80,6 +79,7 @@ export function createModHandler({
   config,
   auth,
   events,
+  reports,
   flaggedScanner,
   safety,
   flagEvents,
@@ -351,7 +351,7 @@ export function createModHandler({
       const rawCid = u.searchParams.get('canvasId');
       const cid = rawCid && /^\d+$/.test(rawCid) ? Number(rawCid) : null;
       const range = u.searchParams.get('range') || '24h';
-      const stats = computeDrawingStats(dbCtx, events, { canvasId: cid, range, nowMs: nowFn() });
+      const stats = await reports.stats({ canvasId: cid, range, nowMs: nowFn() });
       sendJson(req, res, 200, stats);
       return;
     }

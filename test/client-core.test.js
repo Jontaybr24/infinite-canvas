@@ -1151,3 +1151,25 @@ test('tileStore chunks large tile ingestion (>240 strokes), time-slices rasteriz
   assert.equal(recs.get(10).f, 1);
   assert.equal(recs.get(5).f, 0);
 });
+
+test('the background painted without a graphics card is the plain blend of its color grid', async () => {
+  const { renderGrid } = await import('../public/js/bg-smooth.js');
+  const gridW = 9, gridH = 8, vw = 200, vh = 150;
+  const make = (f) => Float32Array.from({ length: gridW * gridH }, (_, i) => f(i % gridW, Math.floor(i / gridW)));
+  const grid = { gridW, gridH, rGrid: make((x, y) => 40 + x * 9 + y * 5), gGrid: make((x, y) => 200 - x * y), bGrid: make((x) => 90 + (x % 2) * 60) };
+  for (const [width, height] of [[200, 150], [71, 54]]) {
+    const img = { width, height, data: new Uint8ClampedArray(width * height * 4) };
+    renderGrid(img, grid, vw, vh, new Float32Array(4096), new Float32Array(4096));
+    for (let y = 0; y < height; y += 7) {
+      for (let x = 0; x < width; x += 5) {
+        const gx = ((x + 0.5) * vw) / (width * 48) + 2, gy = ((y + 0.5) * vh) / (height * 48) + 2;
+        const ix = Math.floor(gx), iy = Math.floor(gy);
+        [grid.rGrid, grid.gGrid, grid.bGrid].forEach((g, c) => {
+          const at = (i, j) => g[(iy + j) * gridW + ix + i];
+          const top = at(0, 0) + (at(1, 0) - at(0, 0)) * (gx - ix), low = at(0, 1) + (at(1, 1) - at(0, 1)) * (gx - ix);
+          assert.ok(Math.abs(img.data[(y * width + x) * 4 + c] - (top + (low - top) * (gy - iy))) <= 0.51);
+        });
+      }
+    }
+  }
+});

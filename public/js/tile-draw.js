@@ -12,8 +12,8 @@ import {
   tilePixelRect,
 } from './tile-render.js';
 
-const RASTER_SLICE_STROKES = 24; // strokes between two looks at the clock
-const PROGRESSIVE_MIN_STROKES = 220;
+const RASTER_SLICE_STROKES = 10; // strokes between two looks at the clock
+const PROGRESSIVE_MIN_STROKES = 40;
 const FADE_IN_MS = 160;
 const TRANSITION_MS = 200;
 
@@ -23,7 +23,7 @@ function smoothstep(t) {
 }
 
 export function createRasterJob(tile, res, strokes, canvas) {
-  // Normal tiles are painted in one go.
+  // Tiles with few strokes are painted in one go.
   if (tile.empty || strokes.length <= PROGRESSIVE_MIN_STROKES) {
     renderTileToCanvas(canvas, res, tile, strokes);
     return { done: true, canvas };

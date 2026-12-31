@@ -21,6 +21,7 @@ src/spatial-index.js      per-sheet TypedArray spatial index (400k-stroke LRU bu
 src/spatial-grid.js       extent-tiered 2D spatial hash accelerator for 150k+ stroke canvases
 src/safety.js             authoritative server-side Safe Mode & Hate Symbol classifier + moderator Mark Safe / Mark NSFW overrides
 src/space-strokes.js      3D brush strokes: save, load around a point, sort by viewing direction for Safe Mode
+src/reports.js            dashboard numbers and the contributors list, worked out in a worker thread on a big canvas
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests

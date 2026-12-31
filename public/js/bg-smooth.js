@@ -98,6 +98,43 @@ function makeIgnTable() {
   return tbl;
 }
 
+// Blends the color grid over every pixel. Between two grid columns a color changes in equal steps, so one
+// row is a handful of straight runs instead of a full blend for each pixel.
+export function renderGrid(img, grid, vw, vh, ignTable, ditherTable) {
+  const { rGrid, gGrid, bGrid, gridW, gridH } = grid;
+  const { width: bw, height: bh, data } = img;
+  const stepX = vw / (bw * BG_STEP), stepY = vh / (bh * BG_STEP);
+  let out = 0;
+  for (let y = 0; y < bh; y++) {
+    const gy = (y + 0.5) * stepY + GRID_PAD;
+    const iy = Math.min(gridH - 2, gy | 0), ty = gy - iy;
+    const row0 = iy * gridW, row1 = row0 + gridW;
+    const dRow = (y & 63) << 6;
+    let x = 0;
+    while (x < bw) {
+      const gx = (x + 0.5) * stepX + GRID_PAD;
+      const ix = Math.min(gridW - 2, gx | 0), tx = gx - ix;
+      const end = ix === gridW - 2 ? bw : Math.min(bw, Math.max(x + 1, Math.ceil((ix + 1 - GRID_PAD) / stepX - 0.5)));
+      const i = row0 + ix, j = row1 + ix;
+      const r0 = rGrid[i] + (rGrid[j] - rGrid[i]) * ty, r1 = rGrid[i + 1] + (rGrid[j + 1] - rGrid[i + 1]) * ty;
+      const g0 = gGrid[i] + (gGrid[j] - gGrid[i]) * ty, g1 = gGrid[i + 1] + (gGrid[j + 1] - gGrid[i + 1]) * ty;
+      const b0 = bGrid[i] + (bGrid[j] - bGrid[i]) * ty, b1 = bGrid[i + 1] + (bGrid[j + 1] - bGrid[i + 1]) * ty;
+      const dr = (r1 - r0) * stepX, dg = (g1 - g0) * stepX, db = (b1 - b0) * stepX;
+      let r = r0 + (r1 - r0) * tx, g = g0 + (g1 - g0) * tx, b = b0 + (b1 - b0) * tx;
+      for (; x < end; x++) {
+        const at = dRow | (x & 63);
+        const soft = 0.5 + ditherTable[at], hard = ignTable[at];
+        data[out] = r + (r >= 1 && r <= 254 ? soft : hard) | 0;
+        data[out + 1] = g + (g >= 1 && g <= 254 ? soft : hard) | 0;
+        data[out + 2] = b + (b >= 1 && b <= 254 ? soft : hard) | 0;
+        data[out + 3] = 255;
+        out += 4;
+        r += dr; g += dg; b += db;
+      }
+    }
+  }
+}
+
 function initWebGL() {
   try {
     const canvas = document.createElement('canvas');
@@ -158,7 +195,7 @@ function initWebGL() {
 
 export function createSmoothBackground() {
   const glState = initWebGL();
-  let cpuCanvas = null, ignTable = null;
+  let cpuCanvas = null, cpuImage = null, ignTable = null, ditherTable = null;
   let uniformFill = '#ffffff', isUniform = true, renderedKey = '';
   let gridW = 0, gridH = 0;
   let rGrid = new Float32Array(0), gGrid = new Float32Array(0), bGrid = new Float32Array(0);
@@ -172,51 +209,37 @@ export function createSmoothBackground() {
     hiBytes = new Uint8Array(n * 4); loBytes = new Uint8Array(n * 4);
   }
 
-  function renderCpu(vw, vh) {
+  // `coarse` paints about an eighth of the pixels; used while the view moves, sharpened once it rests.
+  function renderCpu(vw, vh, coarse) {
     if (!cpuCanvas) cpuCanvas = document.createElement('canvas');
-    if (!ignTable) ignTable = makeIgnTable();
-    const scale = Math.min(1, CPU_MAX_DIM / Math.max(vw, vh));
+    if (!ignTable) {
+      ignTable = makeIgnTable();
+      ditherTable = new Float32Array(64 * 64);
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          ditherTable[(y << 6) | x] = ignTable[(y << 6) | x] - ignTable[(((y + 11) & 63) << 6) | ((x + 6) & 63)];
+        }
+      }
+    }
+    const scale = Math.min(1, CPU_MAX_DIM / Math.max(vw, vh)) * (coarse ? 0.36 : 1);
     const bw = Math.max(2, Math.round(vw * scale));
     const bh = Math.max(2, Math.round(vh * scale));
     if (cpuCanvas.width !== bw || cpuCanvas.height !== bh) {
       cpuCanvas.width = bw; cpuCanvas.height = bh;
+      cpuImage = null;
     }
     const bctx = cpuCanvas.getContext('2d');
-    const img = bctx.createImageData(bw, bh);
-    const data = img.data;
-    const invStepX = vw / (bw * BG_STEP), invStepY = vh / (bh * BG_STEP);
-    for (let y = 0; y < bh; y++) {
-      const gy = (y + 0.5) * invStepY + GRID_PAD;
-      const iy = Math.min(gridH - 2, gy | 0), ty = gy - iy;
-      const row0 = iy * gridW, row1 = row0 + gridW;
-      const dRow1 = (y & 63) << 6, dRow2 = ((y + 11) & 63) << 6;
-      let out = y * bw * 4;
-      for (let x = 0; x < bw; x++) {
-        const gx = (x + 0.5) * invStepX + GRID_PAD;
-        const ix = Math.min(gridW - 2, gx | 0), tx = gx - ix;
-        const i00 = row0 + ix, i10 = i00 + 1, i01 = row1 + ix, i11 = i01 + 1;
-        const r = (rGrid[i00] + (rGrid[i10] - rGrid[i00]) * tx) * (1 - ty)
-          + (rGrid[i01] + (rGrid[i11] - rGrid[i01]) * tx) * ty;
-        const g = (gGrid[i00] + (gGrid[i10] - gGrid[i00]) * tx) * (1 - ty)
-          + (gGrid[i01] + (gGrid[i11] - gGrid[i01]) * tx) * ty;
-        const b = (bGrid[i00] + (bGrid[i10] - bGrid[i00]) * tx) * (1 - ty)
-          + (bGrid[i01] + (bGrid[i11] - bGrid[i01]) * tx) * ty;
-        const n1 = ignTable[dRow1 | (x & 63)], n2 = ignTable[dRow2 | ((x + 6) & 63)];
-        const d = n1 - n2;
-        data[out] = r >= 1 && r <= 254 ? Math.floor(r + 0.5 + d) : Math.floor(r + n1);
-        data[out + 1] = g >= 1 && g <= 254 ? Math.floor(g + 0.5 + d) : Math.floor(g + n1);
-        data[out + 2] = b >= 1 && b <= 254 ? Math.floor(b + 0.5 + d) : Math.floor(b + n1);
-        data[out + 3] = 255;
-        out += 4;
-      }
-    }
-    bctx.putImageData(img, 0, 0);
+    if (!cpuImage) cpuImage = bctx.createImageData(bw, bh);
+    renderGrid(cpuImage, { rGrid, gGrid, bGrid, gridW, gridH }, vw, vh, ignTable, ditherTable);
+    bctx.putImageData(cpuImage, 0, 0);
   }
 
-  function update(camera, vw, vh, dpr, force = false) {
+  function update(camera, vw, vh, dpr, force = false, moving = false) {
     const pw = Math.max(1, Math.round(vw * dpr));
     const ph = Math.max(1, Math.round(vh * dpr));
-    const k = `${camera.x.toFixed(6)},${camera.y.toFixed(6)},${camera.zoom.toFixed(8)},${pw}x${ph}`;
+    const useGl = Boolean(glState) && !glState.gl.isContextLost();
+    const coarse = moving && !useGl;
+    const k = `${coarse ? 'c' : ''}${camera.x.toFixed(6)},${camera.y.toFixed(6)},${camera.zoom.toFixed(8)},${pw}x${ph}`;
     if (!force && k === renderedKey) return false;
     renderedKey = k;
 
@@ -246,7 +269,7 @@ export function createSmoothBackground() {
     smoothGrid(gGrid, gw, gh, SMOOTH_PASSES);
     smoothGrid(bGrid, gw, gh, SMOOTH_PASSES);
 
-    if (glState && !glState.gl.isContextLost()) {
+    if (useGl) {
       const { gl, canvas, texHi, texLo } = glState;
       if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
       pack16BitRgb(rGrid, gGrid, bGrid, hiBytes, loBytes);
@@ -264,7 +287,7 @@ export function createSmoothBackground() {
       gl.uniform1f(glState.uPad, GRID_PAD);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     } else {
-      renderCpu(vw, vh);
+      renderCpu(vw, vh, coarse);
     }
     return true;
   }

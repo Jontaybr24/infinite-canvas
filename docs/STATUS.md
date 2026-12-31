@@ -72,6 +72,8 @@
 
 - v0.1.4.0 (3D brush, by Claude Opus 5.6): In free roam, press B or 3D Brush to paint in the air with any of the 22 brushes. Lines join the mark they start on, and scrolling or the Z-Axis tool pushes them deeper. The marks show only in the free view, never on a face or while snapped to one. Undo, erase, color pick, live sharing, moderation, the artist notice and Safe Mode work on them. Turning with 600 textured marks stays at 60 frames a second in a browser without a graphics card (was 20). Details: BLUEPRINT-3D.md, last section.
 
+- v0.1.5.0 (Speed pass, by Claude Opus 5.6; measured on a copy of the live 351k-stroke canvas): Opening the contributors list froze the whole site for up to two minutes; now it takes 4 s in a worker thread and the site stays quick (same groups, checked). The dashboard numbers did the same for 1 s on every refresh; now under 10 ms. Zooming on devices without a graphics card costs about a ninth of the work, with the same picture. Crowded tiles are painted in smaller steps. At normal speed every action (draw, pan, zoom, turn, snap, free roam, 3D brush) holds 60 frames a second in a browser without a graphics card; saving a stroke in the busiest spot takes about 4 ms.
+
 ## Remaining
 - All blueprint milestones (`BLUEPRINT.md` 1–7, `BLUEPRINT-3D.md` 1–6) and owner features are complete.
 

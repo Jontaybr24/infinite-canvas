@@ -12,6 +12,7 @@ import { createEventHub } from './src/events.js';
 import { createSafetyManager } from './src/safety.js';
 import { startSafetyScan } from './src/safety-scan.js';
 import { seedInitialPostsIfNeeded } from './src/posts.js';
+import { createReports } from './src/reports.js';
 import { createRouter } from './src/routes.js';
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,8 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   // One-time seed of initial user-facing What's New patch notes.
   seedInitialPostsIfNeeded(dbCtx, nowFn());
 
+  const reports = createReports(dbCtx, events, config.limits);
+
   const handler = createRouter({
     dbCtx,
     config,
@@ -46,6 +49,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     events,
     rateLimiter,
     safety,
+    reports,
     nowFn,
     rootDir: ROOT_DIR,
   });
@@ -66,6 +70,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     closed = true;
     clearInterval(scheduler);
     safetyScan.stop();
+    reports.stop();
     events.closeAll();
     return new Promise((resolve) => {
       if (!server.listening) {

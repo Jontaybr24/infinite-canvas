@@ -33,7 +33,6 @@ import { createFlagEvents } from './flag-events.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { createModerationApi } from './moderation-api.js';
 import { createFlaggedScanner } from './flagged.js';
-import { createContributorsAnalyzer } from './contributors.js';
 import { listPublicPosts } from './posts.js';
 import { createSafetyManager } from './safety.js';
 import {
@@ -79,7 +78,7 @@ function encodeCompactTile(tile) {
   });
 }
 
-export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety, nowFn, rootDir }) {
+export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter, safety, nowFn, rootDir }) {
   const publicDir = path.join(rootDir, 'public');
   const adminDir = path.join(rootDir, 'admin');
   const limits = config.limits;
@@ -100,7 +99,6 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
   }
 
   const flaggedScanner = createFlaggedScanner(dbCtx, limits);
-  const contributorsAnalyzer = createContributorsAnalyzer(dbCtx, limits);
   const flagEvents = createFlagEvents(dbCtx, events);
   const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
   const moderation = createModerationApi({ safety: safetyMgr, reviews, flagEvents, events, nowFn, limits });
@@ -110,6 +108,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
     config,
     auth,
     events,
+    reports,
     flaggedScanner,
     safety: safetyMgr,
     flagEvents,
@@ -124,6 +123,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
     config,
     auth,
     events,
+    reports,
     flaggedScanner,
     safety: safetyMgr,
     flagEvents,
@@ -219,7 +219,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         maybeCheckSchedule();
         const safeParam = url.searchParams.get('safe');
         const safe = safeParam !== '0' && safeParam !== 'false';
-        const report = await contributorsAnalyzer.analyzeCanvas(Number(m[1]), { safe });
+        const report = await reports.contributors(Number(m[1]), { safe });
         sendJson(req, res, 200, report, { 'Cache-Control': 'no-store' });
         return;
       }

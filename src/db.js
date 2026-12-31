@@ -156,6 +156,43 @@ CREATE INDEX IF NOT EXISTS idx_reviews_painter
   ON flag_reviews(painter_key, root_id);
 `;
 
+// Also prepared by the worker that makes the dashboard numbers and the contributors list (reports.js).
+export const REPORT_SQL = Object.freeze({
+  getLatestCanvas: `
+      SELECT * FROM canvases
+      WHERE parent_id IS NULL
+      ORDER BY CASE WHEN state = 'open' THEN 0 ELSE 1 END, id DESC
+      LIMIT 1
+    `,
+  getCanvasById: `SELECT * FROM canvases WHERE id = ?`,
+  listChildSheets: `SELECT * FROM canvases WHERE parent_id = ? ORDER BY id ASC`,
+  listRecentActivePainters: `
+      SELECT DISTINCT COALESCE(painter_key, session_id) AS pk
+      FROM strokes
+      WHERE created_at >= ? AND removed_at IS NULL
+    `,
+  loadWindowStatsRows: `
+      SELECT s.canvas_id, s.session_id,
+             COALESCE(s.painter_key, s.session_id) AS pk,
+             s.ink, s.created_at
+      FROM strokes s
+      WHERE s.created_at >= ? AND s.removed_at IS NULL
+      ORDER BY s.created_at ASC
+    `,
+  loadCanvasActiveMetaChunk: `
+      SELECT s.id, s.session_id, s.painter_key, s.author_name,
+             s.color, s.opacity, s.width, s.ox, s.oy, s.q, s.ink, s.created_at,
+             s.flag, s.flag_override,
+             rt.minx, rt.maxx, rt.miny, rt.maxy
+      FROM strokes s
+      JOIN strokes_rt rt ON rt.id = s.id
+      WHERE s.canvas_id = ? AND s.removed_at IS NULL AND s.id > ?
+      ORDER BY s.id ASC
+      LIMIT ?
+    `,
+  getSpaceStroke: `SELECT * FROM strokes_space WHERE id = ?`,
+});
+
 export function openDb(dataDir) {
   let dbPath = ':memory:';
   if (dataDir && dataDir !== ':memory:') {
@@ -276,19 +313,14 @@ export function openDb(dataDir) {
   const stmts = {
     // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly)
     getOpenCanvas: db.prepare(`SELECT * FROM canvases WHERE state = 'open' AND parent_id IS NULL LIMIT 1`),
-    getLatestCanvas: db.prepare(`
-      SELECT * FROM canvases
-      WHERE parent_id IS NULL
-      ORDER BY CASE WHEN state = 'open' THEN 0 ELSE 1 END, id DESC
-      LIMIT 1
-    `),
-    getCanvasById: db.prepare(`SELECT * FROM canvases WHERE id = ?`),
+    getLatestCanvas: db.prepare(REPORT_SQL.getLatestCanvas),
+    getCanvasById: db.prepare(REPORT_SQL.getCanvasById),
     listClosedCanvases: db.prepare(`
       SELECT * FROM canvases WHERE state = 'closed' AND parent_id IS NULL ORDER BY closed_at DESC, id DESC
     `),
     listAllCanvases: db.prepare(`SELECT * FROM canvases WHERE parent_id IS NULL ORDER BY id DESC`),
     listAllCanvasRows: db.prepare(`SELECT * FROM canvases ORDER BY id DESC`),
-    listChildSheets: db.prepare(`SELECT * FROM canvases WHERE parent_id = ? ORDER BY id ASC`),
+    listChildSheets: db.prepare(REPORT_SQL.listChildSheets),
     getChildSheet: db.prepare(`SELECT * FROM canvases WHERE parent_id = ? AND face = ?`),
     countChildSheets: db.prepare(`SELECT COUNT(*) AS cnt FROM canvases WHERE parent_id = ?`),
     insertCanvas: db.prepare(`
@@ -443,17 +475,7 @@ export function openDb(dataDir) {
       ORDER BY s.id ASC
       LIMIT ?
     `),
-    loadCanvasActiveMetaChunk: db.prepare(`
-      SELECT s.id, s.session_id, s.painter_key, s.author_name,
-             s.color, s.opacity, s.width, s.ox, s.oy, s.q, s.ink, s.created_at,
-             s.flag, s.flag_override,
-             rt.minx, rt.maxx, rt.miny, rt.maxy
-      FROM strokes s
-      JOIN strokes_rt rt ON rt.id = s.id
-      WHERE s.canvas_id = ? AND s.removed_at IS NULL AND s.id > ?
-      ORDER BY s.id ASC
-      LIMIT ?
-    `),
+    loadCanvasActiveMetaChunk: db.prepare(REPORT_SQL.loadCanvasActiveMetaChunk),
     loadCanvasAllActiveStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
              s.ox, s.oy, s.q, s.pts, s.created_at,
@@ -496,11 +518,7 @@ export function openDb(dataDir) {
       JOIN canvases c ON c.id = s.canvas_id
       WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
     `),
-    listRecentActivePainters: db.prepare(`
-      SELECT DISTINCT COALESCE(painter_key, session_id) AS pk
-      FROM strokes
-      WHERE created_at >= ? AND removed_at IS NULL
-    `),
+    listRecentActivePainters: db.prepare(REPORT_SQL.listRecentActivePainters),
     loadCanvasStatsRows: db.prepare(`
       SELECT s.id, s.canvas_id, c.face, s.session_id,
              COALESCE(s.painter_key, s.session_id) AS pk,
@@ -510,14 +528,7 @@ export function openDb(dataDir) {
       WHERE (c.id = ? OR c.parent_id = ?) AND s.removed_at IS NULL
       ORDER BY s.created_at ASC
     `),
-    loadWindowStatsRows: db.prepare(`
-      SELECT s.canvas_id, s.session_id,
-             COALESCE(s.painter_key, s.session_id) AS pk,
-             s.ink, s.created_at
-      FROM strokes s
-      WHERE s.created_at >= ? AND s.removed_at IS NULL
-      ORDER BY s.created_at ASC
-    `),
+    loadWindowStatsRows: db.prepare(REPORT_SQL.loadWindowStatsRows),
     loadFlaggedStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
              s.ox, s.oy, s.q, s.pts, s.created_at,
@@ -599,7 +610,7 @@ export function openDb(dataDir) {
       INSERT INTO strokes_space_rt (id, minx, maxx, miny, maxy, minz, maxz, canvas_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `),
-    getSpaceStroke: db.prepare(`SELECT * FROM strokes_space WHERE id = ?`),
+    getSpaceStroke: db.prepare(REPORT_SQL.getSpaceStroke),
     querySpaceStrokes: db.prepare(`
       SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts,
              s.created_at, s.flag, s.flag_override, sp.view

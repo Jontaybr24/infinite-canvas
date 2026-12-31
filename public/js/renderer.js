@@ -11,6 +11,9 @@ import {
 } from './tiles.js';
 
 const FADE_MS = 500;
+const GLINT_FRAME_MS = 24;
+const MOVING_MS = 140;
+const SETTLE_MS = 160;
 
 export function createRenderer(canvasEl, camera) {
   const ctx = canvasEl.getContext('2d');
@@ -31,15 +34,21 @@ export function createRenderer(canvasEl, camera) {
   let rafId = 0;
   let dirty = true;
   let bgDirty = true;
+  let settleTimer = 0;
+  let overlayTimer = 0;
   let lastCameraMoveAt = 0;
   let onContrast = null;
 
   const tileStore = createTileStore(() => scheduleDraw());
   tileStore.setNsfwFilterEnabled(nsfwFilterEnabled);
 
-  function updateBackground() {
-    const changed = smoothBg.update(camera, vw, vh, dpr, bgDirty);
+  function updateBackground(isMoving) {
+    const changed = smoothBg.update(camera, vw, vh, dpr, bgDirty, isMoving);
     bgDirty = false;
+    if (isMoving) { // the picture made at rest is finer
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(scheduleDraw, SETTLE_MS);
+    }
     if (changed && onContrast) onContrast();
   }
 
@@ -55,10 +64,10 @@ export function createRenderer(canvasEl, camera) {
       if (liftedDraw(ctx, vw, vh, dpr, now)) scheduleDraw();
       return;
     }
-    const isMoving = (now - lastCameraMoveAt) < 140;
+    const isMoving = (now - lastCameraMoveAt) < MOVING_MS;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    updateBackground();
+    updateBackground(isMoving);
     smoothBg.draw(ctx, vw, vh, dpr);
     ctx.imageSmoothingEnabled = true;
 
@@ -106,7 +115,10 @@ export function createRenderer(canvasEl, camera) {
       );
     }
 
-    if (depthOverlayDraw && depthOverlayDraw(ctx, vw, vh, now)) keepAnimating = true;
+    if (depthOverlayDraw && depthOverlayDraw(ctx, vw, vh, now) && !keepAnimating && !overlayTimer) {
+      // Only the slow glints move: half the frames look the same and leave the device cooler.
+      overlayTimer = setTimeout(() => { overlayTimer = 0; scheduleDraw(); }, GLINT_FRAME_MS);
+    }
     if (overlayDraw) overlayDraw(ctx, vw, vh);
     if (keepAnimating) scheduleDraw();
   }

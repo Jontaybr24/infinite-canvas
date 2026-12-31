@@ -14,7 +14,7 @@ const MAX_PREVIEW_PTS = 22;
 const SAME_ARTIST_TIME_MS = 120_000;
 const REPEAT_GAP_MS = 30 * 60 * 1000;
 const SCAN_CHUNK_SIZE = 2000;
-const CLUSTER_YIELD_EVERY = 4000;
+const CLUSTER_YIELD_EVERY = 1000;
 const PK_PREVIEW_CHUNK = 400;
 
 function cellKeyNum(cx, cy) {
@@ -44,19 +44,32 @@ function viewZoomForBox(minx, maxx, miny, maxy, limits) {
   return Number(Math.max(minZ, Math.min(maxZ, rawZ)).toFixed(3));
 }
 
-async function clusterSheetRows(rows) {
+export async function clusterSheetRows(rows) {
   const n = rows.length;
   if (n === 0) return [];
+  // Plain number arrays: a crowded sheet compares millions of pairs, and reading row objects is ten times slower.
   const parent = new Int32Array(n);
   const drawZs = new Float64Array(n);
   const exts = new Float64Array(n);
-  const pks = new Array(n);
+  const minx = new Float64Array(n), maxx = new Float64Array(n), miny = new Float64Array(n), maxy = new Float64Array(n);
+  const widths = new Float64Array(n), qs = new Float64Array(n), times = new Float64Array(n);
+  const artists = new Int32Array(n);
+  const checkedFor = new Int32Array(n).fill(-1); // checkedFor[j] === i: this pair was already compared
+  const artistIds = new Map();
 
   for (let i = 0; i < n; i++) {
+    const r = rows[i];
     parent[i] = i;
-    drawZs[i] = Math.log2(drawZoomFromQ(rows[i].q));
-    exts[i] = Math.max(rows[i].maxx - rows[i].minx, rows[i].maxy - rows[i].miny, rows[i].width || 1, 1e-4);
-    pks[i] = rows[i].painter_key || rows[i].session_id;
+    qs[i] = r.q;
+    drawZs[i] = Math.log2(drawZoomFromQ(r.q));
+    minx[i] = r.minx; maxx[i] = r.maxx; miny[i] = r.miny; maxy[i] = r.maxy;
+    widths[i] = r.width || 1;
+    times[i] = r.created_at;
+    exts[i] = Math.max(r.maxx - r.minx, r.maxy - r.miny, widths[i], 1e-4);
+    const pk = r.painter_key || r.session_id;
+    let id = artistIds.get(pk);
+    if (id === undefined) { id = artistIds.size; artistIds.set(pk, id); }
+    artists[i] = id;
   }
 
   const find = (x) => {
@@ -77,59 +90,53 @@ async function clusterSheetRows(rows) {
   };
 
   const tryPair = (i, j) => {
-    const a = rows[i], b = rows[j];
+    if (checkedFor[j] === i) return;
+    checkedFor[j] = i;
     if (Math.abs(drawZs[i] - drawZs[j]) > 2.0) return;
-    const sameArtist = pks[i] === pks[j];
-    const maxQ = Math.max(a.q, b.q);
-    const maxW = Math.max(a.width || 1, b.width || 1);
+    const maxQ = Math.max(qs[i], qs[j]);
+    const maxW = Math.max(widths[i], widths[j]);
     const maxExt = Math.max(exts[i], exts[j]);
     if (maxExt > 3200 * 8 * maxQ) return;
     let pad;
-    if (sameArtist && Math.abs(a.created_at - b.created_at) <= SAME_ARTIST_TIME_MS) {
-      pad = Math.min(maxExt * 0.65, 110 * 8 * maxQ) + maxW * 2.5;
-    } else if (sameArtist) {
-      pad = Math.min(maxExt * 0.45, 70 * 8 * maxQ) + maxW * 2.0;
-    } else {
-      pad = Math.min(maxExt * 0.22, 34 * 8 * maxQ) + maxW * 1.8;
-    }
-    if (
-      a.maxx + pad >= b.minx && a.minx - pad <= b.maxx
-      && a.maxy + pad >= b.miny && a.miny - pad <= b.maxy
-    ) {
-      union(i, j);
-    }
+    if (artists[i] !== artists[j]) pad = Math.min(maxExt * 0.22, 34 * 8 * maxQ) + maxW * 1.8;
+    else if (Math.abs(times[i] - times[j]) <= SAME_ARTIST_TIME_MS) pad = Math.min(maxExt * 0.65, 110 * 8 * maxQ) + maxW * 2.5;
+    else pad = Math.min(maxExt * 0.45, 70 * 8 * maxQ) + maxW * 2.0;
+    if (maxx[i] + pad >= minx[j] && minx[i] - pad <= maxx[j] && maxy[i] + pad >= miny[j] && miny[i] - pad <= maxy[j]) union(i, j);
   };
 
   for (let i = 0; i < n; i++) {
     if (i > 0 && (i % CLUSTER_YIELD_EVERY) === 0) {
       await new Promise((r) => setImmediate(r));
     }
-    const a = rows[i];
     const zb = Math.round(drawZs[i]);
-    if (exts[i] > 3200 * 8 * a.q) continue;
-    const pad = Math.min(exts[i] * 0.65, 110 * 8 * a.q) + (a.width || 1) * 2.5;
+    if (exts[i] > 3200 * 8 * qs[i]) continue;
+    const pad = Math.min(exts[i] * 0.65, 110 * 8 * qs[i]) + widths[i] * 2.5;
     for (let dz = -1; dz <= 1; dz++) {
       const bz = zb + dz;
       const cell = Math.max(1e-4, 240 / (2 ** bz));
       const invCell = 1 / cell;
-      const x0 = Math.floor((a.minx - pad) * invCell);
-      const x1 = Math.floor((a.maxx + pad) * invCell);
-      const y0 = Math.floor((a.miny - pad) * invCell);
-      const y1 = Math.floor((a.maxy + pad) * invCell);
+      const x0 = Math.floor((minx[i] - pad) * invCell);
+      const x1 = Math.floor((maxx[i] + pad) * invCell);
+      const y0 = Math.floor((miny[i] - pad) * invCell);
+      const y1 = Math.floor((maxy[i] + pad) * invCell);
       if ((x1 - x0 + 1) * (y1 - y0 + 1) > 48) continue;
       const bandGrid = dz === 0 ? getBandGrid(bz) : gridsByBand.get(bz);
       if (!bandGrid) continue;
       for (let cy = y0; cy <= y1; cy++) {
         for (let cx = x0; cx <= x1; cx++) {
           const key = cellKeyNum(cx, cy);
-          const bucket = bandGrid.get(key);
+          let bucket = bandGrid.get(key);
           if (bucket) {
-            for (let k = 0; k < bucket.length; k++) tryPair(i, bucket[k]);
+            // The first `joined` strokes of a cell are known to be one drawing: nothing to compare once i is in it.
+            const { ids } = bucket;
+            const first = find(ids[0]);
+            for (let k = find(i) === first ? bucket.joined : 0; k < ids.length; k++) tryPair(i, ids[k]);
+            const root = find(ids[0]);
+            while (bucket.joined < ids.length && find(ids[bucket.joined]) === root) bucket.joined++;
           }
           if (dz === 0) {
-            let own = bucket;
-            if (!own) { own = []; bandGrid.set(key, own); }
-            if (own.length < 180) own.push(i);
+            if (!bucket) { bucket = { ids: [], joined: 0 }; bandGrid.set(key, bucket); }
+            if (bucket.ids.length < 180) bucket.ids.push(i);
           }
         }
       }
