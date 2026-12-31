@@ -2,6 +2,7 @@
 
 import { encodePoints, simplifyPoints, toBase64 } from '../shared/codec.js';
 import { brushCursorDiameter } from './brush-cursor.js';
+import { createPenPressure } from './pen-pressure.js';
 
 const MAX_POINTS = 2000;
 const MAX_STROKE_BYTES = 8 * 1024 - 64; // stay safely under 8 KB server limit + row overhead
@@ -75,9 +76,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let lastDrawScreen = null;
   let zDiveRaf = 0;
   let zDiveLastTime = 0;
-  let lastSpeedP = 0.5;
-  let lastMoveTime = 0;
-  let lastScreenPt = null;
+  const pressure = createPenPressure();
 
   function isLiftedNow() {
     return Boolean(opts.isLifted && opts.isLifted());
@@ -97,7 +96,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
   function updateCursor() {
     if (isLiftedNow()) {
-      canvasEl.style.cursor = 'grab';
+      canvasEl.style.cursor = opts.liftedCursor ? opts.liftedCursor() : 'grab';
       return;
     }
     if (mode === 'pan' || mode === 'pinch') {
@@ -233,25 +232,6 @@ export function createInput(canvasEl, camera, renderer, opts) {
     zDiveRaf = requestAnimationFrame(step);
   }
 
-  function computePressure(e, sx, sy, now) {
-    if (e.pointerType === 'pen' && e.pressure > 0) {
-      return Math.max(0.05, Math.min(1, e.pressure));
-    }
-    if (!lastScreenPt) {
-      lastScreenPt = { x: sx, y: sy };
-      lastMoveTime = now;
-      lastSpeedP = 0.65;
-      return lastSpeedP;
-    }
-    const dt = Math.max(4, now - lastMoveTime);
-    const speed = Math.hypot(sx - lastScreenPt.x, sy - lastScreenPt.y) / dt; // px/ms
-    const target = Math.max(0.18, Math.min(0.95, 0.9 - speed * 0.45));
-    lastSpeedP = lastSpeedP * 0.72 + target * 0.28;
-    lastScreenPt = { x: sx, y: sy };
-    lastMoveTime = now;
-    return lastSpeedP;
-  }
-
   function onPointerDown(e) {
     if (isLiftedNow()) return;
     if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
@@ -319,9 +299,9 @@ export function createInput(canvasEl, camera, renderer, opts) {
     const style = opts.getToolState();
     const { vw, vh } = renderer.size;
     const w = camera.screenToWorld(sx, sy, vw, vh);
-    lastScreenPt = null;
+    pressure.reset();
     const now = performance.now();
-    const p = computePressure(e, sx, sy, now);
+    const p = pressure.read(e, sx, sy, now);
     const baseScreenSize = Math.max(0.05, Math.min(400, style.size));
     const worldWidth = baseScreenSize / camera.zoom;
 
@@ -419,7 +399,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
         const w = camera.screenToWorld(cx, cy, vw, vh);
         const prev = activePoints[activePoints.length - 1];
         if (Math.hypot(w.x - prev.x, w.y - prev.y) * camera.zoom < 0.7) continue;
-        const p = computePressure(ce, cx, cy, now);
+        const p = pressure.read(ce, cx, cy, now);
         activePoints.push({ x: w.x, y: w.y, p });
         if (activePoints.length >= MAX_POINTS) {
           finishActiveStroke();

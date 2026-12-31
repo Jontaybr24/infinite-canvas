@@ -2,8 +2,10 @@
 // Maps each anonymous painter deterministically to "Artist 1", "Artist 2", ... (never leaks IPs/sessions/keys).
 
 import { decodePoints, drawZoomFromQ } from '../public/shared/codec.js';
-import { parseFaceKey } from '../public/shared/solids.js';
+import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
+import { viewToQuery } from '../public/shared/space-math.js';
 import { flagCodeFromRow } from './safety.js';
+import { attachViews, splitByView } from './space-strokes.js';
 
 const MAX_CACHE_ENTRIES = 16;
 const MAX_DRAWINGS_RETURNED = 120;
@@ -219,9 +221,15 @@ export function createContributorsAnalyzer(dbCtx, limits) {
     const allDrawings = [];
     for (let si = 0; si < sheetRowsList.length; si++) {
       const { sheet, rows } = sheetRowsList[si];
-      const groups = await clusterSheetRows(rows);
       const faceKeyStr = sheet.face || null;
-      const parsedFace = faceKeyStr ? parseFaceKey(faceKeyStr) : null;
+      const space = parseSpaceKey(faceKeyStr);
+      const groups = [];
+      if (space) {
+        for (const part of splitByView(attachViews(dbCtx, rows, faceKeyStr))) groups.push(...await clusterSheetRows(part.rows));
+      } else {
+        groups.push(...await clusterSheetRows(rows));
+      }
+      const parsedFace = space ? { solid: space.solid, face: 0 } : faceKeyStr ? parseFaceKey(faceKeyStr) : null;
 
       for (let gi = 0; gi < groups.length; gi++) {
         if (gi > 0 && (gi % 400) === 0) await new Promise((r) => setImmediate(r));
@@ -271,7 +279,8 @@ export function createContributorsAnalyzer(dbCtx, limits) {
         const cx = Number(((minx + maxx) * 0.5).toFixed(2));
         const cy = Number(((miny + maxy) * 0.5).toFixed(2));
         const z = viewZoomForBox(minx, maxx, miny, maxy, limits);
-        const linkQuery = parsedFace
+        const view = space ? { r: g[0].view.r, d: g[0].view.d } : null;
+        const linkQuery = view ? viewToQuery(space.solid, view, { x: cx, y: cy, z }) : parsedFace
           ? `?s=${parsedFace.solid}&f=${parsedFace.face}&x=${cx}&y=${cy}&z=${z}`
           : `?x=${cx}&y=${cy}&z=${z}`;
 
@@ -289,6 +298,7 @@ export function createContributorsAnalyzer(dbCtx, limits) {
           y: cy,
           z,
           linkQuery,
+          ...(view ? { view } : {}),
           createdAt: minAt,
           updatedAt: maxAt,
           bbox: {

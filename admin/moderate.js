@@ -43,7 +43,8 @@ async function api(url, method = 'GET', body) {
   return { ok: res.ok, status: res.status, data };
 }
 
-function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled }) {
+function attachModeration(viewer) {
+  const { canvas, camera, renderer, jumpTo, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled } = viewer;
   if (setGlintClickEnabled) setGlintClickEnabled(false);
   // Off at first, so a moderator sees what may need work; the button shows what Safe Mode visitors see.
   let safeView = false;
@@ -56,7 +57,8 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     const all = renderer.getLoadedStrokes();
     return safeView ? all.filter((s) => !s.f) : all;
   };
-  const isLifted = () => Boolean(solidCtrl && solidCtrl.isLifted);
+  const isLifted = () => Boolean(viewer.solidCtrl && viewer.solidCtrl.isLifted);
+  const roam = () => (viewer.solidCtrl && viewer.solidCtrl.isFreeRoam ? viewer.solidCtrl.freeRoam : null);
 
   const selectedIds = new Set();
   const previewIds = new Set();
@@ -118,7 +120,25 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     if (n !== 1 || (pendingSession && !selectedIds.has(pendingSession.strokeId))) {
       clearSessionConfirm();
     }
+    if (roam()) {
+      roam().setTapHandler(tapInSpace);
+      roam().setPicked(selectedIds);
+    }
     renderer.scheduleDraw();
+  }
+
+  // In free roam a tap selects a mark of the 3D brush; a tap beside every mark snaps to a face as usual.
+  function tapInSpace(sx, sy, e) {
+    const hits = roam().marksAtScreen(sx, sy, e.pointerType === 'touch').map((id) => ({ id }));
+    if (hits.length === 0) {
+      if (selectedIds.size === 0) return false;
+      selectedIds.clear();
+      lastTap = null;
+      syncUi();
+      return true;
+    }
+    pickFrom(hits, sx, sy, multiMode || e.shiftKey || e.metaKey || e.ctrlKey);
+    return true;
   }
 
   function clearSessionConfirm() {
@@ -296,6 +316,28 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     syncUi();
   }
 
+  // Tapping the same spot again walks through the marks that lie there.
+  function pickFrom(hits, sx, sy, additive) {
+    if (hits.length === 0) {
+      if (!additive) selectedIds.clear();
+      lastTap = null;
+    } else if (additive) {
+      const topId = hits[0].id;
+      if (selectedIds.has(topId)) selectedIds.delete(topId);
+      else selectedIds.add(topId);
+      lastTap = null;
+    } else if (lastTap && Math.hypot(sx - lastTap.x, sy - lastTap.y) <= 24 && lastTap.hits.length > 1) {
+      lastTap.idx = (lastTap.idx + 1) % lastTap.hits.length;
+      selectedIds.clear();
+      selectedIds.add(lastTap.hits[lastTap.idx].id);
+    } else {
+      lastTap = { x: sx, y: sy, hits, idx: 0 };
+      selectedIds.clear();
+      selectedIds.add(hits[0].id);
+    }
+    syncUi();
+  }
+
   function finishPointer(e) {
     if (isLifted() && !activePointers.has(e.pointerId)) return;
     activePointers.delete(e.pointerId);
@@ -336,26 +378,7 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
       && Math.hypot(sx - downInfo.x, sy - downInfo.y) <= driftMax) {
       const w = camera.screenToWorld(sx, sy, vw, vh);
       const hits = findHitsAt(visibleStrokes(), w.x, w.y, camera.zoom, downInfo.isTouch);
-      const additive = multiMode || e.shiftKey || e.metaKey || e.ctrlKey;
-      if (hits.length === 0) {
-        if (!additive) selectedIds.clear();
-        lastTap = null;
-      } else if (additive) {
-        const topId = hits[0].id;
-        if (selectedIds.has(topId)) selectedIds.delete(topId);
-        else selectedIds.add(topId);
-        lastTap = null;
-      } else if (lastTap && Math.hypot(sx - lastTap.x, sy - lastTap.y) <= 24 && lastTap.hits.length > 1) {
-        const nextIdx = (lastTap.idx + 1) % lastTap.hits.length;
-        lastTap.idx = nextIdx;
-        selectedIds.clear();
-        selectedIds.add(lastTap.hits[nextIdx].id);
-      } else {
-        lastTap = { x: sx, y: sy, hits, idx: 0 };
-        selectedIds.clear();
-        selectedIds.add(hits[0].id);
-      }
-      syncUi();
+      pickFrom(hits, sx, sy, multiMode || e.shiftKey || e.metaKey || e.ctrlKey);
     }
     downInfo = null;
     if (activePointers.size === 0) hadMultiTouch = false;
@@ -522,7 +545,7 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
       canDelete: IS_MASTER_PORTAL,
       onJump({ x, y, z, item }) {
         if (jumpTo) {
-          jumpTo({ x, y, z, solid: item && item.solid ? item.solid : 'flat', face: item && item.faceIndex ? item.faceIndex : 0 });
+          jumpTo({ x, y, z, solid: item && item.solid ? item.solid : 'flat', face: item && item.faceIndex ? item.faceIndex : 0, view: item && item.view, bbox: item && item.bbox });
         } else {
           camera.setView(x, y, z);
           renderer.scheduleDraw(true);
@@ -561,6 +584,7 @@ function attachModeration({ canvas, camera, renderer, solidCtrl, jumpTo, onFaceC
     }
   }
 
+  viewer.onLiftedChange(() => syncUi());
   if (onFaceChange) {
     onFaceChange(() => {
       selectedIds.clear();

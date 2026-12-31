@@ -326,7 +326,7 @@ export function createAdminHandler({
       for (const r of resRem.removed) {
         let list = seedsByCanvas.get(r.canvasId);
         if (!list) { list = []; seedsByCanvas.set(r.canvasId, list); }
-        list.push({ ...r.bbox, q: r.q });
+        list.push({ ...r.bbox, q: r.q, id: r.id });
       }
       const rootMap = new Map(resRem.canvases.map((c) => [c.id, c]));
       for (const sh of resRem.sheets) {
@@ -358,7 +358,7 @@ export function createAdminHandler({
       for (const r of resRest.restored) {
         let list = seedsByCanvas.get(r.canvasId);
         if (!list) { list = []; seedsByCanvas.set(r.canvasId, list); }
-        list.push({ ...r.bbox, q: r.q });
+        list.push({ ...r.bbox, q: r.q, id: r.stroke.id });
       }
       const rootMap = new Map(resRest.canvases.map((c) => [c.id, c]));
       for (const sh of resRest.sheets) {

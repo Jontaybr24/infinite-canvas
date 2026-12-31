@@ -4,6 +4,7 @@ import { createStrokeStore } from '../public/js/stroke-store.js';
 import { analyzeStrokesForNsfw } from '../public/js/nsfw-filter.js';
 import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 import { resolveRootId } from './canvases.js';
+import { attachViews, isSpaceFace, pointsSeenFrom, spaceNeighbors, splitByView } from './space-strokes.js';
 
 export const CURRENT_SAFETY_VERSION = '4';
 const ARTIST_RECENT = 48; // strokes of the same hand that are read together with a new one
@@ -21,7 +22,8 @@ function flagCodeFromCategory(cat) {
   return 0;
 }
 
-function rowToRecord(store, r) {
+function rowToRecord(store, r, view = null) {
+  const seen = view ? pointsSeenFrom(r, view) : null; // 3D strokes: the picture their artist saw
   const rec = store.retain({
     id: r.id,
     seq: r.id,
@@ -30,10 +32,10 @@ function rowToRecord(store, r) {
     opacity: r.opacity,
     width: r.width,
     seed: r.seed,
-    ox: r.ox,
-    oy: r.oy,
+    ox: seen ? seen[0].x : r.ox,
+    oy: seen ? seen[0].y : r.oy,
     q: r.q,
-    pts: Buffer.from(r.pts.buffer, r.pts.byteOffset, r.pts.byteLength).toString('base64'),
+    ...(seen ? { _pts: seen } : { pts: Buffer.from(r.pts.buffer, r.pts.byteOffset, r.pts.byteLength).toString('base64') }),
     t: r.created_at,
   });
   rec.artist = r.painter_key || r.session_id || '';
@@ -45,6 +47,17 @@ export function classifyRows(rows, focusIds = null, records = null) {
   const recs = records || rows.map((r) => rowToRecord(store, r));
   const map = buildFlagMap(analyzeStrokesForNsfw(recs, { focusIds }));
   if (store) store.clear();
+  return map;
+}
+
+// Strokes floating in 3D are judged per viewing direction.
+export function classifySpaceRows(rows) {
+  const map = new Map();
+  for (const part of splitByView(rows)) {
+    const store = createStrokeStore();
+    const found = classifyRows(part.rows, null, part.rows.map((r) => rowToRecord(store, r, part.view)));
+    for (const [id, v] of found) map.set(id, v);
+  }
   return map;
 }
 
@@ -254,6 +267,7 @@ export function createSafetyManager(dbCtx) {
     if (regions.length === 0) return { updates: [], bboxes: [], rev: 0 };
 
     const canvasRow = dbCtx.stmts.getCanvasById.get(canvasId);
+    if (canvasRow && isSpaceFace(canvasRow.face)) return evaluateSpace(canvasId, seeds, opts);
     const rowMap = new Map();
     const fastIds = new Set();
     const recentIds = [];
@@ -322,10 +336,34 @@ export function createSafetyManager(dbCtx) {
     return applyEvaluatedRows(canvasId, rows, flagMap, canClear);
   }
 
+  // The same for the 3D brush: neighbors in space, looked at from where the stroke was drawn.
+  function evaluateSpace(canvasId, seeds, opts) {
+    const total = { anyDbChange: false, updates: [], bboxes: [], rev: 0 };
+    const done = new Set();
+    const ids = opts.strokeId ? [opts.strokeId] : seeds.map((s) => s.id).filter(Boolean).slice(0, 12);
+    for (const id of ids) {
+      if (done.has(id)) continue;
+      const near = spaceNeighbors(dbCtx, canvasId, id, opts.painterKey, ARTIST_RECENT);
+      if (!near || near.rows.length === 0) continue;
+      const adding = opts.allowClear === false;
+      const store = createStrokeStore();
+      const records = near.rows.map((r) => rowToRecord(store, r, near.view));
+      const found = classifyRows(near.rows, adding ? new Set([id]) : null, records);
+      const res = applyEvaluatedRows(canvasId, near.rows, found, () => !adding);
+      for (const r of near.rows) done.add(r.id);
+      total.updates.push(...res.updates);
+      total.bboxes.push(...res.bboxes);
+      total.rev = res.rev;
+    }
+    return total;
+  }
+
   function backfillCanvas(canvasId) {
     const rows = dbCtx.stmts.loadCanvasAllActiveStrokes.all(canvasId);
     if (rows.length === 0) return { updates: [], bboxes: [], rev: 0 };
-    return applyEvaluatedRows(canvasId, rows, classifyRows(rows));
+    const { face } = dbCtx.stmts.getCanvasById.get(canvasId);
+    const found = isSpaceFace(face) ? classifySpaceRows(attachViews(dbCtx, rows, face)) : classifyRows(rows);
+    return applyEvaluatedRows(canvasId, rows, found);
   }
 
   // A moderator's word is final: rescans never change these strokes again.

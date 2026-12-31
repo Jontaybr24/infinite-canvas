@@ -136,6 +136,19 @@ CREATE TABLE IF NOT EXISTS flag_reviews (
   seen_at INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS strokes_space (
+  id INTEGER PRIMARY KEY REFERENCES strokes(id),
+  view TEXT NOT NULL,
+  cx REAL NOT NULL,
+  cy REAL NOT NULL,
+  cz REAL NOT NULL,
+  radius REAL NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS strokes_space_rt USING rtree(
+  id, minx, maxx, miny, maxy, minz, maxz, +canvas_id INTEGER
+);
+
 CREATE INDEX IF NOT EXISTS idx_reviews_root_state
   ON flag_reviews(root_id, state);
 
@@ -577,6 +590,39 @@ export function openDb(dataDir) {
     markOwnReviewsSeen: db.prepare(`
       UPDATE flag_reviews SET seen_at = ?
       WHERE painter_key = ? AND root_id = ? AND seen_at IS NULL AND state != 'pending'
+    `),
+    // 3D brush
+    insertSpaceStroke: db.prepare(`
+      INSERT INTO strokes_space (id, view, cx, cy, cz, radius) VALUES (?, ?, ?, ?, ?, ?)
+    `),
+    insertSpaceRt: db.prepare(`
+      INSERT INTO strokes_space_rt (id, minx, maxx, miny, maxy, minz, maxz, canvas_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    getSpaceStroke: db.prepare(`SELECT * FROM strokes_space WHERE id = ?`),
+    querySpaceStrokes: db.prepare(`
+      SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts,
+             s.created_at, s.flag, s.flag_override, sp.view
+      FROM strokes_space_rt rt
+      JOIN strokes_space sp ON sp.id = rt.id
+      JOIN strokes s ON s.id = rt.id
+      WHERE rt.canvas_id = ?
+        AND rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ?
+        AND rt.maxz >= ? AND rt.minz <= ?
+        AND s.removed_at IS NULL AND sp.radius >= ?
+      ORDER BY sp.radius DESC
+      LIMIT ?
+    `),
+    querySpaceNear: db.prepare(`
+      SELECT s.id
+      FROM strokes_space_rt rt
+      JOIN strokes s ON s.id = rt.id
+      WHERE rt.canvas_id = ?
+        AND rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ?
+        AND rt.maxz >= ? AND rt.minz <= ?
+        AND s.removed_at IS NULL AND s.q >= ? AND s.q <= ?
+      ORDER BY s.id DESC
+      LIMIT ?
     `),
     setStrokeFlagOverride: db.prepare(`
       UPDATE strokes SET flag_override = ?

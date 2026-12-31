@@ -70,6 +70,8 @@
 
 - v0.1.3.0 (Only the word gets hidden, and artists can object, by Claude Opus 5.6): Safe Mode now splits a crowded spot by artist, color and drawing order (public/js/stroke-groups.js), so a swear word across a drawing hides the word and leaves the drawing. Look-alike harmless words (TRUCK, SPICE), fir trees and faces are no longer hidden. An artist in Safe Mode is told when their own drawing gets hidden, can see where it is and can ask for a review; any moderator answers it from the Review Requests tab. Moderators can hide a drawing themselves (Whole Drawing, Mark NSFW) with Safe Mode on or off. Fixed since v0.9.5: the eraser and tapping or boxing marks in moderation did nothing on marks loaded from the server. The rescan after a detector change runs in the background; start-up on 351k strokes went from 33 s to 0.02 s.
 
+- v0.1.4.0 (3D brush, by Claude Opus 5.6): In free roam, press B or 3D Brush to paint in the air with any of the 22 brushes. Lines join the mark they start on, and scrolling or the Z-Axis tool pushes them deeper. The marks show only in the free view, never on a face or while snapped to one. Undo, erase, color pick, live sharing, moderation, the artist notice and Safe Mode work on them. Turning with 600 textured marks stays at 60 frames a second in a browser without a graphics card (was 20). Details: BLUEPRINT-3D.md, last section.
+
 ## Remaining
 - All blueprint milestones (`BLUEPRINT.md` 1–7, `BLUEPRINT-3D.md` 1–6) and owner features are complete.
 

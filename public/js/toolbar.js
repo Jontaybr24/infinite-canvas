@@ -491,6 +491,11 @@ export function createToolbar(containerEl, opts) {
       bar.classList.toggle('is-lifted', Boolean(lifted));
       if (lifted && openPanel && openPanel !== 'solid') closePanel();
     },
+    // The 3D brush uses the same tools, minus the ones that only make sense on a face.
+    setInSpace(on) {
+      bar.classList.toggle('in-space', Boolean(on));
+      if (!on || openPanel === 'solid') closePanel();
+    },
     stepSize(dir) {
       let idx = SIZE_STEPS.findIndex((s) => s >= state.size);
       if (idx < 0) idx = SIZE_STEPS.length - 1;

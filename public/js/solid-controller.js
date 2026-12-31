@@ -10,6 +10,7 @@ export function createSolidController({
   onBeforeLift,
   onLiftedChange,
   onLandFace,
+  spaceHost = null, // tools for the 3D brush; views without it can only look
 }) {
   let view = null;
   let handle = null;
@@ -60,6 +61,7 @@ export function createSolidController({
           camera,
           renderer,
           solidState,
+          host: spaceHost,
           onExit() {
             syncUi();
           },
@@ -158,6 +160,19 @@ export function createSolidController({
       const on = rv.toggle();
       syncUi();
       return on;
+    },
+    // 3D brush
+    get isPainting3D() { return Boolean(roamView && roamView.brushOn); },
+    get spaceMarks() { return roamView ? roamView.marks : null; },
+    get freeRoam() { return roamView; },
+    async lookAt(target) {
+      const next = target.solid || 'flat';
+      if (solidState.solid !== next) await this.selectSolid(next, 0);
+      if (view && view.isLifted) view.syncSolid();
+      if (!this.isFreeRoam && onBeforeLift) onBeforeLift();
+      const rv = await ensureRoamLoaded();
+      rv.lookAt(target);
+      syncUi();
     },
     syncRootCanvas() {
       if (view) view.syncSolid();

@@ -15,7 +15,7 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
 Failure, even if it works: the flat canvas gets slower or shifts by a pixel; you can see edges when square-on;
 a Safe Mode drawing shows for one frame while turning; a face lands upside down.
 
-Not in scope: drawing while turned, lines that cross an edge, strokes in 3D, custom solids, sharing a
+Not in scope: drawing while turned, lines that cross an edge, custom solids, sharing a
 half-turned angle, WebGL for the solid.
 
 ## 2. Approaches considered
@@ -146,7 +146,7 @@ The migration runs once, in one transaction, and sets totals from the current va
 
 ### Rules
 - A sheet row is made on the **first accepted stroke** on that face, inside the stroke's own transaction, after rate, budget, size and state
-  checks pass. Refused strokes and page views never make rows. At most 45 child sheets per root.
+  checks pass. Refused strokes and page views never make rows. At most 51 child sheets per root (45 faces and 6 for the 3D brush).
 - Size limit, closing, schedule and grace period are decided by the **root**. `closeCanvas` updates the root and its children in one
   statement, so `state` is right on every row. When the canvas is full, all faces are full.
 - Budgets and rate limits are per person, as now. Using more faces gives nobody more ink.
@@ -215,3 +215,19 @@ The migration runs once, in one transaction, and sets totals from the current va
 
 Work on `dev`, never push, files under about 300 lines, no npm packages, and never touch `data/` apart from the migration's own backup.
 Try the migration on a copy of the database first. Do not open the live database with half-finished code.
+
+## 3D brush (added in v0.1.4.0)
+
+The owner asked for a brush that paints in the air of free roam. Its marks are never shown on a face.
+
+- Each solid (also Flat) has one extra child sheet, `<solid>-space`, made on its first 3D stroke. A 3D stroke is a normal
+  `strokes` row, so ink, limits, undo, erase, stats, moderation and Safe Mode work as for any other stroke.
+- `view: {r: quaternion, d: distance, z?: depths}` says where it sits. The points lie on a plane that faced the artist:
+  `world = R*x + D*y + F*(d + z)`, 360 canvas units per free-roam unit. `z` holds one depth per point, packed like `pts`.
+- A new stroke lies at the point the camera turns around, or at the depth of the mark it starts on. Scrolling or the Z-Axis
+  tool while painting changes the depth along the line.
+- Shown only in free roam with no face snapped. Snapping to a face hides the marks and puts the brush away.
+- While painting, everything behind the new mark is painted once and kept. While turning on a slow device, brush textures
+  become plain lines until the view rests.
+- Safe Mode judges a drawing from the direction it was painted from. Links to one carry `&v=`.
+- Controls: B or the 3D Brush button. Left drag or one finger paints, right drag or two fingers turn, Space turns for a moment.

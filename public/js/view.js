@@ -71,6 +71,7 @@ let shapeBtn = null;
 let shapePop = null;
 let shapeOpen = false;
 const faceChangeListeners = [];
+const liftedListeners = [];
 
 function syncShapeBtn() {
   if (!shapeBtn) return;
@@ -232,6 +233,7 @@ function ensureSolidController() {
         renderer,
         solidState,
         onLiftedChange() {
+          for (const fn of liftedListeners) fn();
           if (coordsHud) coordsHud.sync();
         },
         onLandFace(_fi, announce) {
@@ -240,7 +242,6 @@ function ensureSolidController() {
       });
       solidCtrl.setNsfwFilterEnabled(nsfwCtl.isEnabled());
       solidCtrl.syncRootCanvas();
-      if (window.__canvasViewer) window.__canvasViewer.solidCtrl = solidCtrl;
       updateContrast();
       return solidCtrl;
     });
@@ -288,10 +289,11 @@ createInput(stageEl, camera, renderer, {
 
 let stream = null;
 
-async function jumpTo({ x, y, z, solid, face }) {
+async function jumpTo({ x, y, z, solid, face, view, bbox }) {
+  if (view) { (await ensureSolidController()).lookAt({ solid, view, x, y, z, bbox }); return; }
   const targetSolid = solid || 'flat';
   const targetFace = targetSolid === 'flat' ? 0 : (face || 0);
-  if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace) {
+  if (solidState.solid !== targetSolid || solidState.faceIndex !== targetFace || (solidCtrl && solidCtrl.isLifted)) {
     const c = await ensureSolidController();
     await c.selectSolid(targetSolid, targetFace);
   }
@@ -403,12 +405,19 @@ async function init() {
     camera,
     renderer,
     solidState,
-    solidCtrl,
+    get solidCtrl() { return solidCtrl; },
+    ensureSolidController,
     jumpTo,
+    onLiftedChange(fn) { liftedListeners.push(fn); },
     onFaceChange(fn) { faceChangeListeners.push(fn); },
     setGlintClickEnabled(v) { glintClickEnabled = Boolean(v); },
     setNsfwFilterEnabled(v) { nsfwCtl.setEnabled(Boolean(v), false); },
   };
+  if (initialCoords && window.location.search.includes('v=')) {
+    const { viewFromQuery } = await import('../shared/space-math.js');
+    const view = viewFromQuery(window.location.search);
+    if (view) jumpTo({ ...initialCoords, solid: solidState.solid, view });
+  }
   window.dispatchEvent(new CustomEvent('canvasviewer:ready', { detail: window.__canvasViewer }));
 }
 

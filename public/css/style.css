@@ -860,9 +860,30 @@ html:has(body.neon-auth-page) {
   border-color: rgba(167, 139, 250, 0.5);
 }
 
-body.free-roam-active .toolbar-wrap,
+body.free-roam-active:not(.space-brush-on) .toolbar-wrap,
 body.free-roam-active .solid-handle {
   display: none !important;
+}
+
+/* 3D brush: the drawing toolbar comes back, the free roam bar moves above it */
+.toolbar.in-space {
+  opacity: 1;
+}
+
+.toolbar.in-space .shape-btn,
+.toolbar.in-space .size-lock-btn {
+  display: none;
+}
+
+.roam-bar.painting {
+  bottom: calc(var(--hud-bottom-h, 72px) + 8px);
+}
+
+.roam-bar.painting .roam-info,
+.roam-bar.painting .roam-faces,
+.roam-bar.painting .roam-draw .roam-btn:not(:first-child),
+.roam-bar.painting .roam-look .roam-btn:nth-child(2) {
+  display: none;
 }
 
 .roam-bar {

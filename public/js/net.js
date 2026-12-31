@@ -109,6 +109,10 @@ export async function fetchVolumeBatch(items, signal) {
   return { ok: true, status: res.status, data: decodeBinaryBatch(buf) };
 }
 
+export function fetchSpace(sheetId, { x, y, z, dist }, signal) {
+  return requestJson(`/api/canvases/${sheetId}/space?x=${x}&y=${y}&z=${z}&dist=${dist}`, { signal });
+}
+
 export async function fetchTileBatch(canvasId, z, coords, signal) {
   if (!coords || coords.length === 0) return { ok: true, status: 200, data: [] };
   const tilesParam = coords.map((c) => `${c.x}:${c.y}`).join(',');

@@ -17,13 +17,17 @@ import {
 } from '../shared/free-roam-math.js';
 import { fetchVolumeBatch } from './net.js';
 import { decodeFaceStrokes, decodeVolumeStroke, paintVolume } from './volume-strokes.js';
-import { formatFaceLabel, solidDisplayName } from './solid-state.js';
+import { createRoamHud } from './roam-hud.js';
+import { createSpaceBrush } from './space-brush.js';
+import { createSpaceLayer } from './space-layer.js';
+import { marksAt, paintSpaceMark, traceMark } from './space-paint.js';
+import { SPACE_UNIT, planeToSpace, viewBasis } from '../shared/space-math.js';
 
 const SNAP_ANIM_MS = 280;
 const FETCH_RETRY_MS = 1500;
 // While the view moves on a device that cannot keep up, strokes are painted at a lower resolution
 // and specks are skipped. A still view is always repainted at full quality.
-const DETAIL_LEVELS = [{ scale: 1, minPx: 1.2 }, { scale: 0.66, minPx: 4 }, { scale: 0.45, minPx: 9 }];
+const DETAIL_LEVELS = [{ scale: 1, minPx: 1.2 }, { scale: 0.66, minPx: 4 }, { scale: 0.45, minPx: 9, plain: true }];
 const SLOW_FRAME_MS = 24;
 const SLOW_FRAMES_TO_DROP = 2;
 const FAST_FRAMES_TO_RAISE = 90;
@@ -32,7 +36,8 @@ function easeOutCubic(t) {
   return 1 - (1 - u) ** 3;
 }
 
-export function createFreeRoamView({ stageEl, camera, renderer, solidState, onExit, onLandAt }) {
+// `host` lends the 3D brush its tools (see main.js); without it the view is for looking only.
+export function createFreeRoamView({ stageEl, camera, renderer, solidState, host = null, onExit, onLandAt }) {
   let active = false;
   let roamSolid = null;
   let roamRoot = null;
@@ -66,159 +71,100 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
   let lastFrameAt = 0;
   let lastView = null;
 
-  // Non-overlapping bottom HUD bar while 3D Volume Roam is active
-  let hudEl = null;
-  let infoEl = null;
-  let prevFaceBtn = null;
-  let snapBtn = null;
-  let nextFaceBtn = null;
-  let guidesBtn = null;
-  let planesBtn = null;
-  let landBtn = null;
+  let hud = null;
+  let facesVersion = 0;    // counts changes of the loaded face strokes
+  let brushOn = false;     // the 3D brush paints instead of turning the view
+  let spaceHeld = false;
+  let frozen = null;       // { key, canvas }: the scene behind the mark being painted
+  let picked = new Set();  // marks a moderator has selected
+  let tapHandler = null;
+  let spot = null;         // { view, bbox, until }: dashed frame around a drawing in the air
+
+  const layer = createSpaceLayer({ solidState, onChange: () => { if (active) renderer.scheduleDraw(); } });
+  const brush = host ? createSpaceBrush({
+    getView: currentView,
+    getMarks: visibleMarks,
+    getSolid: () => solidState.solid,
+    host,
+    onChange: () => renderer.scheduleDraw(),
+  }) : null;
+
+  function currentView() {
+    const { vw, vh } = renderer.size;
+    return {
+      M: roamCam.viewMatrix(),
+      q: roamCam.state.q,
+      pos: roamCam.state.pos,
+      near: roamCam.getNear(),
+      fLen: (Math.min(vw, vh) * 0.5) / Math.tan((roamCam.state.fovDeg * Math.PI) / 360),
+      halfW: vw * 0.5,
+      halfH: vh * 0.5,
+      vw,
+      vh,
+      camDist: roamCam.getDistance(),
+      zCam: roamCam.getZoomOffset(),
+    };
+  }
+
+  function visibleMarks() {
+    return layer.marks.filter((m) => !(nsfwEnabled && m.f > 0) && !(maxTimeMs != null && m.t != null && m.t > maxTimeMs));
+  }
+
+  function setBrush(on) {
+    const next = Boolean(on && brush && host.canDraw());
+    if (next === brushOn) return;
+    brushOn = next;
+    if (brushOn) unsnapFaces();
+    else {
+      brush.cancel();
+      host.hover(null);
+    }
+    document.body.classList.toggle('space-brush-on', brushOn);
+    host.onMode(brushOn);
+    syncHud();
+    renderer.scheduleDraw();
+  }
 
   function ensureHud() {
-    if (hudEl || typeof document === 'undefined') return;
-    hudEl = document.createElement('div');
-    hudEl.className = 'roam-bar ui-adaptive on-dark hidden';
-    hudEl.setAttribute('role', 'toolbar');
-    hudEl.setAttribute('aria-label', '3D Volume Free Roam controls');
-
-    infoEl = document.createElement('span');
-    infoEl.className = 'roam-info mono';
-
-    prevFaceBtn = document.createElement('button');
-    prevFaceBtn.type = 'button';
-    prevFaceBtn.className = 'tb-btn roam-btn mono';
-    prevFaceBtn.textContent = '‹';
-    prevFaceBtn.setAttribute('aria-label', 'Snap to previous face');
-    prevFaceBtn.title = 'Snap to previous face ([)';
-    prevFaceBtn.addEventListener('click', () => stepSnapFace(-1));
-
-    snapBtn = document.createElement('button');
-    snapBtn.type = 'button';
-    snapBtn.className = 'tb-btn roam-btn';
-    snapBtn.title = 'Snap camera perpendicular to a face and show only that face\'s drawings (F)';
-    snapBtn.addEventListener('click', () => toggleSnapFace());
-
-    nextFaceBtn = document.createElement('button');
-    nextFaceBtn.type = 'button';
-    nextFaceBtn.className = 'tb-btn roam-btn mono';
-    nextFaceBtn.textContent = '›';
-    nextFaceBtn.setAttribute('aria-label', 'Snap to next face');
-    nextFaceBtn.title = 'Snap to next face (])';
-    nextFaceBtn.addEventListener('click', () => stepSnapFace(1));
-
-    const zoomOutBtn = document.createElement('button');
-    zoomOutBtn.type = 'button';
-    zoomOutBtn.className = 'tb-btn roam-btn mono';
-    zoomOutBtn.textContent = '−';
-    zoomOutBtn.setAttribute('aria-label', 'Zoom out toward outer surface');
-    zoomOutBtn.title = 'Zoom out toward outer surface (−)';
-    zoomOutBtn.addEventListener('click', () => {
-      if (roamCam) { roamCam.dolly(0.35); renderer.scheduleDraw(); }
+    if (hud || typeof document === 'undefined') return;
+    hud = createRoamHud({
+      stepFace: stepSnapFace,
+      toggleSnap: toggleSnapFace,
+      zoom(amount) { if (roamCam) { roamCam.dolly(amount); syncHud(); renderer.scheduleDraw(); } },
+      toggleGuides,
+      togglePlanes: toggleWholePlanes,
+      reset() {
+        snappedFace = -1;
+        snapAnim = null;
+        if (roamCam) resetCameraForCurrentZoom();
+        syncHud();
+        renderer.scheduleDraw();
+      },
+      toggleBrush: brush ? () => setBrush(!brushOn) : null,
+      land: landAtCenter,
+      exit,
     });
-
-    const zoomInBtn = document.createElement('button');
-    zoomInBtn.type = 'button';
-    zoomInBtn.className = 'tb-btn roam-btn mono';
-    zoomInBtn.textContent = '+';
-    zoomInBtn.setAttribute('aria-label', 'Zoom in toward center');
-    zoomInBtn.title = 'Zoom in toward center (+)';
-    zoomInBtn.addEventListener('click', () => {
-      if (roamCam) { roamCam.dolly(-0.35); renderer.scheduleDraw(); }
-    });
-
-    guidesBtn = document.createElement('button');
-    guidesBtn.type = 'button';
-    guidesBtn.className = 'tb-btn roam-btn';
-    guidesBtn.title = 'Toggle 3D shape volume wireframe guides (G)';
-    guidesBtn.addEventListener('click', () => {
-      showGuides = !showGuides;
-      syncHud();
-      renderer.scheduleDraw();
-    });
-
-    planesBtn = document.createElement('button');
-    planesBtn.type = 'button';
-    planesBtn.className = 'tb-btn roam-btn';
-    planesBtn.textContent = 'Past Edges';
-    planesBtn.title = 'Also show art that lies past the edges of each face (P)';
-    planesBtn.addEventListener('click', () => toggleWholePlanes());
-
-    const resetBtn = document.createElement('button');
-    resetBtn.type = 'button';
-    resetBtn.className = 'tb-btn roam-btn';
-    resetBtn.textContent = 'Reset';
-    resetBtn.title = 'Reset 3D camera to full volume view';
-    resetBtn.addEventListener('click', () => {
-      snappedFace = -1;
-      snapAnim = null;
-      if (roamCam) resetCameraForCurrentZoom();
-      syncHud();
-      renderer.scheduleDraw();
-    });
-
-    landBtn = document.createElement('button');
-    landBtn.type = 'button';
-    landBtn.className = 'tb-btn roam-btn active';
-    landBtn.textContent = 'Draw Here';
-    landBtn.title = 'Land on this face at current zoom to draw (Enter)';
-    landBtn.addEventListener('click', () => landAtCenter());
-
-    const exitBtn = document.createElement('button');
-    exitBtn.type = 'button';
-    exitBtn.className = 'tb-btn roam-btn';
-    exitBtn.textContent = 'Exit';
-    exitBtn.title = 'Exit 3D Free Roam (Esc)';
-    exitBtn.addEventListener('click', () => exit());
-
-    const group = (...els) => {
-      const g = document.createElement('span');
-      g.className = 'roam-group';
-      g.append(...els);
-      return g;
-    };
-    hudEl.append(
-      infoEl,
-      group(prevFaceBtn, snapBtn, nextFaceBtn),
-      group(zoomOutBtn, zoomInBtn),
-      group(guidesBtn, planesBtn, resetBtn),
-      group(landBtn, exitBtn),
-    );
-    document.body.appendChild(hudEl);
   }
 
   function syncHud() {
-    if (!hudEl) return;
-    hudEl.classList.toggle('hidden', !active);
-    if (!active) return;
-    const shapeLabel = solidDisplayName(solidState.solid);
-    const zCur = roamCam ? roamCam.getZoomOffset() : 0;
-    const zTag = `Z ${zCur >= 0 ? '+' : ''}${zCur.toFixed(1)}`;
-    const multiFace = shapeObj && shapeObj.faces.length > 1;
-    prevFaceBtn.classList.toggle('hidden', !multiFace);
-    nextFaceBtn.classList.toggle('hidden', !multiFace);
-    if (snappedFace >= 0) {
-      const fLbl = solidState.solid !== 'flat' ? formatFaceLabel(solidState.solid, snappedFace) : 'Origin';
-      infoEl.textContent = `${fLbl} only · ${zTag}`;
-      snapBtn.textContent = 'All Faces';
-      snapBtn.classList.add('active', 'snap-active');
-      snapBtn.setAttribute('aria-pressed', 'true');
-    } else {
-      const faceLbl = hoveredFace >= 0 && solidState.solid !== 'flat'
-        ? formatFaceLabel(solidState.solid, hoveredFace)
-        : shapeLabel;
-      infoEl.textContent = `${faceLbl} · ${zTag}`;
-      snapBtn.textContent = 'Snap Face';
-      snapBtn.classList.remove('active', 'snap-active');
-      snapBtn.setAttribute('aria-pressed', 'false');
-    }
-    guidesBtn.textContent = 'Grid';
-    guidesBtn.classList.toggle('active', showGuides);
-    guidesBtn.setAttribute('aria-pressed', String(showGuides));
-    planesBtn.classList.toggle('active', wholePlanes);
-    planesBtn.setAttribute('aria-pressed', String(wholePlanes));
-    planesBtn.disabled = snappedFace >= 0 || !multiFace;
+    if (!hud) return;
+    if (!active) { hud.hide(); return; }
+    hud.sync({
+      solid: solidState.solid,
+      zoom: roamCam ? roamCam.getZoomOffset() : 0,
+      hoveredFace,
+      snappedFace,
+      showGuides,
+      wholePlanes,
+      multiFace: Boolean(shapeObj && shapeObj.faces.length > 1),
+      brushOn,
+    });
+  }
+
+  function toggleGuides() {
+    showGuides = !showGuides;
+    syncHud();
+    renderer.scheduleDraw();
   }
 
   function toggleWholePlanes() {
@@ -259,6 +205,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
   function snapToFace(targetIdx, preserveZoom = true) {
     if (!roamCam || !shapeObj) return;
     const safeIdx = ((targetIdx % shapeObj.faces.length) + shapeObj.faces.length) % shapeObj.faces.length;
+    setBrush(false); // marks in the air are never shown on a face
     const curDist = preserveZoom ? roamCam.getDistance() : roamCam.state.baseDist * (2 ** (-Math.max(-5, Math.min(8, camera.z ?? 0))));
     const fromPose = roamCam.getPose();
     const toPose = roamCam.computeFacePose(safeIdx, curDist);
@@ -340,6 +287,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
         const decoded = decodeFaceStrokes(rawStrokes, face, myCenterDist);
         faceVolumes.set(fi, { sheetId: solidState.sheetIdFor(mySolid, fi), strokes: decoded });
       }
+      facesVersion++;
       for (const [type, sid, p] of late) applyLiveEvent(type, sid, p);
       renderer.scheduleDraw();
     }).catch((err) => {
@@ -487,7 +435,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     settleTimer = setTimeout(() => { if (active) renderer.scheduleDraw(true); }, 140);
   }
 
-  function draw(ctx, vw, vh, _dpr, now) {
+  function draw(ctx, vw, vh, dpr, now) {
     if (!active || !roamCam || !shapeObj || !meshObj) return false;
 
     let keepAnimating = false;
@@ -527,7 +475,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       if (mr || md || mf) { snapAnim = null; roamCam.moveLocal(mr, md, mf); }
       if (keysHeld.has('+') || keysHeld.has('=')) { snapAnim = null; roamCam.dolly(-1.8 * dt); }
       if (keysHeld.has('-') || keysHeld.has('_')) { snapAnim = null; roamCam.dolly(1.8 * dt); }
-      if (snappedFace < 0) {
+      if (snappedFace < 0 && !brush?.painting) {
         if (keysHeld.has('q')) roamCam.roll(-rotSpd);
         if (keysHeld.has('e')) roamCam.roll(rotSpd);
       }
@@ -540,18 +488,39 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     // Stream multi-scale volume strokes around the camera's current 3D shell
     maybeFetchVolumeStrokes();
 
+    if (snappedFace < 0) layer.loadAround(roamCam.state.pivot, roamCam.getDistance());
+    if (layer.tick(now)) keepAnimating = true;
+    if (brush && brush.painting && brush.tick(now)) keepAnimating = true;
+
+    const view = currentView();
+    if (brush && brush.painting) {
+      // Only the new mark changes while painting, so what lies behind it is painted once and kept.
+      const key = [...view.pos, ...view.q, vw, vh, layer.version, facesVersion, showGuides, wholePlanes, nsfwEnabled].join();
+      if (!frozen || frozen.key !== key) {
+        const canvas = frozen ? frozen.canvas : document.createElement('canvas');
+        const w = Math.round(vw * dpr), h = Math.round(vh * dpr);
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+        const fctx = canvas.getContext('2d');
+        fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        paintScene(fctx, view, otherAlpha, now);
+        frozen = { key, canvas };
+      }
+      ctx.drawImage(frozen.canvas, 0, 0, vw, vh);
+      const live = brush.live();
+      if (live) paintSpaceMark(ctx, live, view, 1);
+    } else {
+      frozen = null;
+      paintScene(ctx, view, otherAlpha, now);
+    }
+    if (picked.size > 0) for (const m of layer.marks) if (picked.has(m.id)) traceMark(ctx, m, view);
+    if (spot) drawSpot(ctx, view, now);
+    return keepAnimating;
+  }
+
+  function paintScene(ctx, view, otherAlpha, now) {
+    const { M, camDist, zCam, halfW, halfH, vw, vh } = view;
     // Light backdrop, so both black ink and bright neon read clearly.
     paintBackdrop(ctx, vw, vh);
-
-    const M = roamCam.viewMatrix();
-    const near = roamCam.getNear();
-    const camDist = roamCam.getDistance();
-    const zCam = roamCam.getZoomOffset();
-    const fLen = (Math.min(vw, vh) * 0.5) / Math.tan((roamCam.state.fovDeg * Math.PI) / 360);
-    const halfW = vw * 0.5;
-    const halfH = vh * 0.5;
-
-    const view = { M, pos: roamCam.state.pos, near, fLen, halfW, halfH, vw, vh, camDist, zCam };
 
     // 1. Outlines of the nested shells. They cross-fade as you zoom, so the cage never jumps.
     const panels = [];
@@ -573,8 +542,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
 
     // 2. Every visible stroke and glass panel, far to near.
     const detail = chooseDetail(now, M, camDist);
-    const layer = detail.scale < 1 ? beginCoarseLayer(vw, vh, detail.scale) : ctx;
-    paintVolume(layer, faceVolumes, view, {
+    const target = detail.scale < 1 ? beginCoarseLayer(vw, vh, detail.scale) : ctx;
+    paintVolume(target, faceVolumes, view, {
       snappedFace,
       otherAlpha,
       hideFlagged: nsfwEnabled,
@@ -582,9 +551,11 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       wholePlanes: wholePlanes || shapeObj.faces.length === 1,
       singleFace: shapeObj.faces.length === 1,
       minPx: detail.minPx,
+      plain: detail.plain,
       panels,
+      spaceMarks: layer.marks,
     });
-    if (layer !== ctx) {
+    if (target !== ctx) {
       ctx.drawImage(coarseCanvas, 0, 0, vw, vh);
       scheduleSettle();
     }
@@ -600,9 +571,28 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     ctx.lineTo(halfW, halfH + 7);
     ctx.stroke();
     ctx.restore();
-
-    return keepAnimating;
   }
+
+  function drawSpot(ctx, view, now) {
+    if (now > spot.until) { spot = null; return; }
+    const M = viewBasis(spot.view);
+    const { minx, maxx, miny, maxy } = spot.bbox;
+    ctx.save();
+    ctx.setLineDash([8, 6]);
+    for (const [color, width] of [['rgba(255, 255, 255, 0.9)', 5], ['#0284c7', 2]]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (const [x, y] of [[minx, miny], [maxx, miny], [maxx, maxy], [minx, maxy]]) {
+        const p = roamCam.projectPoint(planeToSpace(M, x, y, spot.view.d).map((v) => v / SPACE_UNIT), view.vw, view.vh, view.M);
+        if (p) ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
 
   // Pointer & touch gestures while 3D Volume Free Roam is active
   const pts = new Map();
@@ -622,10 +612,12 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       downX = e.clientX; downY = e.clientY;
       lastX = e.clientX; lastY = e.clientY;
       moved = false;
+      if (brushOn) { beginBrushDrag(e); return; }
       if (e.button === 2 || e.button === 1 || snappedFace >= 0) dragMode = 'pan';
       else if (e.shiftKey) dragMode = 'roll';
       else dragMode = 'orbit';
     } else if (pts.size === 2) {
+      endBrushDrag(e, true);
       const [a, b] = Array.from(pts.values());
       twoState = {
         cx: (a.x + b.x) * 0.5,
@@ -638,9 +630,43 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     }
   }
 
+  const toLocal = (e) => {
+    const rect = stageEl.getBoundingClientRect();
+    return { sx: e.clientX - rect.left, sy: e.clientY - rect.top };
+  };
+
+  // One finger or the left button uses the chosen tool; everything else turns or moves the view.
+  function beginBrushDrag(e) {
+    const { sx, sy } = toLocal(e);
+    const tool = e.button === 0 && !e.shiftKey && !spaceHeld ? host.tool() : 'hand';
+    dragMode = e.button === 1 || (e.shiftKey && e.button === 0) ? 'pan' : 'orbit';
+    if (tool === 'draw') dragMode = host.canDraw() && brush.begin(e, sx, sy) ? 'paint' : 'none';
+    else if (tool === 'erase' || tool === 'pick') { dragMode = tool; useTool(e); }
+    if (dragMode === 'orbit' || dragMode === 'pan') host.hover(null);
+  }
+
+  function useTool(e) {
+    const { sx, sy } = toLocal(e);
+    if (dragMode === 'pick') { host.pick('preview', sx, sy, e.pointerType === 'touch'); return; }
+    const reach = e.pointerType === 'touch' ? 24 : 16;
+    for (const hit of marksAt(visibleMarks(), sx, sy, currentView(), reach)) host.erase(hit.mark.id);
+  }
+
+  function endBrushDrag(e, interrupted) {
+    if (dragMode === 'paint') { if (interrupted) brush.cancel(); else brush.finish(); }
+    if (dragMode === 'pick') {
+      const { sx, sy } = toLocal(e);
+      host.pick(interrupted ? 'cancel' : 'commit', sx, sy);
+    }
+  }
+
   function onPointerMove(e) {
     if (!active || !roamCam) return;
-    const { vw, vh } = renderer.size;
+    if (brushOn && pts.size <= 1 && e.pointerType !== 'touch') {
+      const { sx, sy } = toLocal(e);
+      const free = e.target === stageEl && (pts.size === 0 || dragMode === 'paint') && !spaceHeld;
+      if (free) host.hover(sx, sy); else host.hover(null);
+    }
     if (!pts.has(e.pointerId)) {
       if (e.target === stageEl && snappedFace < 0) {
         const nextHover = roamCam.getMostAlignedFace(faceTransforms);
@@ -661,7 +687,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       const cy = (a.y + b.y) * 0.5;
       const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       const ang = Math.atan2(b.y - a.y, b.x - a.x);
-      roamCam.moveLocal(-(cx - twoState.cx) * 0.007 * distScale, -(cy - twoState.cy) * 0.007 * distScale, 0);
+      if (brushOn) roamCam.orbit(-(cx - twoState.cx) * 0.0065, (cy - twoState.cy) * 0.0065);
+      else roamCam.moveLocal(-(cx - twoState.cx) * 0.007 * distScale, -(cy - twoState.cy) * 0.007 * distScale, 0);
       roamCam.dolly(Math.log(twoState.dist / dist));
       if (snappedFace < 0) {
         let dAng = ang - twoState.ang;
@@ -674,13 +701,16 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       renderer.scheduleDraw();
       return;
     }
+    if (dragMode === 'none') return;
+    if (dragMode === 'paint') { brush.move(e, toLocal); return; }
+    if (dragMode === 'erase' || dragMode === 'pick') { useTool(e); return; }
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     lastX = e.clientX; lastY = e.clientY;
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) moved = true;
     if (moved) snapAnim = null;
 
-    if (dragMode === 'roll' || (e.shiftKey && snappedFace < 0)) {
+    if (dragMode === 'roll' || (e.shiftKey && snappedFace < 0 && !brushOn)) {
       roamCam.roll(dx * 0.008);
     } else if (dragMode === 'pan') {
       roamCam.moveLocal(-dx * 0.006 * distScale, -dy * 0.006 * distScale, 0);
@@ -697,7 +727,16 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
     if (pts.size < 2) twoState = null;
+    if (brushOn) {
+      endBrushDrag(e, false);
+      dragMode = pts.size === 0 ? null : 'none'; // the finger that stays down must not start to paint
+      return;
+    }
     if (pts.size === 0) dragMode = null;
+    if (!moved && tapHandler) {
+      const { sx, sy } = toLocal(e);
+      if (tapHandler(sx, sy, e)) return;
+    }
     if (!moved && performance.now() - downTime < 280) {
       if (e.detail >= 2) {
         landAtCenter();
@@ -723,7 +762,8 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
     if (pts.size < 2) twoState = null;
-    if (pts.size === 0) dragMode = null;
+    endBrushDrag(e, true);
+    dragMode = pts.size === 0 ? null : 'none';
     moved = true;
   }
 
@@ -732,6 +772,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     e.preventDefault();
     snapAnim = null;
     const dy = Math.max(-140, Math.min(140, e.deltaY));
+    if (brush && brush.painting) { brush.scroll(-dy * 0.001); return; }
     roamCam.dolly(dy * 0.0022);
     syncHud();
     renderer.scheduleDraw();
@@ -742,16 +783,24 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     const k = e.key.toLowerCase();
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (k === 'b' && brush) { e.preventDefault(); setBrush(!brushOn); return; }
+    if (brushOn) {
+      if (k === ' ') { e.preventDefault(); spaceHeld = true; host.hover(null); return; }
+      if (host.key(k)) { e.preventDefault(); return; }
+    }
     if (k === 'escape') {
       e.preventDefault();
-      if (snappedFace >= 0) unsnapFaces();
+      if (brush && brush.painting) brush.cancel();
+      else if (brushOn) setBrush(false);
+      else if (snappedFace >= 0) unsnapFaces();
       else exit();
       return;
     }
     if (k === 'f') { e.preventDefault(); toggleSnapFace(); return; }
     if (k === '[') { e.preventDefault(); stepSnapFace(-1); return; }
     if (k === ']') { e.preventDefault(); stepSnapFace(1); return; }
-    if (k === 'g') { e.preventDefault(); showGuides = !showGuides; syncHud(); renderer.scheduleDraw(); return; }
+    if (k === 'g') { e.preventDefault(); toggleGuides(); return; }
     if (k === 'p') { e.preventDefault(); toggleWholePlanes(); return; }
     if (k === 'enter') { e.preventDefault(); landAtCenter(); return; }
     if (['w', 'a', 's', 'd', 'q', 'e', 'c', ' ', '+', '=', '-', '_', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
@@ -763,6 +812,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
 
   function onKeyUp(e) {
     if (!active) return;
+    if (e.key === ' ') spaceHeld = false;
     keysHeld.delete(e.key.toLowerCase());
   }
 
@@ -799,6 +849,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     window.removeEventListener('keyup', onKeyUp);
     pts.clear();
     keysHeld.clear();
+    spaceHeld = false;
     twoState = null;
     dragMode = null;
   }
@@ -833,7 +884,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
         }
       }
     }
-    if (changed) renderer.scheduleDraw();
+    if (changed) { facesVersion++; renderer.scheduleDraw(); }
   }
 
   function clearVolumeCache() {
@@ -846,7 +897,9 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     lastView = null;
     coarseCanvas = null;
     backdrop = null;
+    frozen = null;
     faceVolumes.clear();
+    facesVersion++;
   }
 
   function enter() {
@@ -863,6 +916,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     snappedFace = -1;
     snapAnim = null;
     clearVolumeCache();
+    layer.start();
     active = true;
     attachListeners();
     if (typeof document !== 'undefined') document.body.classList.add('free-roam-active');
@@ -873,7 +927,11 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
 
   function exit() {
     if (!active) return;
+    setBrush(false);
     active = false;
+    layer.stop();
+    picked = new Set();
+    spot = null;
     snappedFace = -1;
     snapAnim = null;
     detachListeners();
@@ -893,6 +951,30 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     unsnapFaces,
     toggleSnapFace,
     toggle() { if (active) exit(); else enter(); return active; },
+    get brushOn() { return brushOn; },
+    setBrush,
+    marks: layer, // takes own marks that are still being saved, like the flat renderer does
+    marksAtScreen(sx, sy, isTouch) {
+      return active && snappedFace < 0 ? marksAt(visibleMarks(), sx, sy, currentView(), isTouch ? 22 : 10).map((h) => h.mark.id) : [];
+    },
+    setPicked(ids) { picked = new Set(ids); if (active) renderer.scheduleDraw(); },
+    setTapHandler(fn) { tapHandler = fn; },
+    // Looks at a drawing in the air the way its artist did, with a frame around it for a moment.
+    lookAt({ view, x, y, z, bbox }) {
+      if (!active) enter();
+      unsnapFaces();
+      snapAnim = null;
+      const pivot = planeToSpace(viewBasis(view), x, y, view.d).map((v) => v / SPACE_UNIT);
+      const M = viewBasis(view);
+      const dist = Math.max(0.0004, Math.min(8192, currentView().fLen / (SPACE_UNIT * 2 ** z)));
+      roamCam.setPose({ pivot, pos: [0, 1, 2].map((k) => pivot[k] - M[6 + k] * dist), q: view.r });
+      if (bbox) {
+        spot = { view, bbox, until: performance.now() + 5000 };
+        setTimeout(() => { if (active) renderer.scheduleDraw(); }, 5100);
+      }
+      syncHud();
+      renderer.scheduleDraw(true);
+    },
     setNsfwFilterEnabled(en) {
       nsfwEnabled = Boolean(en);
       if (active) renderer.scheduleDraw();
@@ -903,6 +985,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     },
     onLiveEvent(type, sid, p) {
       if (!active || !shapeObj) return;
+      layer.onLiveEvent(type, sid, p);
       if (volumeInflight) lateEvents.push([type, sid, p]);
       applyLiveEvent(type, sid, p);
     },
@@ -911,9 +994,12 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
       if (!active) return;
       if (roamSolid === solidState.solid && roamRoot === solidState.rootId) {
         lastFetchKey = '';
+        layer.reload();
         renderer.scheduleDraw();
         return;
       }
+      setBrush(false);
+      layer.start();
       roamSolid = solidState.solid;
       roamRoot = solidState.rootId;
       shapeObj = getFreeRoamShape(solidState.solid);
@@ -929,7 +1015,7 @@ export function createFreeRoamView({ stageEl, camera, renderer, solidState, onEx
     },
     destroy() {
       exit();
-      if (hudEl) { hudEl.remove(); hudEl = null; }
+      if (hud) { hud.destroy(); hud = null; }
     },
   };
 }

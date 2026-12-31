@@ -89,6 +89,14 @@ export function parseFaceKey(key) {
   return Number.isInteger(face) && face >= 1 && face < COUNTS[solid] ? { solid, face, key } : null;
 }
 
+// Strokes of the 3D brush float free of every face; each shape keeps them in a sheet of their own.
+const SPACE_RE = /^(flat|tetrahedron|cube|octahedron|dodecahedron|icosahedron)-space$/;
+export const spaceKey = (s) => `${s || 'flat'}-space`;
+export function parseSpaceKey(key) {
+  const m = typeof key === 'string' ? SPACE_RE.exec(key) : null;
+  return m ? { solid: m[1], key } : null;
+}
+
 export const faceInradiusPx = (vw, vh) => 0.5 * Math.hypot(vw, vh) + 2;
 export function fitScale(solidName, vw, vh) {
   const s = typeof solidName === 'string' ? getSolid(solidName) : solidName;

@@ -1,7 +1,9 @@
 // Server-side Flagged & Hate Symbols review feed backed directly by saved server flags.
 
 import { decodePoints, drawZoomFromQ } from '../public/shared/codec.js';
-import { parseFaceKey } from '../public/shared/solids.js';
+import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
+import { viewToQuery } from '../public/shared/space-math.js';
+import { attachViews, splitByView } from './space-strokes.js';
 
 const MAX_CACHED_SHEETS = 64;
 const MAX_PREVIEW_STROKES = 36;
@@ -34,6 +36,7 @@ function computeViewZoom(minx, maxx, miny, maxy, limits) {
 export function groupFlaggedRows(rows) {
   const n = rows.length;
   if (n === 0) return [];
+  if (rows[0].view) return splitByView(rows).flatMap((p) => groupFlaggedRows(p.rows.map(({ view, ...r }) => r)).map((g) => g.map((r) => ({ ...r, view: p.view }))));
   const parent = new Int32Array(n);
   const drawZs = new Float64Array(n);
   const exts = new Float64Array(n);
@@ -109,7 +112,8 @@ export function groupFlaggedRows(rows) {
 // One card of the review feed: where a group of strokes is, why it is hidden, and a small sketch of it.
 export function describeGroup(sheet, g, limits) {
   const faceKeyStr = sheet.face || null;
-  const parsedFace = faceKeyStr ? parseFaceKey(faceKeyStr) : null;
+  const space = parseSpaceKey(faceKeyStr);
+  const parsedFace = space ? { solid: space.solid, face: 0 } : faceKeyStr ? parseFaceKey(faceKeyStr) : null;
   let minx = Infinity;
   let maxx = -Infinity;
   let miny = Infinity;
@@ -157,7 +161,8 @@ export function describeGroup(sheet, g, limits) {
   const cx = Number(((minx + maxx) * 0.5).toFixed(2));
   const cy = Number(((miny + maxy) * 0.5).toFixed(2));
   const z = computeViewZoom(minx, maxx, miny, maxy, limits);
-  const linkQuery = parsedFace
+  const view = space && g[0].view ? { r: g[0].view.r, d: g[0].view.d } : null;
+  const linkQuery = view ? viewToQuery(space.solid, view, { x: cx, y: cy, z }) : parsedFace
     ? `?s=${parsedFace.solid}&f=${parsedFace.face}&x=${cx}&y=${cy}&z=${z}`
     : `?x=${cx}&y=${cy}&z=${z}`;
 
@@ -169,6 +174,7 @@ export function describeGroup(sheet, g, limits) {
     solid: parsedFace ? parsedFace.solid : null,
     faceIndex: parsedFace ? parsedFace.face : 0,
     linkQuery,
+    ...(view ? { view } : {}),
     category,
     reason,
     needsInspection: category === 'hate',
@@ -200,7 +206,7 @@ export function createFlaggedScanner(dbCtx, limits) {
       return cached;
     }
 
-    const flaggedRows = dbCtx.stmts.loadFlaggedStrokes.all(sheet.id);
+    const flaggedRows = attachViews(dbCtx, dbCtx.stmts.loadFlaggedStrokes.all(sheet.id), sheet.face);
     const groups = groupFlaggedRows(flaggedRows);
     const items = [];
     let hateCount = 0;

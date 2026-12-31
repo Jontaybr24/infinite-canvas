@@ -3,6 +3,7 @@
 
 import { getRootCanvasById, resolveRootId } from './canvases.js';
 import { describeGroup, groupFlaggedRows } from './flagged.js';
+import { attachViews, isSpaceFace } from './space-strokes.js';
 
 const MAX_PENDING_PER_ARTIST = 20;
 const MAX_IDS = 400;
@@ -48,13 +49,14 @@ export function createFlagReviews(dbCtx, safety, limits) {
     const drawings = [];
     for (const [sheetId, list] of bySheet) {
       const sheet = stmts.getCanvasById.get(sheetId);
-      for (const g of groupFlaggedRows(list)) {
+      for (const g of groupFlaggedRows(attachViews(dbCtx, list, sheet.face))) {
         const d = describeGroup(sheet, g, limits);
         const states = new Set(g.map((r) => stateOf.get(r.id) || 'hidden'));
         drawings.push({
           canvasId: sheetId,
           solid: d.solid,
           face: d.faceIndex,
+          ...(d.view ? { view: d.view } : {}),
           strokeIds: d.strokeIds,
           x: d.x,
           y: d.y,
@@ -122,8 +124,9 @@ export function createFlagReviews(dbCtx, safety, limits) {
         stmts.decideFlagReview.run('gone', nowMs, null, rv.id);
         continue;
       }
+      const sheet = stmts.getCanvasById.get(rv.canvas_id);
       items.push({
-        ...describeGroup(stmts.getCanvasById.get(rv.canvas_id), rows, limits),
+        ...describeGroup(sheet, attachViews(dbCtx, rows, sheet.face), limits),
         reviewId: rv.id,
         askedAt: rv.created_at,
       });
@@ -157,6 +160,20 @@ export function createFlagReviews(dbCtx, safety, limits) {
       .all(seed.canvas_id, seed.painter_key || seed.session_id, seed.created_at - span, seed.created_at + span)
       .filter((r) => r.q <= seed.q * 6 && r.q >= seed.q / 6);
     const inside = new Set([seed.id]);
+    const done = () => ({ ids: [...inside].sort((x, y) => x - y), canvasId: seed.canvas_id, rootId: resolveRootId(dbCtx, seed.canvas_id) });
+    if (isSpaceFace(stmts.getCanvasById.get(seed.canvas_id).face)) {
+      const balls = rows.map((r) => ({ ...stmts.getSpaceStroke.get(r.id), width: r.width }));
+      const open = balls.filter((b) => b.id === seed.id);
+      while (open.length > 0) {
+        const a = open.pop();
+        for (const b of balls) {
+          if (inside.has(b.id) || Math.hypot(a.cx - b.cx, a.cy - b.cy, a.cz - b.cz) > (a.radius + b.radius) * 1.15) continue;
+          inside.add(b.id);
+          open.push(b);
+        }
+      }
+      return done();
+    }
     const queue = [seed];
     while (queue.length > 0) {
       const a = queue.pop();
@@ -169,7 +186,7 @@ export function createFlagReviews(dbCtx, safety, limits) {
         queue.push(b);
       }
     }
-    return { ids: [...inside].sort((x, y) => x - y), canvasId: seed.canvas_id, rootId: resolveRootId(dbCtx, seed.canvas_id) };
+    return done();
   }
 
   return { listMine, request, markSeen, listPending, decide, findDrawing };

@@ -9,7 +9,7 @@ import { createCoordsHud } from './coords-hud.js';
 import { createDepthHud } from './depth-echoes.js';
 import { bindNsfwToggle } from './safe-mode.js';
 import { initHudLayout } from './hud-layout.js';
-import { createBrushCursor } from './brush-cursor.js';
+import { brushCursorDiameter, createBrushCursor } from './brush-cursor.js';
 import { createSolidState, parseSolidFromSearch } from './solid-state.js';
 import { connectEvents, deleteStroke, fetchState, postStroke } from './net.js';
 import { createStrokeOutbox } from './stroke-outbox.js';
@@ -37,6 +37,49 @@ function ensureEyedropperMod() {
   return eyedropperPromise;
 }
 
+// What the 3D brush borrows from the flat view: the toolbar, the tool modes and the way marks are sent.
+const spaceHost = {
+  getToolState: () => toolbar.getState(),
+  tool: () => (input.handMode ? 'hand' : input.eraserMode ? 'erase' : input.pickerMode ? 'pick' : 'draw'),
+  zAxis: () => input.zAxisMode,
+  canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
+  onStroke: (payload) => handleStrokeComplete(payload),
+  erase(id) { if (ownStrokeIds.has(id)) eraseOwnStrokeById(id); },
+  hover(sx, sy) {
+    const s = toolbar.getState();
+    if (sx == null || spaceHost.tool() !== 'draw') brushCursor.hide();
+    else brushCursor.show(sx, sy, s.size, s.color, s.brush);
+  },
+  pick(phase, sx, sy, isTouch) {
+    if (phase === 'preview') pickPreview(sx, sy, isTouch);
+    else if (phase === 'commit') pickCommit(sx, sy);
+    else pickCancel();
+  },
+  // Shortcuts of the flat view that also help here
+  key(k) {
+    if (k === 'h') input.setHandMode(!input.handMode);
+    else if (k === 'e') input.setEraserMode(!input.eraserMode);
+    else if (k === 'i') input.setPickerMode(!input.pickerMode);
+    else if (k === 'z') input.cycleZAxisMode();
+    else if (k === '[' || k === ']') toolbar.stepSize(k === '[' ? -1 : 1);
+    else return false;
+    return true;
+  },
+  onMode(on) {
+    toolbar.setInSpace(on);
+    if (!on) { input.setHandMode(false); input.setEraserMode(false); input.setPickerMode(false); input.setZAxisMode('off'); }
+    input.refreshCursor();
+    if (on && !spaceHintShown) {
+      spaceHintShown = true;
+      showToast(matchMedia('(pointer: coarse)').matches
+        ? 'Paint in the air with one finger. Turn with two.'
+        : 'Paint in the air. Right-drag turns the view, scrolling while painting pushes the line deeper.', 6000);
+    }
+  },
+  toast: (msg) => showToast(msg, 2600),
+};
+let spaceHintShown = false;
+
 let solidCtrlPromise = null;
 function ensureSolidController() {
   if (solidCtrl) return Promise.resolve(solidCtrl);
@@ -60,6 +103,7 @@ function ensureSolidController() {
         onLandFace(_faceIdx, announce) {
           syncActiveSheet(announce);
         },
+        spaceHost,
       });
       solidCtrl.setNsfwFilterEnabled(nsfwCtl.isEnabled());
       if (currentCanvas) solidCtrl.syncRootCanvas();
@@ -334,14 +378,16 @@ function applyCanvas(canvas) {
 async function handleStrokeComplete(payload) {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   const rootId = currentCanvas.id;
-  const face = solidState.activeFaceKey();
+  const inSpace = Boolean(payload.view); // painted in the air by the 3D brush
+  const face = inSpace ? payload.face : solidState.activeFaceKey();
+  const marks = inSpace ? solidCtrl.spaceMarks : renderer;
   const { zGroupId, ...wirePayload } = payload;
   const body = face ? { ...wirePayload, face } : wirePayload;
   const localId = `local-${localSeq++}`;
-  renderer.addOptimistic(localId, { id: -localSeq, ...wirePayload });
+  marks.addOptimistic(localId, { id: -localSeq, ...wirePayload });
   if (hiddenNotice) hiddenNotice.postpone();
 
-  const own = { id: null, at: Date.now(), sheetId: null, face, zGroupId: zGroupId || 0, localId };
+  const own = { id: null, at: Date.now(), sheetId: null, face, zGroupId: zGroupId || 0, localId, marks };
   own.sending = outbox.submit(rootId, body);
   ownStrokes.push(own);
   if (ownStrokes.length > 100) ownStrokeIds.delete(ownStrokes.shift().id);
@@ -359,7 +405,10 @@ async function handleStrokeComplete(payload) {
         renderer.attachCreatedSheetId(sheetId);
       }
     }
-    if (solidState.isForActiveSheet(sheetId)) {
+    if (inSpace) {
+      marks.confirmOptimistic(localId, res.data.stroke);
+      if (res.data.flagUpdates) solidCtrl.onLiveEvent('flags', sheetId, { updates: res.data.flagUpdates });
+    } else if (solidState.isForActiveSheet(sheetId)) {
       renderer.confirmOptimistic(localId, res.data.stroke);
       if (Array.isArray(res.data.flagUpdates) && res.data.flagUpdates.length > 0) {
         renderer.onFlags(res.data.flagUpdates, null);
@@ -373,7 +422,7 @@ async function handleStrokeComplete(payload) {
     const idx = ownStrokes.indexOf(own);
     if (idx >= 0) ownStrokes.splice(idx, 1);
     pruneOwnStrokes();
-    renderer.rejectOptimistic(localId);
+    marks.rejectOptimistic(localId);
     showToast(res ? formatRefusal(res) : 'No connection. That mark could not be saved.');
     if (res && res.status === 409 && currentCanvas && currentCanvas.id === rootId) {
       toolbar.syncZoom(camera.zoom);
@@ -402,7 +451,7 @@ async function handleUndo() {
   await Promise.all(batch.map(async (entry) => {
     if (entry.sending) {
       outbox.cancel(entry.sending);
-      renderer.dropOptimistic(entry.localId);
+      entry.marks.dropOptimistic(entry.localId);
       return;
     }
     if (solidState.isForActiveSheet(entry.sheetId)) renderer.onRemove([entry.id], null);
@@ -420,8 +469,8 @@ async function handleUndo() {
     showToast(failure);
     renderer.onReconnect(); // load the true picture again
     if (solidCtrl) solidCtrl.onReconnect();
-  } else if (batch.some((entry) => entry.face !== solidState.activeFaceKey())) {
-    showToast('Undone on another face', 2600);
+  } else if (!solidCtrl?.isFreeRoam && batch.some((entry) => entry.face !== solidState.activeFaceKey())) {
+    showToast(first.marks === renderer ? 'Undone on another face' : 'Undone in free roam', 2600);
   }
 }
 
@@ -474,6 +523,7 @@ async function jumpToSpot({ solid, face, x, y, z }) {
 }
 
 async function showOwnDrawing(d) {
+  if (d.view) { (await ensureSolidController()).lookAt(d); return; }
   await jumpToSpot(d);
   spotlight = { bbox: d.bbox, sheetId: d.canvasId, until: Date.now() + 5000 };
   renderer.scheduleDraw();
@@ -490,6 +540,7 @@ async function eraseOwnStrokeById(id) {
     const idx = ownStrokes.findIndex((o) => o.id === id);
     if (idx >= 0) ownStrokes.splice(idx, 1);
     pruneOwnStrokes();
+    if (res.data && res.data.canvasId && solidCtrl) solidCtrl.onLiveEvent('remove', res.data.canvasId, { ids: [id], bboxes: null });
     renderer.onRemove([id], null);
     if (res.data && res.data.me) updateMe(res.data.me);
   } else if (res.status === 403 || res.status === 404) {
@@ -534,9 +585,35 @@ function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
   }
 }
 
+function pickPreview(sx, sy, isTouch) {
+  if (!eyedropperMod) { ensureEyedropperMod(); return; }
+  const color = eyedropperMod.sampleCanvasColor(stageEl, sx, sy) || toolbar.getState().color;
+  lastPickedColor = color;
+  if (pickerLoupe) pickerLoupe.show(sx, sy, color, isTouch);
+}
+
+function pickCancel() {
+  lastPickedColor = null;
+  if (pickerLoupe) pickerLoupe.hide();
+}
+
+function pickCommit(sx, sy) {
+  const color = (eyedropperMod && eyedropperMod.sampleCanvasColor(stageEl, sx, sy)) || lastPickedColor;
+  pickCancel();
+  if (color) toolbar.setColor(color);
+  if (input) input.setPickerMode(false);
+}
+
 input = createInput(stageEl, camera, renderer, {
   readOnly: true,
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
+  liftedCursor() {
+    if (!solidCtrl || !solidCtrl.isPainting3D) return 'grab';
+    const tool = spaceHost.tool();
+    if (tool !== 'draw') return tool === 'hand' ? 'grab' : tool === 'erase' ? 'cell' : 'crosshair';
+    const s = toolbar.getState();
+    return brushCursorDiameter(s.size, s.brush) < 24 ? 'none' : 'crosshair';
+  },
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   getToolState: () => toolbar.getState(),
   onStrokeComplete: handleStrokeComplete,
@@ -581,23 +658,9 @@ input = createInput(stageEl, camera, renderer, {
       if (pickerLoupe) pickerLoupe.hide();
     }
   },
-  onPickPreview(sx, sy, isTouch) {
-    if (!eyedropperMod) { ensureEyedropperMod(); return; }
-    const color = eyedropperMod.sampleCanvasColor(stageEl, sx, sy) || toolbar.getState().color;
-    lastPickedColor = color;
-    if (pickerLoupe) pickerLoupe.show(sx, sy, color, isTouch);
-  },
-  onPickCommit(sx, sy) {
-    const color = (eyedropperMod && eyedropperMod.sampleCanvasColor(stageEl, sx, sy)) || lastPickedColor;
-    lastPickedColor = null;
-    if (pickerLoupe) pickerLoupe.hide();
-    if (color) toolbar.setColor(color);
-    if (input) input.setPickerMode(false);
-  },
-  onPickCancel() {
-    lastPickedColor = null;
-    if (pickerLoupe) pickerLoupe.hide();
-  },
+  onPickPreview: pickPreview,
+  onPickCommit: pickCommit,
+  onPickCancel: pickCancel,
   onEraseHover(sx, sy, isTouch) {
     eraserCursor = sx == null ? null : { sx, sy, r: isTouch ? 24 : 16 };
     renderer.scheduleDraw();
@@ -710,6 +773,17 @@ async function loadInitialState() {
   if (res.data.me) updateMe(res.data.me);
   applyCanvas(res.data.canvas);
   attachEvents(res.data.canvas ? res.data.canvas.id : null);
+  openLinkedSpace();
+}
+
+// A link to a drawing in the air (?v=…) opens free roam where its artist stood.
+let linkOpened = false;
+async function openLinkedSpace() {
+  if (linkOpened || !currentCanvas || !initialCoords || !window.location.search.includes('v=')) return;
+  linkOpened = true;
+  const { viewFromQuery } = await import('../shared/space-math.js');
+  const view = viewFromQuery(window.location.search);
+  if (view) (await ensureSolidController()).lookAt({ solid: solidState.solid, view, ...initialCoords });
 }
 
 window.addEventListener('resize', () => {

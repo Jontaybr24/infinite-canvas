@@ -14,11 +14,13 @@ import {
   addStroke,
   extractTileEchoes,
   FACE_SNAP_SIZES,
+  formatPublicStroke,
   queryFaceSnap,
   queryTile,
   queryVolumeShell,
   undoStroke,
 } from './strokes.js';
+import { SPACE_MAX_STROKES, isSpaceFace, querySpace } from './space-strokes.js';
 import {
   encodeBinaryBatch,
   encodeBinaryTile,
@@ -411,6 +413,18 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
         return;
       }
 
+      // Strokes of the 3D brush around the point the camera looks at
+      m = pathname.match(/^\/api\/canvases\/(\d+)\/space$/);
+      if (m && method === 'GET') {
+        const sheet = dbCtx.stmts.getCanvasById.get(Number(m[1]));
+        const at = Object.fromEntries(['x', 'y', 'z', 'dist'].map((k) => [k, Number(url.searchParams.get(k) || NaN)]));
+        if (!Object.values(at).every(Number.isFinite) || !(at.dist > 0)) { sendJson(req, res, 400, { error: 'Invalid place' }); return; }
+        if (!sheet || !isSpaceFace(sheet.face)) { sendJson(req, res, 404, { error: 'Not found' }); return; }
+        const strokes = querySpace(dbCtx, sheet, at).map(formatPublicStroke);
+        sendJson(req, res, 200, { rev: sheet.rev, strokes, complete: strokes.length < SPACE_MAX_STROKES }, { 'Cache-Control': 'no-store' });
+        return;
+      }
+
       if (pathname === '/api/volume-batch' && method === 'GET') {
         const qStr = url.searchParams.get('q') || '';
         const parts = qStr.split(',').filter(Boolean).slice(0, 24);
@@ -655,7 +669,7 @@ export function createRouter({ dbCtx, config, auth, events, rateLimiter, safety,
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
         });
-        const flagRes = safetyMgr.evaluateNeighborhood(result.canvasId, [{ ...result.bbox, q: result.q }]);
+        const flagRes = safetyMgr.evaluateNeighborhood(result.canvasId, [{ ...result.bbox, q: result.q, id: result.id }]);
         flagEvents.emitFlags(result.canvasId, flagRes);
         sendJson(req, res, 200, {
           ok: true,

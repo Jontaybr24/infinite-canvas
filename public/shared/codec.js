@@ -222,6 +222,30 @@ export function decodePoints(bytes, ox, oy, q, limits = CODEC_LIMITS) {
   return pts;
 }
 
+// One whole number per point (used for the depth of 3D strokes), as varint deltas.
+export function encodeSteps(values, q) {
+  const out = [];
+  let prev = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = Math.round(values[i] / q);
+    pushVarint(out, v - prev);
+    prev = v;
+  }
+  return new Uint8Array(out);
+}
+
+export function decodeSteps(bytes, q, count) {
+  const state = { offset: 0 };
+  const out = new Float64Array(count);
+  let v = 0;
+  for (let i = 0; i < count; i++) {
+    v += readVarint(bytes, state);
+    out[i] = v * q;
+  }
+  if (state.offset !== bytes.length) throw new Error('Wrong number of depths');
+  return out;
+}
+
 const COMPACT_SCRATCH = new Float64Array(CODEC_LIMITS.STROKE_MAX_POINTS * 3);
 const B64_SCRATCH = new Uint8Array(CODEC_LIMITS.STROKE_MAX_BYTES);
 

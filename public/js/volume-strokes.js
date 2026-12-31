@@ -3,6 +3,7 @@
 import { decodeRelativeCompact, drawZoomFromQ } from '../shared/codec.js';
 import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
 import { VOLUME_WORLD_UNIT, clipSegmentNear3D, strokePointTo3D } from '../shared/free-roam-math.js';
+import { paintSpaceMark, spaceDepth, spaceStrength } from './space-paint.js';
 
 const BRUSH_ALPHA = Object.freeze({
   highlighter: 0.36, watercolor: 0.56, marker: 0.86, charcoal: 0.78,
@@ -184,11 +185,13 @@ function paintStroke(ctx, s, view, lineWidth) {
 /**
  * Paints every visible stroke of `volumes`, far to near.
  * `panels` are translucent face sheets ({ vz, paint(ctx) }) slotted in at their own depth.
+ * `plain` swaps brush textures for simple lines of about the same strength (only while turning on a slow device).
  * `minPx` drops strokes smaller than that on screen (raised while turning on a slow device).
+ * `spaceMarks` are the marks of the 3D brush; they fade away with the other faces when one is snapped to.
  */
 export function paintVolume(ctx, volumes, view, opts) {
   const { M, pos, near, fLen, camDist, zCam } = view;
-  const { snappedFace, otherAlpha, hideFlagged, maxTimeMs, wholePlanes, singleFace, minPx, panels = [] } = opts;
+  const { snappedFace, otherAlpha, hideFlagged, maxTimeMs, wholePlanes, singleFace, minPx, plain = false, panels = [], spaceMarks = [] } = opts;
   const items = panels.slice();
   for (const [fi, vol] of volumes) {
     const solo = fi === snappedFace;
@@ -208,12 +211,31 @@ export function paintVolume(ctx, volumes, view, opts) {
       items.push({ s, vz, alpha, lw: Math.max(MIN_LINE_PX, Math.min(MAX_LINE_PX, (s.width3D * fLen) / refVz)) });
     }
   }
+  if (otherAlpha > 0.01) {
+    for (const m of spaceMarks) {
+      if ((hideFlagged && m.f > 0) || (maxTimeMs != null && m.t != null && m.t > maxTimeMs)) continue;
+      const vz = spaceDepth(m, view);
+      if (vz + m.radius < near) continue;
+      const refVz = Math.max(near, vz);
+      const lw = (m.width3D * fLen) / refVz;
+      if ((m.radius * 2 * fLen) / refVz < minPx) continue;
+      const alpha = otherAlpha * spaceStrength(m, vz, view, lw);
+      if (alpha > MIN_ALPHA) items.push({ mark: m, vz, alpha, lw });
+    }
+  }
   items.sort((a, b) => b.vz - a.vz);
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (const it of items) {
     if (it.paint) { it.paint(ctx); continue; }
+    if (it.mark) {
+      if (!plain) { paintSpaceMark(ctx, it.mark, view, it.alpha); continue; }
+      ctx.globalAlpha = it.alpha * it.mark.opacity * (BRUSH_ALPHA[it.mark.brush] ?? 1);
+      ctx.strokeStyle = it.mark.color;
+      paintStroke(ctx, it.mark, view, Math.max(0.6, it.lw));
+      continue;
+    }
     ctx.globalAlpha = it.alpha;
     ctx.strokeStyle = it.s.color;
     paintStroke(ctx, it.s, view, it.lw);

@@ -1,13 +1,14 @@
 // Stroke validation, storage, tile queries, undo, and moderation remove/restore.
 
 import { toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
-import { parseFaceKey } from '../public/shared/solids.js';
+import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
 import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
 import { checkScheduledClose, formatRootCanvas, resolveRootId } from './canvases.js';
 import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
+import { attachViews, readSpacePart, saveSpacePart } from './space-strokes.js';
 
-const MAX_CHILD_SHEETS_PER_ROOT = 45;
+const MAX_CHILD_SHEETS_PER_ROOT = 51; // 45 faces and the 3D space of six shapes
 
 export { extractTileEchoes };
 
@@ -37,6 +38,7 @@ export function formatPublicStroke(row) {
   const f = flagCodeFromRow(row);
   if (f > 0) out.f = f;
   if (row.cover) out.cover = row.cover;
+  if (row.view) out.view = row.view;
   return out;
 }
 
@@ -56,17 +58,26 @@ export function addStroke(dbCtx, opts) {
   }
 
   let faceKeyStr = null;
+  const inSpace = Boolean(payload && payload.view != null);
   if (payload && payload.face !== undefined && payload.face !== null && payload.face !== '') {
-    const parsedFace = parseFaceKey(payload.face);
+    const parsedFace = inSpace ? parseSpaceKey(payload.face) : parseFaceKey(payload.face);
     if (!parsedFace) {
       return { ok: false, status: 400, error: 'Invalid face key' };
     }
     faceKeyStr = parsedFace.key;
+  } else if (inSpace) {
+    return { ok: false, status: 400, error: 'Invalid face key' };
   }
 
   let parsed;
+  let space = null;
   try {
     parsed = validateAndDecodeStroke(payload, limits);
+    if (inSpace) {
+      space = readSpacePart(payload.view, parsed, limits);
+      parsed.bytes = space.bytes;
+      parsed.ink = space.ink;
+    }
   } catch (err) {
     return { ok: false, status: err.status || 400, error: err.message };
   }
@@ -208,6 +219,7 @@ export function addStroke(dbCtx, opts) {
       parsed.maxy,
       sheet.id,
     );
+    if (space) saveSpacePart(dbCtx, strokeId, sheet.id, space);
     dbCtx.stmts.addCanvasBytes.run(parsed.bytes, sheet.id);
     dbCtx.stmts.addRootTotals.run(parsed.bytes, 1, root.id);
 
@@ -237,6 +249,7 @@ export function addStroke(dbCtx, opts) {
         q: parsed.q,
         pts: parsed.ptsB64,
         t: nowMs,
+        ...(space ? { view: space.view } : {}),
       },
       bbox: { minx: parsed.minx, maxx: parsed.maxx, miny: parsed.miny, maxy: parsed.maxy },
       canvas: updatedCanvas,
@@ -569,6 +582,7 @@ function restoreStrokesTx(dbCtx, { ids, nowMs, limits }) {
       const row = dbCtx.stmts.getStrokeWithBbox.get(id);
       if (!row || row.removed_at == null) continue;
       const chg = dbCtx.stmts.markStrokeRestored.run(id);
+      if (chg.changes > 0) attachViews(dbCtx, [row], dbCtx.stmts.getCanvasById.get(row.canvas_id).face);
       if (chg.changes > 0) {
         restored.push({
           canvasId: row.canvas_id,

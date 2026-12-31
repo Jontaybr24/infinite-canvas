@@ -20,6 +20,7 @@ src/echoes.js             server-side buried-drawing echo extraction
 src/spatial-index.js      per-sheet TypedArray spatial index (400k-stroke LRU budget), payload LRU, macro cover metadata
 src/spatial-grid.js       extent-tiered 2D spatial hash accelerator for 150k+ stroke canvases
 src/safety.js             authoritative server-side Safe Mode & Hate Symbol classifier + moderator Mark Safe / Mark NSFW overrides
+src/space-strokes.js      3D brush strokes: save, load around a point, sort by viewing direction for Safe Mode
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
@@ -65,6 +66,8 @@ public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
 public/js/nsfw-text.js    whole-word profanity & hate-slur matcher (dashed/dotted aware)
 public/js/nsfw-glyphs.js  7x7 A-Z + handwritten lowercase glyph templates & discriminators
+public/js/space-brush.js  3D brush: paints in the air of the free view; space-layer.js loads the marks, space-paint.js
+                          draws and finds them, roam-hud.js is the free view's bar, pen-pressure.js is shared with input.js
 public/js/input.js        pointer/touch/keys (pointercancel discard + auto-fit < 8 KB)
 public/js/eraser.js       visitor self-eraser (refunds ink) + hit testing
 public/js/eyedropper.js   HiDPI canvas color sampler (key I)
@@ -79,6 +82,7 @@ public/js/net.js          API + SSE            public/js/notices.js  closing/com
 public/js/main.js         live canvas wiring   public/js/gallery.js  gallery previews
 public/js/view.js         past canvas wiring (with Time Scrubber & Safe Mode)
 public/shared/codec.js    stroke encode/decode + ink cost (browser AND server use this one file)
+public/shared/space-math.js   where a 3D stroke sits: its view, plane and depths (browser AND server)
 public/shared/background.js   DONE and tested. Do not change its look or its tests.
 public/shared/brushes/    index.js (list + metadata), one file per brush family
 admin/                    outside public/: master-login.html, mod-login.html, mod-invite.html, login.html (all neon box over
@@ -131,6 +135,7 @@ mod_invites(id INTEGER PK, token_hash UNIQUE, label, created_at, expires_at, use
 posts(id INTEGER PK, kind 'announcement'|'patch', version NULL, title, body, show_on_visit, published_at, archived_at NULL)
 users(id INTEGER PK, username UNIQUE, display_name, password_hash, credit_by_default, created_at)
 user_bookmarks(id INTEGER PK, user_id REFERENCES users(id), label, canvas_id NULL, url, created_at)
+strokes_space(id PK, view JSON, cx, cy, cz, radius) + strokes_space_rt (3D R*Tree): place of a 3D brush stroke
 flag_reviews(id INTEGER PK, root_id, canvas_id, painter_key, stroke_ids, state 'pending'|'approved'|'denied'|'gone',
              created_at, decided_at NULL, decided_by NULL, seen_at NULL)
 app_meta(key PK, value)
@@ -141,6 +146,7 @@ local-neighborhood server-side safety evaluation (`src/safety.js`) that persists
 and broadcasts any retroactive flag changes over SSE (`flags` event).
 
 ### Tiles, level of detail, and authoritative Safe Mode
+`GET /api/canvases/:sheetId/space?x&y&z&dist` gives the 3D brush strokes around a point (at most 1,500).
 `GET /api/canvases/:id/tiles/:z/:x/:y` (z integer -12..12; tile = 512 screen px, 512/2^z world units).
 Returns non-removed strokes whose padded bbox meets the tile and whose `extent * 2^z >= 0.5` px, biggest 3000
 first, then sorted by id, each carrying its timestamp `t`, optional `cover` metadata, and server-authoritative

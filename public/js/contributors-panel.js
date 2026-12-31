@@ -189,7 +189,7 @@ export function createContributorsPanel(drawerEl, bodyEl, opts = {}) {
       jumpBtn.className = 'contrib-jump-btn';
       jumpBtn.textContent = 'View on Canvas';
       jumpBtn.addEventListener('click', () => {
-        if (opts.onJump) opts.onJump({ x: d.x, y: d.y, z: d.z, solid: d.solid, face: d.faceIndex });
+        if (opts.onJump) opts.onJump({ x: d.x, y: d.y, z: d.z, solid: d.solid, face: d.faceIndex, view: d.view, bbox: d.bbox });
       });
 
       meta.append(top, credits, jumpBtn);

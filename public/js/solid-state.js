@@ -21,6 +21,7 @@ const NAMES = { flat: 'Flat', tetrahedron: 'Tetrahedron', cube: 'Cube', octahedr
 export const solidDisplayName = (s) => (Object.prototype.hasOwnProperty.call(NAMES, s) ? NAMES[s] : 'Flat');
 export const formatFaceLabel = (s, fi) => (!s || s === 'flat' ? '' : (!fi ? `${solidDisplayName(s)} · Front` : `${solidDisplayName(s)} · ${fi + 1} of ${faceCount(s)}`));
 export function formatFaceKeyLabel(key) {
+  if (typeof key === 'string' && key.endsWith('-space')) return `${solidDisplayName(key.slice(0, -6))} · In the Air`;
   const p = key ? parseFaceKey(key) : null;
   return p ? formatFaceLabel(p.solid, p.face) : 'Origin';
 }
@@ -60,6 +61,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
   const hasSavedCamera = (s, f) => cameras.has(keyFor(s, f));
   const activeFaceKey = () => (solid === 'flat' ? null : faceKey(solid, faceIndex));
   const sheetIdFor = (s, f) => (rootId == null ? null : (!s || s === 'flat' || !f ? rootId : (sheetMap.get(faceKey(s, f)) ?? null)));
+  const spaceSheetId = () => sheetMap.get(`${solid}-space`) ?? null; // marks of the 3D brush
   const activeSheetId = () => sheetIdFor(solid, faceIndex);
 
   function setSolid(nextSolid, cam, targetFace = 0) {
@@ -87,7 +89,7 @@ export function createSolidState(initial = { solid: 'flat', face: 0 }) {
     get faceIndex() { return faceIndex; },
     setRootCanvas,
     registerSheet(face, id) { if (face && Number.isInteger(id)) sheetMap.set(face, id); },
-    saveCamera, getSavedCamera, hasSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, setSolid, setFace,
+    saveCamera, getSavedCamera, hasSavedCamera, activeFaceKey, activeSheetId, sheetIdFor, spaceSheetId, setSolid, setFace,
     isForActiveSheet(cid) { return cid == null ? true : (activeSheetId() != null && cid === activeSheetId()); },
     getFaceLabel: () => formatFaceLabel(solid, faceIndex),
     getShareSolid: () => (solid === 'flat' ? null : solid),
