@@ -113,6 +113,7 @@
   - Also fixed: a stroke with the brush name `__proto__` got a server error instead of a refusal.
 - v1.3.1 (by Claude Opus 5.6): 3D drawings vanished when the volume was turned to another face away from X, Y = 0, because each face worked out the middle of the volume from its own axes. `middleOf` (`volume-math.js`) is now the same for every face. Marks in the back half are painted after the walls, or a painted wall hid them from some sides. Known: on a side face, moving the canvas moves 3D drawings along the axes of the first face, not with the hand.
 - v1.3.2 (by Claude Opus 5.6): anonymous drawings stay anonymous. In the Contributors list one signed mark put the name on everything from that browser, also on marks made with the name switched off or after signing out; now the signed and the unsigned marks of a browser are two artists that nothing connects. Marks of visitors whose clock is more than a minute slow were all refused; now they are saved (`reason: 'clock'`, `stroke-outbox.js`). The server warns once when it is behind a proxy without `TRUST_PROXY=1`: then all visitors share one daily limit, and only the owner can still draw.
+- v1.3.3 (by Claude Opus 5.6, after a second review of v1.3.2): two more places showed that an anonymous mark and a signed one came from the same browser: the frame around a drawing in Report a Drawing, and the artist numbers in an exported canvas file.
 - v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining

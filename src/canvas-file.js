@@ -42,7 +42,7 @@ export function canvasFileName(canvas) {
 export async function* exportCanvas(dbCtx, root) {
   const { db, stmts } = dbCtx;
   const read = db.prepare(`
-    SELECT s.id, COALESCE(s.painter_key, s.session_id) AS artist, s.brush, s.color, s.opacity, s.width, s.seed,
+    SELECT s.id, COALESCE(s.painter_key, s.session_id) || char(10) || COALESCE(s.author_name, '') AS artist, s.brush, s.color, s.opacity, s.width, s.seed,
            s.ox, s.oy, s.q, s.pts, s.created_at, s.flag, s.flag_reason, s.flag_score, s.flag_override,
            (SELECT dive FROM strokes_dive WHERE id = s.id) AS dive
     FROM strokes s WHERE s.canvas_id = ? AND s.id > ? AND s.removed_at IS NULL ORDER BY s.id LIMIT ${READ_STEP}`);
