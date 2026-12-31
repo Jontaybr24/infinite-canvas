@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { listAllCanvases } from './canvases.js';
 import { hashInviteToken, hashPassword } from './auth.js';
+import { isNameTaken } from './master-init.js';
 import { isReservedName } from './names.js';
 import {
   countBySessionOf,
@@ -239,7 +240,7 @@ export function createModHandler({
         if (!invite || invite.used_at != null || invite.expires_at <= nowMs) {
           return { ok: false, status: 410, error: 'This one-time invite link is invalid, used, or expired.' };
         }
-        if (dbCtx.stmts.getModeratorByUsername.get(username) || dbCtx.stmts.getUserByUsername.get(username)) {
+        if (isNameTaken(dbCtx, username)) {
           return { ok: false, status: 409, error: 'That username is already taken.' };
         }
         const ins = dbCtx.stmts.insertModerator.run(username, pwHash, nowMs);

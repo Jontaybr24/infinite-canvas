@@ -3,6 +3,7 @@
 import { SOLIDS, faceCount } from '../public/shared/solids.js';
 import { hashPassword } from './auth.js';
 import { getRootCanvasById } from './canvases.js';
+import { isNameTaken } from './master-init.js';
 import { displayNameProblem, isReservedName } from './names.js';
 import { readJsonBody, resolveSafeFile, sendJson, serveStaticFile } from './http-utils.js';
 
@@ -77,7 +78,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       auth.recordAuthFailure(ipKey, 'register');
       const pwHash = await hashPassword(password);
       const created = dbCtx.tx(() => {
-        if (dbCtx.stmts.getUserByUsername.get(username) || dbCtx.stmts.getModeratorByUsername.get(username)) {
+        if (isNameTaken(dbCtx, username)) {
           return { ok: false, status: 409, error: 'That username is already taken.' };
         }
         const ins = dbCtx.stmts.insertUser.run(username, displayName, pwHash, signArt ? 1 : 0, nowMs);

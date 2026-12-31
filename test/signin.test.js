@@ -21,18 +21,19 @@ async function site(run) {
       method,
       redirect: 'manual',
       headers: {
-        'content-type': 'application/json', origin,
+        'content-type': body instanceof URLSearchParams ? 'application/x-www-form-urlencoded' : 'application/json', origin,
         'x-forwarded-for': from || `10.0.${ip >> 8}.${ip++ & 255}`, // a fresh network, so lockouts stay out of the way
         ...(cookie ? { cookie } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || body instanceof URLSearchParams ? body : JSON.stringify(body),
     });
     const text = await res.text();
     const cookies = res.headers.getSetCookie().map((c) => c.split(';')[0]);
     let json = null;
     try { json = JSON.parse(text); } catch { /* a page */ }
-    return { status: res.status, json, cookies, cookie: cookies.join('; ') };
+    return { status: res.status, json, text, location: res.headers.get('location'), cookies, cookie: cookies.join('; ') };
   }
+  req.form = (url, fields, opts) => req('POST', url, new URLSearchParams(fields), opts);
   try {
     const master = await req('POST', '/api/auth/login', { username: 'master', password: MASTER });
     const invite = await req('POST', '/master/api/moderators/invite', { label: 'M' }, { cookie: master.cookie });
@@ -146,5 +147,58 @@ test('guessing is stopped, also when many tries arrive at once', async () => {
     assert.equal((await req('POST', '/api/auth/login', { username: 'nora_mod', password: MOD_PASS }, { from })).status, 429);
 
     assert.equal((await req('POST', '/api/auth/login', { username: 'master', password: MASTER }, { origin: 'http://evil.example' })).status, 403);
+  });
+});
+
+test('the owner picks a username once, with the Master Password, and signs in with it from then on', async () => {
+  await site(async ({ req, mod }) => {
+    const init = async (fields, { origin, from } = {}) => req.form('/master/init', fields, { origin, from });
+    const login = (username, password) => req('POST', '/api/auth/login', { username, password });
+    const page = await req('GET', '/master/init');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Master Password/);
+
+    for (const [fields, status] of [
+      [{ username: 'zoe_owner', password: 'wrong' }, 401], [{ username: 'zoe_owner' }, 401], [{ username: 'zoe_owner', password: '😀' }, 401],
+      [{ username: '😀', password: MASTER }, 400], [{ username: 'mаster', password: MASTER }, 400], [{ username: '', password: MASTER }, 400],
+      [{ username: 'pat_draws', password: MASTER }, 409], [{ username: 'NORA_mod', password: MASTER }, 409],
+    ]) {
+      const r = await init(fields);
+      assert.equal(r.status, status, JSON.stringify(fields));
+      assert.deepEqual(r.cookies, []);
+    }
+    assert.doesNotMatch((await init({ username: '"><script>', password: 'x' })).text, /"><script>/);
+    assert.equal((await init({ username: 'zoe_owner', password: MASTER }, { origin: 'http://evil.example' })).status, 403);
+    for (let i = 0; i < 5; i++) await init({ username: 'zoe_owner', password: `no-${i}` }, { from: '192.0.2.9' });
+    assert.equal((await init({ username: 'zoe_owner', password: MASTER }, { from: '192.0.2.9' })).status, 429);
+    assert.equal((await login('master', MASTER)).status, 200, 'the old name works until a new one is chosen');
+
+    const both = await Promise.all([init({ username: 'Zoe_Owner', password: MASTER }), init({ username: 'second', password: MASTER })]);
+    assert.deepEqual(both.map((r) => r.location).sort(), ['/login', '/master'], 'only one of two wins');
+    const winner = both.find((r) => r.location === '/master');
+    const name = winner === both[0] ? 'zoe_owner' : 'second';
+    assert.equal((await req('GET', '/master/api/overview', undefined, { cookie: winner.cookie })).status, 200);
+    assert.equal((await req('GET', '/api/me', undefined, { cookie: winner.cookie })).json.staff.name, name);
+
+    assert.equal((await req('GET', '/master/init')).location, '/login', 'the page is gone');
+    assert.equal((await init({ username: 'thief', password: MASTER })).location, '/login');
+    assert.equal((await login('thief', MASTER)).status, 401);
+    assert.equal((await login('master', MASTER)).status, 401);
+    assert.equal((await login('😀', MASTER)).status, 401);
+    assert.equal((await login(name, MOD_PASS)).status, 401);
+    const back = await login(name.toUpperCase(), MASTER);
+    assert.deepEqual([back.status, back.json.home], [200, '/master']);
+    assert.equal((await req('POST', '/master/login', { password: MASTER })).status, 401, 'the password alone is no longer enough');
+    assert.equal((await req('POST', '/master/login', { username: name, password: MASTER })).status, 200);
+    assert.equal((await req('POST', '/api/auth/register', { username: name, password: USER_PASS })).status, 409);
+    assert.equal((await req('GET', '/master/api/overview', undefined, { cookie: mod.cookie })).status, 404);
+
+    // Too many tries look the same for the owner's name as for any other, so nobody can find it that way
+    for (const [i, who] of [name, 'nobody_here'].entries()) {
+      const from = `192.0.2.${20 + i}`;
+      const seen = [];
+      for (let k = 0; k < 6; k++) seen.push((await req('POST', '/api/auth/login', { username: who, password: 'no' }, { from })).status);
+      assert.deepEqual(seen, [401, 401, 401, 401, 401, 429], who);
+    }
   });
 });

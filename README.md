@@ -28,7 +28,9 @@ Run the test suite:
 npm test
 ```
 
-Open `http://localhost:3000/` for the live canvas, `/gallery` for completed canvases & contributor attribution, `/whats-new` for user-facing patch notes, `/login` for optional accounts & bookmarks, `/master/login` to manage canvases/moderators/posts, and `/mod/login` for moderators.
+Open `http://localhost:3000/` for the live canvas, `/gallery` for completed canvases & contributor attribution, `/whats-new` for user-facing patch notes, and `/login` to sign in (artists, moderators and the owner).
+
+**First sign-in as the owner:** open `/master/init` once, choose your username and enter `MASTER_PASSWORD`. From then on sign in at `/login`; the page opens only once. Until then the username is `master`. Forgot the username? Run `node scripts/forget-master-name.js` and open `/master/init` again.
 
 ### Install as a Web App (PWA)
 

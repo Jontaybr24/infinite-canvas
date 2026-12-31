@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Choose Your Username — Infinite Canvas</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/auth.css">
+</head>
+<body class="auth-page">
+  <canvas id="infinity-bg" class="infinity-track" aria-hidden="true"></canvas>
+  <main class="auth-card">
+    <header class="auth-head">
+      <img src="/logo.svg" alt="" width="40" height="40">
+      <h1>Choose Your Username</h1>
+    </header>
+    <p class="auth-note">This works once. After that you sign in with this username and the Master Password, on the same page as everybody else.</p>
+    <p class="auth-error" role="alert">__ERROR__</p>
+    <form method="post" action="/master/init">
+      <label for="init-user">Username</label>
+      <input id="init-user" name="username" type="text" value="__NAME__" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" pattern="[A-Za-z0-9_\-]{3,32}" minlength="3" maxlength="32" aria-describedby="init-user-hint" required autofocus>
+      <p id="init-user-hint" class="auth-hint">3 to 32 letters, numbers, - or _</p>
+      <label for="init-pw">Master Password</label>
+      <input id="init-pw" name="password" type="password" autocomplete="current-password" required>
+      <button class="auth-btn" type="submit">Save and Sign In</button>
+    </form>
+  </main>
+  <script type="module" src="/js/ascii-infinity.js"></script>
+</body>
+</html>

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { chosenMasterName, masterName } from './master-init.js';
 import { plainName } from './names.js';
 
 const scrypt = promisify(crypto.scrypt); // off the main thread: hashing takes tens of milliseconds
@@ -282,17 +283,30 @@ export function createAuth(config, nowFn) {
 
   const lockedAnswer = (lock) => ({ ok: false, status: 429, error: 'Too many attempts', retryAfter: lock.retryAfter });
 
-  function attemptMasterLogin(req, res, password, ipKey) {
+  const isMasterPassword = (password) => masterEnabled && typeof password === 'string'
+    && crypto.timingSafeEqual(sha256(password), masterDigest);
+
+  function checkMasterPassword(password, ipKey) {
     if (!masterEnabled) return { ok: false, status: 404, error: 'Not found' };
     const lock = checkAuthLockout(ipKey, 'master');
     if (lock.locked) return lockedAnswer(lock);
-    const match = typeof password === 'string' && crypto.timingSafeEqual(sha256(password), masterDigest);
-    if (!match) {
+    if (!isMasterPassword(password)) {
       recordAuthFailure(ipKey, 'master');
       return { ok: false, status: 401, error: 'Wrong password' };
     }
-
     forgiveTries(ipKey, 'master', '');
+    return { ok: true };
+  }
+
+  // Password alone, until the owner has chosen a name; then the name is needed here as well.
+  function attemptMasterLogin(req, res, password, ipKey, username, dbCtx) {
+    const chosen = dbCtx ? chosenMasterName(dbCtx) : null;
+    const result = checkMasterPassword(chosen && plainName(username) !== chosen ? null : password, ipKey);
+    if (result.ok) createMasterSession(req, res);
+    return result;
+  }
+
+  function createMasterSession(req, res) {
     const nowMs = nowFn();
     const token = crypto.randomBytes(32).toString('hex');
     const maxAgeSec = Math.floor(config.limits.MASTER_COOKIE_MS / 1000);
@@ -303,16 +317,23 @@ export function createAuth(config, nowFn) {
       res,
       `master=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${secure}`,
     );
-    return { ok: true };
   }
 
-  // Name and password against the moderators and/or the artists. Tries count before the slow check
+  // Name and password against the owner, the moderators and/or the artists. Tries count before the slow check
   // runs, so sending many at once gives no extra ones.
   async function attemptAccountLogin(req, res, username, password, ipKey, dbCtx, kinds) {
     const lock = checkAuthLockout(ipKey, 'account');
     if (lock.locked) return lockedAnswer(lock);
     const name = plainName(username);
     recordAuthFailure(ipKey, 'account', name || '');
+    if (name && kinds.includes('master') && name === masterName(dbCtx)) {
+      // The slow check runs here too, so neither time nor lockouts tell which name is the owner's
+      await verifyPassword(password, NOBODY);
+      if (!isMasterPassword(password)) return { ok: false, status: 401, error: 'Wrong name or password' };
+      forgiveTries(ipKey, 'account', name);
+      createMasterSession(req, res);
+      return { ok: true, kind: 'master' };
+    }
     const candidates = [];
     if (name && kinds.includes('mod')) {
       const row = dbCtx.stmts.getModeratorByUsername.get(name);
@@ -338,12 +359,7 @@ export function createAuth(config, nowFn) {
 
   // The one sign-in page. Staff access opens only for an exact plain name together with its password.
   async function signIn(req, res, username, password, ipKey, dbCtx) {
-    if (masterEnabled && plainName(username) === 'master') {
-      const result = attemptMasterLogin(req, res, password, ipKey);
-      if (result.ok) return { ok: true, kind: 'master' };
-      return result.status === 401 ? { ...result, error: 'Wrong name or password' } : result;
-    }
-    return attemptAccountLogin(req, res, username, password, ipKey, dbCtx, masterEnabled ? ['mod', 'user'] : ['user']);
+    return attemptAccountLogin(req, res, username, password, ipKey, dbCtx, masterEnabled ? ['master', 'mod', 'user'] : ['user']);
   }
 
   function logoutMaster(req, res) {
@@ -476,7 +492,7 @@ export function createAuth(config, nowFn) {
 
   // Name and dashboard of the signed-in owner or moderator, for the menus of the public pages
   function getStaff(req, dbCtx) {
-    if (isMaster(req)) return { name: 'Master', home: '/master' };
+    if (isMaster(req)) return { name: chosenMasterName(dbCtx) || 'Master', home: '/master' };
     const mod = masterEnabled ? getModerator(req, dbCtx) : null;
     return mod ? { name: mod.username, home: '/mod' } : null;
   }
@@ -490,6 +506,8 @@ export function createAuth(config, nowFn) {
     getOrCreatePainterKey,
     isMaster,
     attemptMasterLogin,
+    checkMasterPassword,
+    createMasterSession,
     attemptAccountLogin,
     signIn,
     getStaff,

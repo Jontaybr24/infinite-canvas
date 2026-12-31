@@ -14,6 +14,7 @@ import {
   removeStrokes,
   restoreStrokes,
 } from './strokes.js';
+import { createMasterInit } from './master-init.js';
 import { archivePost, createPost, listPublicPosts } from './posts.js';
 import {
   readJsonBody,
@@ -54,6 +55,7 @@ export function createAdminHandler({
   maybeCheckSchedule,
 }) {
   const limits = config.limits;
+  const masterInit = createMasterInit({ dbCtx, config, auth, adminDir });
 
   function servePortalHtml(req, res, filename, prefix) {
     const f = resolveSafeFile(adminDir, filename);
@@ -77,23 +79,29 @@ export function createAdminHandler({
     // Everybody signs in at one address
     if (sub === '/login' && (method === 'GET' || method === 'HEAD')) { redirect(res, '/login'); return; }
 
+    if (pathname === '/master/init') { await masterInit(req, res); return; }
+
     if (sub === '/login' && method === 'POST') {
       if (!auth.checkSameOrigin(req)) {
         sendJson(req, res, 403, { error: 'Origin mismatch' });
         return;
       }
       const ct = String(req.headers['content-type'] || '').toLowerCase();
+      let username;
       let password;
       const isForm = ct.startsWith('application/x-www-form-urlencoded');
       if (isForm) {
         const raw = await readRawBody(req, limits.BODY_MAX_BYTES);
-        password = new URLSearchParams(raw).get('password') ?? '';
+        const form = new URLSearchParams(raw);
+        username = form.get('username');
+        password = form.get('password') ?? '';
       } else {
         const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
+        username = body?.username;
         password = body?.password;
       }
       const ipKey = auth.getIpKey(req);
-      const result = auth.attemptMasterLogin(req, res, password, ipKey);
+      const result = auth.attemptMasterLogin(req, res, password, ipKey, username, dbCtx);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);
