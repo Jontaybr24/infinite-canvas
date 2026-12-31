@@ -178,8 +178,7 @@ export function createRateLimiter(limits) {
   return {
     consume(sessionId, ipKey, nowMs) {
       prune(nowMs);
-      const sCheck = checkOne(`s:${sessionId}`, limits.RATE_PER_SEC, limits.RATE_BURST, nowMs);
-      if (!sCheck.ok) return { ok: false, reason: 'rate', retryAfter: sCheck.retryAfter };
+      // The network first: once it has had its share, visitors without a cookie leave nothing behind here
       const mult = limits.IP_MULTIPLIER;
       const ipCheck = checkOne(
         `i:${ipKey}`,
@@ -188,10 +187,13 @@ export function createRateLimiter(limits) {
         nowMs,
       );
       if (!ipCheck.ok) return { ok: false, reason: 'rate', retryAfter: ipCheck.retryAfter };
+      const sCheck = checkOne(`s:${sessionId}`, limits.RATE_PER_SEC, limits.RATE_BURST, nowMs);
+      if (!sCheck.ok) return { ok: false, reason: 'rate', retryAfter: sCheck.retryAfter };
       sCheck.bucket.tokens -= 1;
       ipCheck.bucket.tokens -= 1;
       return { ok: true };
     },
+    size: () => buckets.size,
     clear() {
       buckets.clear();
     },
