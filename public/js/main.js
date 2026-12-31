@@ -836,6 +836,9 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
         };
       },
       onJumpBookmark: jumpToSpot,
+      onReport: () => import('./report-mode.js').then((m) => m.startReportMode({
+        stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo: jumpToSpot, hold: (on) => input.setHandMode(on),
+      })).catch(() => showToast('No connection. Please try again.')),
     });
     hiddenNotice = createHiddenNotice(noticesWrap, {
       getCanvasId: () => (currentCanvas ? currentCanvas.id : 0),

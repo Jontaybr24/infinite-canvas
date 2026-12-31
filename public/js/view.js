@@ -97,6 +97,8 @@ if (visitGate) {
     onJumpBookmark(bm) {
       jumpTo({ x: bm.x, y: bm.y, z: bm.z, solid: bm.solid, face: bm.face });
     },
+    onReport: () => import('./report-mode.js')
+      .then((m) => m.startReportMode({ stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo })).catch(() => {}),
   });
 }
 

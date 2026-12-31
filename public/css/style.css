@@ -2031,3 +2031,37 @@ body:has(.account-link.has-unread) .account-corner-btn::after,
   color: inherit; font-size: 15px; line-height: 1;
 }
 .account-empty { margin: 2px 0; font-size: 12px; opacity: 0.68; }
+
+/* === Report a Drawing (js/report-mode.js) === */
+button.account-link { grid-column: 1 / -1; appearance: none; color: inherit; font-family: inherit; cursor: pointer; }
+body.reporting .toolbar-wrap, body.reporting .time-bar-wrap, body.reporting .space-hud { visibility: hidden; pointer-events: none; }
+body.reporting .toolbar-wrap *, body.reporting .time-bar-wrap *, body.reporting .space-hud * { visibility: hidden; pointer-events: none; }
+body.reporting .stage { cursor: pointer !important; }
+.report-frame {
+  position: fixed; left: 0; top: 0; z-index: 24; pointer-events: none; border-radius: 14px;
+  border: 2.5px dashed #0284c7; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+.report-dock {
+  position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 43;
+  width: max-content; max-width: min(560px, calc(100vw - 16px)); max-height: calc(100dvh - 80px); overflow-y: auto;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
+  margin: 0; padding: 8px 8px 8px 16px; border-radius: 22px; font-size: 14px;
+}
+.report-dock.done { bottom: calc(var(--hud-bottom-h, 72px) + 10px); padding: 14px 18px; }
+.report-hint { margin: 0; font-weight: 600; }
+.report-details { flex: 1 1 100%; order: 1; display: flex; flex-direction: column; gap: 8px; padding-right: 8px; }
+.report-buttons { display: flex; gap: 6px; order: 2; margin-left: auto; }
+.report-reasons { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.report-legend { padding: 0 0 6px; font-size: 13px; opacity: 0.8; }
+.report-reason { position: relative; cursor: pointer; }
+.report-radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.report-reason span, .report-btn {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.4); background: rgba(148, 163, 184, 0.1); font-size: 13px; font-weight: 600;
+}
+.report-btn { appearance: none; color: inherit; font-family: inherit; cursor: pointer; }
+.report-radio:checked + span, .report-btn.primary { border-color: var(--cyan-strong); background: rgba(14, 165, 233, 0.24); }
+.report-btn:disabled { opacity: 0.4; cursor: default; }
+.report-radio:focus-visible + span, .report-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.report-note { flex: none; min-height: 44px; font-size: 16px; }
+/* === end of Report a Drawing === */
