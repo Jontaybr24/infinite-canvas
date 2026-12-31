@@ -144,3 +144,18 @@ test('the outermost layer of a sheet: read at the start, followed live, and hidd
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a drawing that a bigger one was painted over stays below it, and one on top of it stays its own body', () => {
+  const face = getShape('cube').faces[0];
+  const sky = (w) => ({ ...item([[-900, -40], [900, 40]]), w });
+  const names = (items) => sortIntoSheets(items, face, 400).map((s) => s.items.map((i) => items.indexOf(i)));
+  const small = { ...square(50), w: 4 };
+  assert.deepEqual(names([small, sky(300)]), [[0, 1]], 'below: together, in the order they were painted');
+  assert.deepEqual(names([sky(300), small]), [[1], [0]]);
+  assert.deepEqual(names([small, sky(0)]), [[0], [1]], 'see-through paint hides nothing');
+  const aside = { ...item([[100, 300], [160, 300], [160, 340]]), w: 4 };
+  assert.deepEqual(names([aside, sky(300)]), [[0], [1]], 'only where the paint really is');
+  // Between two bodies of different zoom levels too
+  const card = { ...item([[-200, 0], [200, 0]], 3), w: 400 };
+  assert.deepEqual(names([small, card]), [[0, 1]]);
+});

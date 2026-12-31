@@ -4,6 +4,7 @@
 
 import { getShape } from '../shared/space-layout.js';
 import { sortIntoSheets } from '../shared/volume-math.js';
+import { paintOrder } from './depth-echoes.js';
 import { decodeFaceStroke } from './face-textures.js';
 import { fetchFaceBatch } from './net.js';
 import { decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
@@ -102,12 +103,13 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
     const { half } = set;
     const box = face.poly.reduce((b, [u, v]) => [Math.min(b[0], u), Math.max(b[1], u), Math.min(b[2], v), Math.max(b[3], v)], [0, 0, 0, 0]).map((v) => Math.max(-set.crop, Math.min(set.crop, v * half * SPARE)));
     const items = [];
-    for (const s of set.data.strokes) {
-      if (hidden(s)) continue;
+    const tileZ = Math.max(-12, Math.min(12, Math.floor(set.z + 0.62))); // as the tiles of the flat canvas
+    // Huge strokes make room for the finer art below them here too
+    for (const s of paintOrder(set.data.strokes.filter((k) => !hidden(k)), tileZ)) {
       const b = s._bbox;
       const rel = { minx: b.minx - set.x, maxx: b.maxx - set.x, miny: b.miny - set.y, maxy: b.maxy - set.y };
       if (rel.maxx < box[0] || rel.minx > box[1] || rel.maxy < box[2] || rel.miny > box[3]) continue;
-      items.push({ s, box: rel, z: -3 - Math.log2(s.q), pts: outlineOf(s, set.x, set.y) }); // q = 1 / (8 * zoom)
+      items.push({ s, box: rel, z: -3 - Math.log2(s.q), pts: outlineOf(s, set.x, set.y), w: (s.opacity ?? 1) > 0.6 ? s.width : 0 }); // q = 1 / (8 * zoom)
     }
     // What reaches a bit past the walls keeps its own sheet, so nothing jumps when the view moves out.
     set.sheets = sortIntoSheets(items, face, half * 1.6, set.most).map(({ reach, items: list }) => {

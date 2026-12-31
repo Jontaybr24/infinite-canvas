@@ -40,6 +40,7 @@ export function decodeFaceStroke(raw) {
     q: raw.q,
     t: raw.t ?? null,
     f: raw.f || 0,
+    cover: raw.cover,
     _relPts: dec.relPts,
     _ptCount: dec.count,
     _bbox: { minx, maxx, miny, maxy, extent: Math.max(maxx - minx, maxy - miny) },

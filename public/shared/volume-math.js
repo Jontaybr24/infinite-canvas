@@ -55,9 +55,24 @@ export function groupDrawings(items, use = items.map((_, i) => i)) {
   return [...groups.values()];
 }
 
+// Is the middle of `a` under the paint of `b`? `w` is the width of an opaque stroke, or 0.
+function covered(a, b) {
+  const x = (a.box.minx + a.box.maxx) / 2, y = (a.box.miny + a.box.maxy) / 2;
+  if (x < b.box.minx || x > b.box.maxx || y < b.box.miny || y > b.box.maxy) return false;
+  const far = (b.w / 2) ** 2;
+  const { pts } = b;
+  for (let i = 0; i < pts.length; i += 2) {
+    const j = Math.min(i + 2, pts.length - 2);
+    const dx = pts[j] - pts[i], dy = pts[j + 1] - pts[i + 1];
+    const t = Math.max(0, Math.min(1, ((x - pts[i]) * dx + (y - pts[i + 1]) * dy) / (dx * dx + dy * dy || 1)));
+    if ((pts[i] + dx * t - x) ** 2 + (pts[i + 1] + dy * t - y) ** 2 <= far) return true;
+  }
+  return false;
+}
+
 /**
  * Sorts the strokes of one face into sheets of glass, a drawing always in one piece. `items` also have
- * `pts` = [x0, y0, x1, y1, ...] seen from the middle of the window. Returns [{ reach, items }], the wall
+ * `pts` = [x0, y0, x1, y1, ...] seen from the middle of the window and the width `w`. Returns [{ reach, items }], the wall
  * (reach = Infinity, everything that reaches as far as `wall`) last, at most `most` sheets.
  */
 export function sortIntoSheets(items, face, wall, most = 4) {
@@ -72,6 +87,25 @@ export function sortIntoSheets(items, face, wall, most = 4) {
   for (let i = 0; i < items.length; i++) if (reach[i] < wall) near.push(i);
   const inner = groupDrawings(items, near).map((list) => ({ list, reach: list.reduce((r, i) => Math.max(r, reach[i]), 0) }));
   inner.sort((a, b) => a.reach - b.reach);
+  // Smaller drawings lie on top of bigger ones. One that was painted over by a bigger one has to stay below it.
+  const wallOf = { reach: Infinity, list: [] };
+  const home = new Array(items.length).fill(wallOf);
+  for (const g of inner) for (const i of g.list) home[i] = g;
+  const wide = [];
+  for (let j = 0; j < items.length; j++) if (items[j].w > 0) wide.push(j);
+  for (let k = inner.length - 1; k >= 0; k--) {
+    const g = inner[k];
+    let to = g;
+    for (const i of g.list) {
+      for (let m = wide.length - 1; m >= 0 && wide[m] > i; m--) {
+        if (home[wide[m]].reach > to.reach && covered(items[i], items[wide[m]])) to = home[wide[m]];
+      }
+      if (to === wallOf) break;
+    }
+    if (to === g) continue;
+    for (const i of g.list) { to.list.push(i); home[i] = to; }
+    inner.splice(k, 1);
+  }
   // Too many depths: drawings of nearly the same size share a sheet
   while (inner.length > most - 1) {
     let at = 0;
@@ -85,7 +119,7 @@ export function sortIntoSheets(items, face, wall, most = 4) {
   }
   const sheets = inner.map((g) => ({ reach: g.reach, items: g.list.sort((a, b) => a - b).map((i) => items[i]) }));
   const outer = [];
-  for (let i = 0; i < items.length; i++) if (reach[i] >= wall) outer.push(items[i]);
+  for (let i = 0; i < items.length; i++) if (home[i] === wallOf) outer.push(items[i]);
   if (outer.length > 0) sheets.push({ reach: Infinity, items: outer });
   return sheets;
 }
