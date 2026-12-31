@@ -12,6 +12,10 @@ export const Z_SLICE_OCTAVES = 0.18; // smallest width step between Z-axis slice
 export const Z_SLICE_MIN_MS = 260;
 const Z_DIVE_RATE_OCTAVES_PER_SEC = 1.1;
 
+// Two fingers on a trackpad move the canvas; they give small steps or sideways ones. A mouse wheel zooms.
+export const isTrackpadPan = (e) => !e.ctrlKey && e.deltaMode === 0
+  && (Math.abs(e.deltaX) > 0 || (Math.abs(e.deltaY) < 40 && Math.abs(e.deltaY) !== 0 && !Number.isInteger(e.deltaY / 100)));
+
 export function shouldSliceZStroke(startZoom, curZoom, elapsedMs, stepOctaves = Z_SLICE_OCTAVES, minMs = Z_SLICE_MIN_MS) {
   if (!(startZoom > 0) || !(curZoom > 0)) return false;
   if (elapsedMs < minMs) return false;
@@ -484,17 +488,13 @@ export function createInput(canvasEl, camera, renderer, opts) {
     const sy = e.clientY - rect.top;
     const { vw, vh } = renderer.size;
 
-    // Trackpad pinch sets ctrlKey; trackpad pan has smooth pixel deltas or horizontal delta.
-    const isTrackpadPan = !e.ctrlKey && e.deltaMode === 0
-      && (Math.abs(e.deltaX) > 0 || (Math.abs(e.deltaY) < 40 && Math.abs(e.deltaY) !== 0 && !Number.isInteger(e.deltaY / 100)));
-
-    if (isTrackpadPan) {
+    if (isTrackpadPan(e)) {
       camera.panByScreen(-e.deltaX, -e.deltaY);
       renderer.scheduleDraw(true);
       updateCursor();
       if (opts.onCameraChange) opts.onCameraChange();
     } else if (e.ctrlKey) {
-      // Trackpad pinch: 1:1 instant response
+      // Trackpad pinch sets ctrlKey: 1:1 instant response
       const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
       if (leftByZoomingOut(Math.exp(-dy * 0.01))) return;
       camera.zoomAtScreen(Math.exp(-dy * 0.01), sx, sy, vw, vh);

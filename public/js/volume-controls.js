@@ -2,6 +2,8 @@
 // around, the wheel zooms, a click on a wall goes into that canvas. With the 3D brush on, one finger or the
 // left button paints, and two fingers turn.
 
+import { isTrackpadPan } from './input.js';
+
 const CLICK_PX = 6;
 const TURN_PX = 260; // so far a drag goes for one radian
 const ARROWS = { arrowleft: [0, 1, 0], arrowright: [0, -1, 0], arrowup: [1, 0, 0], arrowdown: [-1, 0, 0] };
@@ -17,6 +19,11 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     return { sx: e.clientX - r.left, sy: e.clientY - r.top };
   };
   const brushOn = () => { const b = getBrush(); return b && b.on ? b : null; };
+  const strokeGoesOn = () => Boolean(brushOn() && getBrush().painting); // turning or zooming would tear the line
+  function startPinch() {
+    const [a, b] = [...pts.values()];
+    pinch = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+  }
 
   function onDown(e) {
     if (!view.isOn || e.target !== stageEl) return;
@@ -31,8 +38,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     if (pts.size === 2) {
       if (drag && drag.kind === 'paint') getBrush().cancel();
       drag = null;
-      const [a, b] = [...pts.values()];
-      pinch = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+      startPinch();
       return;
     }
     if (pts.size > 2) return;
@@ -90,7 +96,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
 
   function onUp(e) {
     if (!pts.delete(e.pointerId) || !view.isOn) { pinch = null; drag = null; return; }
-    if (pinch) { if (pts.size < 2) pinch = null; return; }
+    if (pinch) { if (pts.size < 2) pinch = null; else startPinch(); return; } // of three fingers another two may be left
     const d = drag;
     drag = null;
     if (!d) return;
@@ -115,12 +121,12 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     const step = e.deltaY * unit;
     const brush = brushOn();
     if (brush && brush.wheel(step)) return;
-    if (!e.ctrlKey && e.deltaMode === 0 && Math.abs(e.deltaX) > 0) { view.pan(-e.deltaX, -e.deltaY); return; } // trackpad
+    if (isTrackpadPan(e)) { view.pan(-e.deltaX, -e.deltaY); return; }
     view.zoom(Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0018)), sx, sy, e.ctrlKey);
   }
 
   function step(dir) {
-    if (!view.isFree) return;
+    if (!view.isFree || strokeGoesOn()) return;
     const n = view.faceCount();
     view.show((view.face + dir + n) % n);
   }
@@ -137,6 +143,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     else if (k === 'o') onAllShapes();
     else if (k === 't') view.land();
     else if (k === 'b' && onToggleBrush) onToggleBrush();
+    else if (strokeGoesOn() && (ARROWS[k] || k === '+' || k === '=' || k === '-')) { /* not now */ }
     else if (ARROWS[k]) { view.rotate(ARROWS[k].map((v, i) => (i === 1 ? -v : v)), 0.26); view.release(); }
     else if (!painting && k === '[') step(-1);
     else if (!painting && k === ']') step(1);

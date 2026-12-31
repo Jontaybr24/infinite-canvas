@@ -49,6 +49,7 @@ export function insideOf(m, name, mid, unit) {
   const key = `${name}|${mid.join()}|${unit}`;
   if (m.cutKey !== key) {
     m.cutKey = key;
+    m.cut = null; // the copy below must not hold on to the one before
     const cut = cutToShape(name, m.p3.map((v, i) => v - mid[i % 3]), m.p, unit);
     m.cut = cut ? { ...m, p3: cut.xyz.map((v, i) => v + mid[i % 3]), p: cut.p, starts: cut.starts, count: cut.p.length } : m;
   }
@@ -170,11 +171,11 @@ export function createSpaceLayer({ sheetId, onChange }) {
       try { marks.push(decodeMark({ ...raw, id: localId })); } catch { return; }
       changed();
     },
-    confirmOptimistic(localId, saved) {
+    confirmOptimistic(localId, saved, sid = sheetId()) {
       const mine = marks.find((m) => m.id === localId);
-      if (!mine) { if (live) { add(saved); changed(); } return; }
+      if (!mine) { if (live && sid === sheetId()) { add(saved); changed(); } return; }
       if (marks.some((m) => m.id === saved.id)) marks = marks.filter((m) => m !== mine);
-      else { mine.id = saved.id; mine.t = saved.t ?? null; mine.f = saved.f || 0; }
+      else { mine.id = saved.id; mine.t = saved.t ?? null; mine.f = saved.f || 0; mine.cutKey = ''; }
       changed();
     },
     rejectOptimistic(localId) {

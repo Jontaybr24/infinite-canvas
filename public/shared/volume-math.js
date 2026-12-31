@@ -19,17 +19,23 @@ export function volumeSize(name, vw, vh, open, room = vh) {
   return { wall: shut * (free / shut) ** open, lens: fit ** open };
 }
 
+// The edges of a face as [a, b]: a * x + b * y is 1 on the edge. Asked for every point of every stroke.
+const edges = new WeakMap();
+function edgesOf(face) {
+  if (!edges.has(face)) {
+    edges.set(face, face.poly.map(([ax, ay], i) => {
+      const [bx, by] = face.poly[(i + 1) % face.poly.length];
+      const k = (by - ay) * ax + (ax - bx) * ay; // negative when the corners run the other way round
+      return [(by - ay) / k, (ax - bx) / k];
+    }));
+  }
+  return edges.get(face);
+}
+
 // How big the copy of a face is whose edge goes through (x, y), in the unit of x and y.
 export function reachOf(face, x, y) {
   let most = 0;
-  for (let i = 0; i < face.poly.length; i++) {
-    const [ax, ay] = face.poly[i];
-    const [bx, by] = face.poly[(i + 1) % face.poly.length];
-    const len = Math.hypot(bx - ax, by - ay);
-    const nx = (by - ay) / len, ny = (ax - bx) / len;
-    const edge = nx * ax + ny * ay; // negative when the corners run the other way round
-    most = Math.max(most, (nx * x + ny * y) / edge);
-  }
+  for (const [a, b] of edgesOf(face)) { const r = a * x + b * y; if (r > most) most = r; }
   return most;
 }
 
@@ -55,10 +61,8 @@ export function groupDrawings(items, use = items.map((_, i) => i)) {
   return [...groups.values()];
 }
 
-// Is the middle of `a` under the paint of `b`? `w` is the width of an opaque stroke, or 0.
-function covered(a, b) {
-  const x = (a.box.minx + a.box.maxx) / 2, y = (a.box.miny + a.box.maxy) / 2;
-  if (x < b.box.minx || x > b.box.maxx || y < b.box.miny || y > b.box.maxy) return false;
+// Is (x, y) under the paint of `b`? `w` is the width of an opaque stroke, or 0.
+function covered(x, y, b) {
   const far = (b.w / 2) ** 2;
   const { pts } = b;
   for (let i = 0; i < pts.length; i += 2) {
@@ -70,18 +74,21 @@ function covered(a, b) {
   return false;
 }
 
+// How far out a line [x0, y0, x1, y1, ...] goes, looked at in at most about 64 points
+export function outerReach(face, pts) {
+  let r = 0;
+  const step = Math.max(2, Math.floor(pts.length / 128) * 2);
+  for (let i = 0; i < pts.length; i += step) r = Math.max(r, reachOf(face, pts[i], pts[i + 1]));
+  return Math.max(r, reachOf(face, pts[pts.length - 2], pts[pts.length - 1]));
+}
+
 /**
  * Sorts the strokes of one face into sheets of glass, a drawing always in one piece. `items` also have
- * `pts` = [x0, y0, x1, y1, ...] seen from the middle of the window and the width `w`. Returns [{ reach, items }], the wall
+ * `pts` = [x0, y0, x1, y1, ...] seen from the middle of the window, the width `w`, and `reach` if it is known. Returns [{ reach, items }], the wall
  * (reach = Infinity, everything that reaches as far as `wall`) last, at most `most` sheets.
  */
 export function sortIntoSheets(items, face, wall, most = 4) {
-  const reach = items.map(({ pts }) => {
-    let r = 0;
-    const step = Math.max(2, Math.floor(pts.length / 128) * 2);
-    for (let i = 0; i < pts.length; i += step) r = Math.max(r, reachOf(face, pts[i], pts[i + 1]));
-    return Math.max(r, reachOf(face, pts[pts.length - 2], pts[pts.length - 1]));
-  });
+  const reach = items.map((it) => it.reach ?? outerReach(face, it.pts));
   // What reaches the wall by itself needs no company
   const near = [];
   for (let i = 0; i < items.length; i++) if (reach[i] < wall) near.push(i);
@@ -93,12 +100,18 @@ export function sortIntoSheets(items, face, wall, most = 4) {
   for (const g of inner) for (const i of g.list) home[i] = g;
   const wide = [];
   for (let j = 0; j < items.length; j++) if (items[j].w > 0) wide.push(j);
+  const boxes = new Float64Array(wide.length * 4); // looked at for every pair, so close together in memory
+  wide.forEach((j, m) => { const b = items[j].box; boxes.set([b.minx, b.maxx, b.miny, b.maxy], m * 4); });
   for (let k = inner.length - 1; k >= 0; k--) {
     const g = inner[k];
     let to = g;
     for (const i of g.list) {
+      const { box } = items[i];
+      const x = (box.minx + box.maxx) / 2, y = (box.miny + box.maxy) / 2;
       for (let m = wide.length - 1; m >= 0 && wide[m] > i; m--) {
-        if (home[wide[m]].reach > to.reach && covered(items[i], items[wide[m]])) to = home[wide[m]];
+        const b = m * 4;
+        if (x < boxes[b] || x > boxes[b + 1] || y < boxes[b + 2] || y > boxes[b + 3]) continue;
+        if (home[wide[m]].reach > to.reach && covered(x, y, items[wide[m]])) to = home[wide[m]];
       }
       if (to === wallOf) break;
     }
