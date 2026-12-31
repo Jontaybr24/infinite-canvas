@@ -76,10 +76,14 @@ export function findEchoes({ ids, q, minx, maxx, miny, maxy, flag }, vis, hid, t
     }
   }
 
+  // Cells are numbered from the tile's corner, so one plain number can name them
+  const cellX = Math.floor((baseX ?? 0) / cellSize);
+  const cellY = Math.floor((baseY ?? 0) / cellSize);
+
   function addCandidate(i, buried, macroDrawZ) {
     const cx = (minx[i] + maxx[i]) * 0.5;
     const cy = (miny[i] + maxy[i]) * 0.5;
-    const key = `${Math.floor(cx / cellSize)}:${Math.floor(cy / cellSize)}`;
+    const key = (Math.floor(cx / cellSize) - cellX) * 0x2000000 + (Math.floor(cy / cellSize) - cellY);
     const drawZ = Math.log2(drawZoomFromQ(q[i]));
     const desiredZ = Math.max(tileZ + 2, Math.min(10, Math.round(drawZ)));
     let b = buckets.get(key);

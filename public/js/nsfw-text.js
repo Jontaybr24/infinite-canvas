@@ -131,7 +131,7 @@ function strokesTouchForGlyph(a, b) {
   return true;
 }
 
-function groupGlyphs(feats) {
+function groupGlyphs(feats, read) {
   const n = feats.length;
   const parent = new Int32Array(n);
   for (let i = 0; i < n; i++) parent[i] = i;
@@ -163,6 +163,13 @@ function groupGlyphs(feats) {
   const glyphs = [];
   for (const list of map.values()) {
     if (list.length > 6) continue;
+    const key = list.map((f) => f.id).join();
+    const known = read.get(key);
+    if (known !== undefined) {
+      if (known) glyphs.push(known);
+      continue;
+    }
+    read.set(key, null);
     const g = rasterizeGlyph(list);
     if (!g) continue;
     if (g.w > g.h * 2.1 || (!g.isNarrowBar && g.h > g.w * 12)) continue;
@@ -171,6 +178,7 @@ function groupGlyphs(feats) {
     for (let i = 0; i < list.length; i++) zSum += list[i].drawZ ?? 0;
     g.drawZ = zSum / list.length;
     g.cls = classifyGlyph(g);
+    read.set(key, g);
     glyphs.push(g);
   }
   return glyphs;
@@ -298,9 +306,10 @@ function matchBestWordForToken(token) {
   return best;
 }
 
-export function detectProfanityRegions(feats) {
+// `read` remembers the letters already recognized, for callers that try many groups of the same strokes.
+export function detectProfanityRegions(feats, read = new Map()) {
   if (!feats || feats.length < 3 || feats.length > 180) return [];
-  const glyphs = groupGlyphs(feats);
+  const glyphs = groupGlyphs(feats, read);
   if (glyphs.length < 3) return [];
 
   glyphs.sort((a, b) => a.cx - b.cx);

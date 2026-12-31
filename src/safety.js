@@ -35,7 +35,7 @@ function rowToRecord(store, r, view = null) {
     ox: seen ? seen[0].x : r.ox,
     oy: seen ? seen[0].y : r.oy,
     q: r.q,
-    ...(seen ? { _pts: seen } : { pts: Buffer.from(r.pts.buffer, r.pts.byteOffset, r.pts.byteLength).toString('base64') }),
+    ...(seen ? { _pts: seen } : { ptsBytes: r.pts }),
     t: r.created_at,
   });
   rec.artist = r.painter_key || r.session_id || '';
@@ -208,6 +208,14 @@ export function createSafetyManager(dbCtx) {
   function applyEvaluatedRows(canvasId, rows, flagMap, canClearFn = null) {
     const effectiveChanges = [];
     let anyDbChange = false;
+    // Nearly always nothing changes; then the database is left alone
+    const differs = (r) => {
+      const next = flagMap.get(r.id);
+      return r.flag !== (next ? next.flag : null) || r.flag_reason !== (next ? next.reason : null);
+    };
+    if (!rows.some(differs)) {
+      return { anyDbChange, updates: [], bboxes: [], rev: dbCtx.stmts.getCanvasById.get(canvasId)?.rev ?? 0 };
+    }
 
     const newRev = dbCtx.tx(() => {
       for (let i = 0; i < rows.length; i++) {

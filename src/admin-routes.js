@@ -2,6 +2,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { sendPacked } from './answers.js';
 import { hashInviteToken } from './auth.js';
 import {
   closeCanvas,
@@ -199,8 +200,7 @@ export function createAdminHandler({
 
     m = sub.match(/^\/api\/canvases\/(\d+)\/flagged$/);
     if (m && method === 'GET') {
-      const report = flaggedScanner.scanCanvas(Number(m[1]));
-      sendJson(req, res, 200, report);
+      sendPacked(req, res, await flaggedScanner.answer(Number(m[1])));
       return;
     }
 

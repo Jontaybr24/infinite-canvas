@@ -203,7 +203,7 @@ export function rasterizeGlyph(glyphFeats) {
     for (let j = 1; j < pts.length; j++) {
       const a = pts[j - 1];
       const b = pts[j];
-      const steps = Math.max(2, Math.min(12, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / Math.max(h / 10, 1e-6))));
+      const steps = Math.max(2, Math.min(12, Math.ceil(Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2) / Math.max(h / 10, 1e-6))));
       for (let s = 0; s <= steps; s++) {
         const t = s / steps;
         plot(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);

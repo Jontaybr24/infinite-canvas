@@ -4,6 +4,7 @@ import { decodePoints, drawZoomFromQ } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
 import { viewToQuery } from '../public/shared/space-math.js';
 import { attachViews, splitByView } from './space-strokes.js';
+import { canvasState, createAnswers } from './answers.js';
 
 const MAX_CACHED_SHEETS = 64;
 const MAX_PREVIEW_STROKES = 36;
@@ -269,9 +270,13 @@ export function createFlaggedScanner(dbCtx, limits) {
     };
   }
 
-  function clear() {
-    sheetCache.clear();
+  const answers = createAnswers();
+  async function answer(canvasId) {
+    const root = dbCtx.stmts.getCanvasById.get(canvasId);
+    if (!root || root.parent_id != null) return scanCanvas(canvasId); // says what is wrong
+    const { state, size } = canvasState(dbCtx, root);
+    return answers.get(root.id, `${state}/${size}/${root.title}`, 0, () => scanCanvas(root.id));
   }
 
-  return { scanCanvas, clear };
+  return { scanCanvas, answer };
 }

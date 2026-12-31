@@ -1,6 +1,7 @@
 // Moderator (/mod*) authentication, one-time invite onboarding, dashboard, and moderation API.
 
 import fs from 'node:fs';
+import { sendPacked } from './answers.js';
 import { listAllCanvases } from './canvases.js';
 import { hashInviteToken, hashPassword } from './auth.js';
 import { isNameTaken } from './master-init.js';
@@ -341,8 +342,7 @@ export function createModHandler({
 
     m = pathname.match(/^\/mod\/api\/canvases\/(\d+)\/flagged$/);
     if (m && method === 'GET') {
-      const report = flaggedScanner.scanCanvas(Number(m[1]));
-      sendJson(req, res, 200, report);
+      sendPacked(req, res, await flaggedScanner.answer(Number(m[1])));
       return;
     }
 

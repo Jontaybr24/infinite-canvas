@@ -30,9 +30,10 @@ const MAX_SHAPE_STROKES = 60;
 // longest and clearest reading wins, and a word over a drawing takes only its own letters with it.
 function findWords(feats, focus) {
   const all = [];
+  const read = new Map();
   for (const { feats: group, strict, drawnBy } of wordCandidates(feats)) {
     if (focus && !group.some((f) => focus.has(f.id))) continue;
-    for (const h of detectProfanityRegions(group)) {
+    for (const h of detectProfanityRegions(group, read)) {
       if (h.score < DETECTION_THRESHOLD) continue;
       if (strict) {
         // Petals and windows of one color are rows of closed loops; written words also have open lines.

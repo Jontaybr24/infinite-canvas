@@ -32,6 +32,7 @@ import { createFlagEvents } from './flag-events.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { createModerationApi } from './moderation-api.js';
 import { createFlaggedScanner } from './flagged.js';
+import { canvasState, createAnswers, sendPacked } from './answers.js';
 import { listPublicPosts } from './posts.js';
 import { createSafetyManager } from './safety.js';
 import {
@@ -101,6 +102,16 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
     if (!wait) return row;
     await wait;
     return dbCtx.stmts.getCanvasById.get(cid);
+  }
+
+  const answers = createAnswers();
+  // Everybody who drew on a canvas; ready at once unless nobody has asked before
+  function contributorsAnswer(id, safe) {
+    const build = () => reports.contributors(id, { safe });
+    const root = getRootCanvasById(dbCtx, id);
+    if (!root) return build();
+    const { state, size } = canvasState(dbCtx, root);
+    return answers.get(`${id}:${safe}`, state, size, build);
   }
 
   function maybeCheckSchedule() {
@@ -216,6 +227,8 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         maybeCheckSchedule();
         const row = getRootCanvasById(dbCtx, Number(m[1]));
         if (!row) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
+        // The list of contributors takes seconds on a full canvas: start on it while people look around
+        if (row.state === 'closed') contributorsAnswer(row.id, true).catch(() => {});
         const bounds = dbCtx.stmts.getCanvasTimeBounds.get(row.id, row.id);
         const canvas = formatRootCanvas(dbCtx, row, nowFn(), limits);
         canvas.timeRange = bounds && bounds.minAt != null
@@ -230,8 +243,7 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         maybeCheckSchedule();
         const safeParam = url.searchParams.get('safe');
         const safe = safeParam !== '0' && safeParam !== 'false';
-        const report = await reports.contributors(Number(m[1]), { safe });
-        sendJson(req, res, 200, report, { 'Cache-Control': 'no-store' });
+        sendPacked(req, res, await contributorsAnswer(Number(m[1]), safe));
         return;
       }
 
@@ -383,6 +395,7 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         const qStr = url.searchParams.get('q') || '';
         const parts = qStr.split(',').filter(Boolean).slice(0, 24);
         const entries = [];
+        let turnStart = performance.now();
         for (let i = 0; i < parts.length; i++) {
           const segs = parts[i].split(':');
           if (segs.length < 4) continue;
@@ -394,7 +407,7 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
           if (!Number.isInteger(cid) || cid <= 0 || !Number.isFinite(x) || !Number.isFinite(y)
             || !Number.isFinite(span) || span <= 0 || !Number.isFinite(key)) continue;
           const buf = await getFaceSnapBuf(cid, x, y, span, segs[5] === '1');
-          if (i % 4 === 3) await nextTurn(); // let other visitors in between
+          if (performance.now() - turnStart > 3) { await nextTurn(); turnStart = performance.now(); } // let others in between
           if (buf) entries.push({ key: key >>> 0, buf });
         }
         sendBody(req, res, 200, 'application/octet-stream', asBuffer(encodeBinaryBatch(entries)), { 'Cache-Control': 'no-store' }, false);

@@ -1,5 +1,7 @@
 // Pure geometry & color feature extraction for NSFW shape/symbol analysis.
 
+const dist = (dx, dy) => Math.sqrt(dx * dx + dy * dy); // much faster than Math.hypot
+
 export function parseHexRgb(hex) {
   if (typeof hex !== 'string' || hex.length < 7 || hex[0] !== '#') return null;
   const v = parseInt(hex.slice(1, 7), 16);
@@ -49,7 +51,7 @@ export function resampleUniform(pts, maxSamples = 48, minSamples = 24) {
   const cum = new Float64Array(n);
   let total = 0;
   for (let i = 1; i < n; i++) {
-    total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    total += dist(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     cum[i] = total;
   }
   if (total < 1e-9) return [pts[0]];
@@ -75,16 +77,16 @@ function isCornered(pts, extent) {
   if (n < 8) return false;
   const a = pts[0];
   const b = pts[n - 1];
-  const dist = (p, u, v) => Math.abs((p.x - u.x) * (v.y - u.y) - (p.y - u.y) * (v.x - u.x)) / Math.max(1e-9, Math.hypot(v.x - u.x, v.y - u.y));
+  const offLine = (p, u, v) => Math.abs((p.x - u.x) * (v.y - u.y) - (p.y - u.y) * (v.x - u.x)) / Math.max(1e-9, dist(v.x - u.x, v.y - u.y));
   let corner = 0;
   let far = 0;
   for (let i = 1; i < n - 1; i++) {
-    const d = dist(pts[i], a, b);
+    const d = offLine(pts[i], a, b);
     if (d > far) { far = d; corner = i; }
   }
   if (corner < n * 0.2 || corner > n * 0.8) return false;
   for (let i = 1; i < n - 1; i++) {
-    const d = i < corner ? dist(pts[i], a, pts[corner]) : dist(pts[i], pts[corner], b);
+    const d = i < corner ? offLine(pts[i], a, pts[corner]) : offLine(pts[i], pts[corner], b);
     if (d > extent * 0.055) return false;
   }
   return true;
@@ -122,20 +124,20 @@ export function extractStrokeFeatures(rec) {
 
   let pathLen = 0;
   for (let i = 1; i < pts.length; i++) {
-    pathLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    pathLen += dist(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
   }
   const endDist = pts.length >= 2
-    ? Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y)
+    ? dist(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y)
     : 0;
 
   let rSum = 0;
   for (let i = 0; i < pts.length; i++) {
-    rSum += Math.hypot(pts[i].x - cx, pts[i].y - cy);
+    rSum += dist(pts[i].x - cx, pts[i].y - cy);
   }
   const meanR = pts.length > 0 ? rSum / pts.length : 0;
   let rVar = 0;
   for (let i = 0; i < pts.length; i++) {
-    const d = Math.hypot(pts[i].x - cx, pts[i].y - cy) - meanR;
+    const d = dist(pts[i].x - cx, pts[i].y - cy) - meanR;
     rVar += d * d;
   }
   const rCv = meanR > 1e-6 ? Math.sqrt(rVar / Math.max(1, pts.length)) / meanR : 1;
@@ -147,8 +149,8 @@ export function extractStrokeFeatures(rec) {
     const ay = pts[i].y - pts[i - 2].y;
     const bx = pts[i + 2].x - pts[i].x;
     const by = pts[i + 2].y - pts[i].y;
-    const la = Math.hypot(ax, ay);
-    const lb = Math.hypot(bx, by);
+    const la = dist(ax, ay);
+    const lb = dist(bx, by);
     if (la > 1e-6 && lb > 1e-6) {
       const cosA = (ax * bx + ay * by) / (la * lb);
       if (cosA < -0.15) sharpTurns++;
@@ -166,8 +168,8 @@ export function extractStrokeFeatures(rec) {
     const dx = p1.x - p0.x;
     const dy = p1.y - p0.y;
     for (let i = 1; i < pts.length - 1; i++) {
-      const dist = Math.abs((pts[i].x - p0.x) * dy - (pts[i].y - p0.y) * dx) / endDist;
-      if (dist > maxSagitta) maxSagitta = dist;
+      const off = Math.abs((pts[i].x - p0.x) * dy - (pts[i].y - p0.y) * dx) / endDist;
+      if (off > maxSagitta) maxSagitta = off;
     }
   }
   const sagittaRatio = endDist > 1e-6 ? maxSagitta / endDist : 0;
