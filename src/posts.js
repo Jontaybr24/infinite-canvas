@@ -77,6 +77,23 @@ const RELEASE_NOTES = [
       '- Magnifying Glass: shows how thick your brush is while you pick its size.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.2.0',
+    title: 'Step Inside the Shapes',
+    showOnVisit: false,
+    body: [
+      'Turning a shape now happens inside your canvas:',
+      '- Free: all faces join up around the spot you are looking at. The same square on every face of the cube makes a real cube.',
+      '- Face: the small shape in the corner turns you to the next face without leaving. X, Y and Z stay the same.',
+      '- 3D Brush: paints right inside the shape, between the drawings on its faces.',
+      '- Origin: flies out of your face and into the first one, to 0, 0, 0.',
+      '- No More Accidents: zooming out warns you before you leave the canvas, and you can move around in the outermost layer.',
+      '- All Shapes: every face shows the middle of its outermost layer.',
+      '- Report a Drawing: in the menu, for everybody, with or without an account.',
+      '- Safe Mode: finds more rude words and hides fewer harmless drawings.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

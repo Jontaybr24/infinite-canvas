@@ -54,9 +54,14 @@ public/logo.svg           brand lockup         public/favicon.svg    neutral tab
 public/shared/solids.js   exact Platonic solid geometry and face keys (see BLUEPRINT-3D.md)
 public/shared/space-layout.js  where the shapes float, the space camera, landing and snapping (pure math)
 public/js/solid-state.js  which shape and face is open, its sheet, a camera per face; remembers the last shape
-public/js/solid-controller.js loads the space view on first use
-public/js/space-view.js   the dark space: flights, free turning, face to face   space-scene.js paints it
+public/js/solid-controller.js loads the volume and All Shapes on first use, and passes keys, taps and links to them
+public/shared/volume-math.js  the volume: walls that show every canvas of a shape around the same X, Y, Z; drawings nested by size
+public/js/volume-view.js  Free | Face inside the volume: turns, landing, the flight to Origin   volume-scene.js paints it
+public/js/volume-layers.js  the pictures on its walls: loading, sorting into sheets of glass, painting bit by bit
+public/js/volume-controls.js  pointer, wheel and keys there   leave-guard.js asks before zooming out leaves the canvas
 public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Free | Face switch
+public/js/space-view.js   All Shapes: the six shapes in the dark, flights out of and into a canvas   space-scene.js paints it
+src/outer.js              the zoom level of the outermost layer of every sheet, shown on the faces in All Shapes
 public/shared/shape-bounds.js  where a shape ends, so that 3D drawings stay inside it
 public/js/space-controls.js pointer, wheel and keys there   space-hud.js its bottom bar
 public/js/space-air.js    everything in the air around the front shape   space-layer.js loads the 3D marks
@@ -111,6 +116,7 @@ admin/                    outside public/: master-init.html, mod-invite.html, in
 test/*.test.js
 scripts/backup.js         WAL-safe SQLite backup script
 scripts/forget-master-name.js  opens /master/init again when the owner forgot their username
+scripts/e2e.mjs           end-to-end check in a real browser on a copy of the data (needs playwright-core and Chrome)
 Dockerfile                adapted from the Gallery project; keep its COPY lines matching the folders above
 ```
 
