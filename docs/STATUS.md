@@ -122,7 +122,7 @@
   - Fewer harmless pictures are taken for explicit ones (music notes, cherries, balloons on strings, birds, "Zzz"). On the full canvas 12 of 5,823 harmless drawings are hidden (33 before) and 232 of 584 rude ones (226 before); nearly all of the others are words the owner allows, or pictures left to reports.
   - `CURRENT_SAFETY_VERSION` is 7: one check of everything at the first start, 176 s in the background for 634,000 strokes (up to 1.1 GB for the whole server meanwhile, pages 1.3 ms). A scan has to let go of the points of a stroke (`letGo`) after each look at it, or it needs far more.
   - Saving a line costs the filter 2 to 3 ms (median) and 9 to 11 ms (95%) on the full canvas, at most about 30 ms with hostile drawings (an undo next to them up to 80 ms).
-- v1.4.1 (by Claude Opus 5.6): 47 more harmless words ("assumption", "anonymous", "mirror"), so that they do not stay hidden after they were written: 0.3% of 1,282 ordinary words written live do now, 1.2% in v1.3. On "Opus's Playspace", right of everything else (`/?x=47500&y=3300&z=-4`), is a labelled field of 105 rude words in 17 hands and tricks, 30 harmless ones and 3 splatters to look at the filter by eye.
+- v1.4.1 (by Claude Opus 5.6): 47 more harmless words ("assumption", "anonymous", "mirror"), so that they do not stay hidden after they were written: 0.3% of 1,282 ordinary words written live do now, 1.2% in v1.3. On "Opus's Playspace", far to the right (`/?x=105700&y=3700&z=-2.9`), is a labelled field of 105 rude words in 17 hands and tricks, 30 harmless ones and 3 splatters to look at the filter by eye.
 - v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining
