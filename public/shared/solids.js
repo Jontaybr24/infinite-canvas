@@ -81,8 +81,13 @@ const SPECS = makeSpecs(), CACHE = Object.create(null);
 export const faceCount = (s) => (Object.prototype.hasOwnProperty.call(COUNTS, s) ? COUNTS[s] : 0);
 export const getSolid = (s) => (Object.prototype.hasOwnProperty.call(SPECS, s) ? (CACHE[s] || (CACHE[s] = buildSolid(s, SPECS[s]))) : null);
 export const faceKey = (s, n) => { const c = faceCount(s); return c && Number.isInteger(n) && n > 0 && n < c ? `${s}-${n}` : null; };
+// Every shape has a front canvas of its own (face 0); the center square of the space is the root sheet.
+const FRONT_RE = /^(tetrahedron|cube|octahedron|dodecahedron|icosahedron)-front$/;
+export const sheetKey = (s, n) => (n === 0 && faceCount(s) ? `${s}-front` : faceKey(s, n));
 export function parseFaceKey(key) {
   if (typeof key !== 'string' || !key || key.length > 24) return null;
+  const front = FRONT_RE.exec(key);
+  if (front) return { solid: front[1], face: 0, key };
   const m = KEY_RE.exec(key);
   if (!m) return null;
   const solid = m[1], face = Number(m[2]);

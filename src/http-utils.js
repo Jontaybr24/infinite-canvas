@@ -69,6 +69,11 @@ export function sendJson(req, res, status, obj, extraHeaders = {}) {
   sendBody(req, res, status, 'application/json; charset=utf-8', buf, extraHeaders, true);
 }
 
+export function redirect(res, location) {
+  res.writeHead(303, { Location: location });
+  res.end();
+}
+
 export function readRawBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
     const chunks = [];

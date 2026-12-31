@@ -8,7 +8,8 @@ import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
 import { attachViews, readSpacePart, saveSpacePart } from './space-strokes.js';
 
-const MAX_CHILD_SHEETS_PER_ROOT = 51; // 45 faces and the 3D space of six shapes
+const MAX_CHILD_SHEETS_PER_ROOT = 56; // 50 faces and the 3D space of six shapes
+const MAX_DIVE_ID = 2 ** 31 - 1;
 
 export { extractTileEchoes };
 
@@ -39,6 +40,7 @@ export function formatPublicStroke(row) {
   if (f > 0) out.f = f;
   if (row.cover) out.cover = row.cover;
   if (row.view) out.view = row.view;
+  if (row.dive) out.dive = row.dive;
   return out;
 }
 
@@ -80,6 +82,12 @@ export function addStroke(dbCtx, opts) {
     }
   } catch (err) {
     return { ok: false, status: err.status || 400, error: err.message };
+  }
+
+  // Slices of one Z-Axis stroke share a number, so the shapes can show them as one line going inward
+  const dive = payload.dive ?? null;
+  if (dive !== null && (inSpace || !Number.isInteger(dive) || dive < 1 || dive > MAX_DIVE_ID)) {
+    return { ok: false, status: 400, error: 'Invalid dive' };
   }
 
   let startedAt = null;
@@ -220,6 +228,7 @@ export function addStroke(dbCtx, opts) {
       sheet.id,
     );
     if (space) saveSpacePart(dbCtx, strokeId, sheet.id, space);
+    if (dive !== null) dbCtx.stmts.insertDive.run(strokeId, sheet.id, dive);
     dbCtx.stmts.addCanvasBytes.run(parsed.bytes, sheet.id);
     dbCtx.stmts.addRootTotals.run(parsed.bytes, 1, root.id);
 
@@ -250,6 +259,7 @@ export function addStroke(dbCtx, opts) {
         pts: parsed.ptsB64,
         t: nowMs,
         ...(space ? { view: space.view } : {}),
+        ...(dive !== null ? { dive } : {}),
       },
       bbox: { minx: parsed.minx, maxx: parsed.maxx, miny: parsed.miny, maxy: parsed.maxy },
       canvas: updatedCanvas,

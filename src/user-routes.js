@@ -1,11 +1,13 @@
-// Optional public user accounts (/login, /api/me, /api/auth/*) and saved bookmarks (/api/bookmarks).
+// The one sign-in page (/login), optional artist accounts (/api/me, /api/auth/*) and bookmarks (/api/bookmarks).
 
 import { SOLIDS, faceCount } from '../public/shared/solids.js';
 import { hashPassword } from './auth.js';
 import { getRootCanvasById } from './canvases.js';
+import { displayNameProblem, isReservedName } from './names.js';
 import { readJsonBody, resolveSafeFile, sendJson, serveStaticFile } from './http-utils.js';
 
 const MAX_BOOKMARKS_PER_USER = 100;
+const MAX_SIGNUPS = 10; // new accounts from one network in 15 minutes
 
 function formatBookmark(r) {
   return {
@@ -36,15 +38,15 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
     }
 
     if (pathname === '/api/me' && method === 'GET') {
-      const user = auth.getUser(req, dbCtx);
-      sendJson(req, res, 200, { user }, { 'Cache-Control': 'no-store' });
+      const staff = auth.getStaff(req, dbCtx);
+      sendJson(req, res, 200, { user: auth.getUser(req, dbCtx), ...(staff ? { staff } : {}) }, { 'Cache-Control': 'no-store' });
       return true;
     }
 
     if (pathname === '/api/auth/register' && method === 'POST') {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
       const ipKey = auth.getIpKey(req);
-      const lock = auth.checkAuthLockout(ipKey, 'user');
+      const lock = auth.checkAuthLockout(ipKey, 'register', MAX_SIGNUPS);
       if (lock.locked) {
         sendJson(req, res, 429, { error: 'Too many attempts', retryAfter: lock.retryAfter }, { 'Retry-After': String(lock.retryAfter) });
         return true;
@@ -60,19 +62,22 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
         sendJson(req, res, 400, { error: 'Username must be 3-24 letters, numbers, dashes, or underscores.' });
         return true;
       }
-      if (displayName.length < 1 || displayName.length > 32) {
-        sendJson(req, res, 400, { error: 'Display name must be 1-32 characters.' });
+      if (isReservedName(username)) {
+        sendJson(req, res, 409, { error: 'That username is already taken.' });
         return true;
       }
+      const nameProblem = displayNameProblem(displayName);
+      if (nameProblem) { sendJson(req, res, 400, { error: nameProblem }); return true; }
       if (password.length < 8 || password.length > 128) {
         sendJson(req, res, 400, { error: 'Password must be 8-128 characters.' });
         return true;
       }
 
       const nowMs = nowFn();
-      const pwHash = hashPassword(password);
+      auth.recordAuthFailure(ipKey, 'register');
+      const pwHash = await hashPassword(password);
       const created = dbCtx.tx(() => {
-        if (dbCtx.stmts.getUserByUsername.get(username)) {
+        if (dbCtx.stmts.getUserByUsername.get(username) || dbCtx.stmts.getModeratorByUsername.get(username)) {
           return { ok: false, status: 409, error: 'That username is already taken.' };
         }
         const ins = dbCtx.stmts.insertUser.run(username, displayName, pwHash, signArt ? 1 : 0, nowMs);
@@ -84,15 +89,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
         return true;
       }
       auth.createUserSession(req, res, created.row);
-      sendJson(req, res, 201, {
-        user: {
-          id: created.row.id,
-          username: created.row.username,
-          displayName: created.row.display_name,
-          signArt: Boolean(created.row.sign_art),
-          createdAt: created.row.created_at,
-        },
-      }, { 'Cache-Control': 'no-store' });
+      sendJson(req, res, 201, { user: auth.formatPublicUser(created.row) }, { 'Cache-Control': 'no-store' });
       return true;
     }
 
@@ -100,13 +97,14 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const ipKey = auth.getIpKey(req);
-      const result = auth.attemptUserLogin(req, res, body?.username, body?.password, ipKey, dbCtx);
+      const result = await auth.signIn(req, res, body?.username, body?.password, ipKey, dbCtx);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);
         return true;
       }
-      sendJson(req, res, 200, { user: result.user }, { 'Cache-Control': 'no-store' });
+      const home = { master: '/master', mod: '/mod' }[result.kind];
+      sendJson(req, res, 200, { user: result.user || null, ...(home ? { home } : {}) }, { 'Cache-Control': 'no-store' });
       return true;
     }
 
@@ -124,10 +122,8 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const nextName = typeof body?.displayName === 'string' ? body.displayName.trim() : user.displayName;
       const nextSign = body?.signArt !== undefined ? Boolean(body.signArt) : user.signArt;
-      if (!nextName || nextName.length > 32) {
-        sendJson(req, res, 400, { error: 'Display name must be 1-32 characters.' });
-        return true;
-      }
+      const nameProblem = displayNameProblem(nextName);
+      if (nameProblem) { sendJson(req, res, 400, { error: nameProblem }); return true; }
       dbCtx.stmts.updateUserProfile.run(nextName, nextSign ? 1 : 0, user.id);
       const updated = auth.getUser(req, dbCtx);
       sendJson(req, res, 200, { user: updated }, { 'Cache-Control': 'no-store' });

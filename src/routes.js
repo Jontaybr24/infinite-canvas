@@ -20,12 +20,14 @@ import {
   queryVolumeShell,
   undoStroke,
 } from './strokes.js';
+import { queryDives } from './dives.js';
 import { SPACE_MAX_STROKES, isSpaceFace, querySpace } from './space-strokes.js';
 import {
   encodeBinaryBatch,
   encodeBinaryTile,
   encodeDeduplicatedTileBatch,
 } from '../public/shared/tile-bin.js';
+import { SOLIDS } from '../public/shared/solids.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
@@ -422,6 +424,17 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
         if (!sheet || !isSpaceFace(sheet.face)) { sendJson(req, res, 404, { error: 'Not found' }); return; }
         const strokes = querySpace(dbCtx, sheet, at).map(formatPublicStroke);
         sendJson(req, res, 200, { rev: sheet.rev, strokes, complete: strokes.length < SPACE_MAX_STROKES }, { 'Cache-Control': 'no-store' });
+        return;
+      }
+
+      // Z-Axis strokes on every face of one shape
+      m = pathname.match(/^\/api\/canvases\/(\d+)\/dives$/);
+      if (m && method === 'GET') {
+        const root = getRootCanvasById(dbCtx, Number(m[1]));
+        const solid = url.searchParams.get('solid') || '';
+        if (!root || (solid !== 'flat' && !SOLIDS.includes(solid))) { sendJson(req, res, 404, { error: 'Not found' }); return; }
+        const strokes = queryDives(dbCtx, root.id, solid).map((row) => ({ ...formatPublicStroke(row), face: row.face }));
+        sendJson(req, res, 200, { strokes }, { 'Cache-Control': 'no-store' });
         return;
       }
 

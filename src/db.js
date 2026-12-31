@@ -149,6 +149,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS strokes_space_rt USING rtree(
   id, minx, maxx, miny, maxy, minz, maxz, +canvas_id INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS strokes_dive (
+  id INTEGER PRIMARY KEY REFERENCES strokes(id),
+  sheet_id INTEGER NOT NULL,
+  dive INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dive_sheet
+  ON strokes_dive(sheet_id, id);
+
 CREATE INDEX IF NOT EXISTS idx_reviews_root_state
   ON flag_reviews(root_id, state);
 
@@ -601,6 +610,17 @@ export function openDb(dataDir) {
     markOwnReviewsSeen: db.prepare(`
       UPDATE flag_reviews SET seen_at = ?
       WHERE painter_key = ? AND root_id = ? AND seen_at IS NULL AND state != 'pending'
+    `),
+    // Z-Axis strokes, which the turning shapes show as lines going inward
+    insertDive: db.prepare(`INSERT INTO strokes_dive (id, sheet_id, dive) VALUES (?, ?, ?)`),
+    listDives: db.prepare(`
+      SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed, s.ox, s.oy, s.q, s.pts,
+             s.created_at, s.flag, s.flag_override, d.dive
+      FROM strokes_dive d
+      JOIN strokes s ON s.id = d.id
+      WHERE d.sheet_id = ? AND s.removed_at IS NULL
+      ORDER BY d.id DESC
+      LIMIT ?
     `),
     // 3D brush
     insertSpaceStroke: db.prepare(`

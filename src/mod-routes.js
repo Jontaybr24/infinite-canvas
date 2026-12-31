@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { listAllCanvases } from './canvases.js';
 import { hashInviteToken, hashPassword } from './auth.js';
+import { isReservedName } from './names.js';
 import {
   countBySessionOf,
   removeStrokes,
@@ -11,6 +12,7 @@ import {
 import {
   readJsonBody,
   readRawBody,
+  redirect,
   resolveSafeFile,
   sendBody,
   sendJson,
@@ -50,7 +52,7 @@ function groupByCanvas(items, keyField, pickItem) {
   return byCanvas;
 }
 
-function renderMatrixNotice(title, heading, message, linkHref, linkText) {
+function renderNotice(title, heading, message, linkHref, linkText) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -59,17 +61,16 @@ function renderMatrixNotice(title, heading, message, linkHref, linkText) {
   <meta name="robots" content="noindex">
   <title>${escapeHtml(title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/auth.css">
 </head>
-<body class="neon-auth-page neon-blue matrix-page matrix-blue">
-  <canvas id="infinity-bg" class="ascii-infinity-canvas" data-theme="blue" aria-hidden="true"></canvas>
-  <main class="neon-auth-card">
-    <p class="neon-kicker">Infinite Canvas // Mod Node</p>
+<body class="auth-page">
+  <canvas id="infinity-bg" class="infinity-track" aria-hidden="true"></canvas>
+  <main class="auth-card">
     <h1>${escapeHtml(heading)}</h1>
-    <p class="matrix-msg">${escapeHtml(message)}</p>
-    <a class="neon-btn" href="${escapeHtml(linkHref)}">${escapeHtml(linkText)}</a>
+    <p class="auth-note">${escapeHtml(message)}</p>
+    <a class="auth-btn" href="${escapeHtml(linkHref)}">${escapeHtml(linkText)}</a>
   </main>
-  <script type="module" src="/mod/matrix.js"></script>
+  <script type="module" src="/js/ascii-infinity.js"></script>
 </body>
 </html>`;
 }
@@ -109,21 +110,8 @@ export function createModHandler({
     }
     const method = req.method;
 
-    // Public matrix backdrop script (visual only, no secrets)
-    if (pathname === '/mod/matrix.js' && (method === 'GET' || method === 'HEAD')) {
-      const f = resolveSafeFile(adminDir, 'matrix.js');
-      if (!f) { sendJson(req, res, 404, { error: 'Not found' }); return; }
-      serveStaticFile(req, res, f, true);
-      return;
-    }
-
-    // Moderator login page (neon blue Matrix)
-    if (pathname === '/mod/login' && (method === 'GET' || method === 'HEAD')) {
-      const f = resolveSafeFile(adminDir, 'mod-login.html');
-      if (!f) { sendJson(req, res, 404, { error: 'Not found' }); return; }
-      serveStaticFile(req, res, f, true);
-      return;
-    }
+    // Everybody signs in at one address
+    if (pathname === '/mod/login' && (method === 'GET' || method === 'HEAD')) { redirect(res, '/login'); return; }
 
     if (pathname === '/mod/login' && method === 'POST') {
       if (!auth.checkSameOrigin(req)) {
@@ -145,23 +133,14 @@ export function createModHandler({
         password = body?.password;
       }
       const ipKey = auth.getIpKey(req);
-      const result = auth.attemptModLogin(req, res, username, password, ipKey, dbCtx);
+      const result = await auth.attemptAccountLogin(req, res, username, password, ipKey, dbCtx, ['mod']);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
-        if (isForm) {
-          const msg = result.status === 429
-            ? `Too many attempts. Try again in ${result.retryAfter} s.`
-            : 'Invalid moderator username or password.';
-          const html = renderMatrixNotice('Mod Sign In', 'Access Denied', msg, '/mod/login', 'Try again');
-          sendBody(req, res, result.status, 'text/html; charset=utf-8', Buffer.from(html, 'utf8'), hdrs, false);
-          return;
-        }
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);
         return;
       }
       if (isForm) {
-        res.writeHead(303, { Location: '/mod' });
-        res.end();
+        redirect(res, '/mod');
         return;
       }
       sendJson(req, res, 200, { ok: true, moderator: result.moderator });
@@ -179,7 +158,7 @@ export function createModHandler({
         const msg = invite && invite.used_at != null
           ? 'This one-time invite link has already been claimed.'
           : 'This invite link is invalid or has expired.';
-        const html = renderMatrixNotice('Invite Unavailable', 'Invite Expired', msg, '/mod/login', 'Go to Mod Login');
+        const html = renderNotice('Invite Unavailable', 'Invite Expired', msg, '/login', 'Sign In');
         sendBody(req, res, 410, 'text/html; charset=utf-8', Buffer.from(html, 'utf8'), { 'Cache-Control': 'no-store' }, false);
         return;
       }
@@ -226,9 +205,9 @@ export function createModHandler({
       const failInvite = (status, msg) => {
         if (status === 410) auth.recordAuthFailure(ipKey);
         if (isForm) {
-          const backHref = status === 410 ? '/mod/login' : `/mod/invite/${token}`;
-          const backLbl = status === 410 ? 'Mod Login' : 'Try again';
-          const html = renderMatrixNotice('Invite Setup', 'Cannot Activate', msg, backHref, backLbl);
+          const backHref = status === 410 ? '/login' : `/mod/invite/${token}`;
+          const backLbl = status === 410 ? 'Sign In' : 'Try Again';
+          const html = renderNotice('Invite Setup', 'Cannot Activate', msg, backHref, backLbl);
           sendBody(req, res, status, 'text/html; charset=utf-8', Buffer.from(html, 'utf8'), { 'Cache-Control': 'no-store' }, false);
           return;
         }
@@ -248,15 +227,16 @@ export function createModHandler({
         return;
       }
 
+      if (isReservedName(username)) { failInvite(409, 'That username is already taken.'); return; }
+
       const nowMs = nowFn();
-      const pwHash = hashPassword(password);
+      const pwHash = await hashPassword(password);
       const outcome = dbCtx.tx(() => {
         const invite = dbCtx.stmts.getModInvite.get(tokenHash);
         if (!invite || invite.used_at != null || invite.expires_at <= nowMs) {
           return { ok: false, status: 410, error: 'This one-time invite link is invalid, used, or expired.' };
         }
-        const existing = dbCtx.stmts.getModeratorByUsername.get(username);
-        if (existing) {
+        if (dbCtx.stmts.getModeratorByUsername.get(username) || dbCtx.stmts.getUserByUsername.get(username)) {
           return { ok: false, status: 409, error: 'That username is already taken.' };
         }
         const ins = dbCtx.stmts.insertModerator.run(username, pwHash, nowMs);
@@ -275,8 +255,7 @@ export function createModHandler({
 
       auth.createModSession(req, res, outcome.moderator);
       if (isForm) {
-        res.writeHead(303, { Location: '/mod' });
-        res.end();
+        redirect(res, '/mod');
         return;
       }
       sendJson(req, res, 201, { ok: true, moderator: outcome.moderator });

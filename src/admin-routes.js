@@ -18,6 +18,7 @@ import { archivePost, createPost, listPublicPosts } from './posts.js';
 import {
   readJsonBody,
   readRawBody,
+  redirect,
   resolveSafeFile,
   sendBody,
   sendJson,
@@ -73,21 +74,8 @@ export function createAdminHandler({
     const sub = pathname.slice(prefix.length) || '/';
     const method = req.method;
 
-    // Public Matrix background animation script for /master/login (visual only, no secrets)
-    if (prefix === '/master' && sub === '/matrix.js' && (method === 'GET' || method === 'HEAD')) {
-      const f = resolveSafeFile(adminDir, 'matrix.js');
-      if (!f) { sendJson(req, res, 404, { error: 'Not found' }); return; }
-      serveStaticFile(req, res, f, true);
-      return;
-    }
-
-    if (sub === '/login' && (method === 'GET' || method === 'HEAD')) {
-      const loginFile = prefix === '/master' ? 'master-login.html' : 'login.html';
-      const f = resolveSafeFile(adminDir, loginFile);
-      if (!f) { sendJson(req, res, 404, { error: 'Not found' }); return; }
-      serveStaticFile(req, res, f, true);
-      return;
-    }
+    // Everybody signs in at one address
+    if (sub === '/login' && (method === 'GET' || method === 'HEAD')) { redirect(res, '/login'); return; }
 
     if (sub === '/login' && method === 'POST') {
       if (!auth.checkSameOrigin(req)) {
@@ -108,22 +96,11 @@ export function createAdminHandler({
       const result = auth.attemptMasterLogin(req, res, password, ipKey);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
-        if (isForm) {
-          const msg = result.status === 429
-            ? `Too many attempts. Try again in ${result.retryAfter} s.`
-            : 'Wrong password.';
-          const html = prefix === '/master'
-            ? `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Master Sign In</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/css/style.css"></head><body class="neon-auth-page neon-purple matrix-page matrix-purple"><canvas id="infinity-bg" class="ascii-infinity-canvas" data-theme="purple" aria-hidden="true"></canvas><main class="neon-auth-card"><p class="neon-kicker">Infinite Canvas // Master Gate</p><h1>Access Denied</h1><p class="matrix-msg">${msg}</p><a class="neon-btn" href="/master/login">Try again</a></main><script type="module" src="/master/matrix.js"></script></body></html>`
-            : `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Sign in</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/css/style.css"></head><body class="neon-auth-page neon-purple"><canvas id="infinity-bg" class="ascii-infinity-canvas" data-theme="purple" aria-hidden="true"></canvas><main class="neon-auth-card"><p class="neon-kicker">Infinite Canvas // Control Deck</p><h1>Sign in</h1><p class="matrix-msg">${msg}</p><a class="neon-btn" href="/admin/login">Try again</a></main><script type="module" src="/js/ascii-infinity.js"></script></body></html>`;
-          sendBody(req, res, result.status, 'text/html; charset=utf-8', Buffer.from(html, 'utf8'), hdrs, false);
-          return;
-        }
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);
         return;
       }
       if (isForm) {
-        res.writeHead(303, { Location: prefix });
-        res.end();
+        redirect(res, prefix);
         return;
       }
       sendJson(req, res, 200, { ok: true });

@@ -4,6 +4,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { plainName } from './names.js';
+
+const scrypt = promisify(crypto.scrypt); // off the main thread: hashing takes tens of milliseconds
+const MAX_KEYS = 5000; // sessions and failed tries kept before the outdated ones are swept
 
 export function loadOrCreateSecret(dataDir) {
   if (!dataDir || dataDir === ':memory:') {
@@ -128,22 +133,19 @@ export function hashInviteToken(token) {
   return sha256(String(token)).toString('hex');
 }
 
-export function hashPassword(password) {
+export async function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(password), salt, 32).toString('hex');
-  return `${salt}:${derived}`;
+  return `${salt}:${(await scrypt(password, salt, 32)).toString('hex')}`;
 }
 
-export function verifyPassword(password, stored) {
+// Checked when there is no such account, so the answer takes as long as for a real one.
+const NOBODY = `${'0'.repeat(32)}:${'0'.repeat(64)}`;
+
+export async function verifyPassword(password, stored) {
   if (typeof password !== 'string' || typeof stored !== 'string') return false;
-  const parts = stored.split(':');
-  if (parts.length !== 2 || !/^[0-9a-f]{32}$/.test(parts[0]) || !/^[0-9a-f]{64}$/.test(parts[1])) {
-    return false;
-  }
-  const derived = crypto.scryptSync(password, parts[0], 32);
-  const expected = Buffer.from(parts[1], 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+  const [salt, hash, ...rest] = stored.split(':');
+  if (rest.length > 0 || !/^[0-9a-f]{32}$/.test(salt) || !/^[0-9a-f]{64}$/.test(hash)) return false;
+  return crypto.timingSafeEqual(await scrypt(password, salt, 32), Buffer.from(hash, 'hex'));
 }
 
 function signSessionId(id, secret) {
@@ -186,13 +188,9 @@ export function createAuth(config, nowFn) {
   const masterTokens = new Map(); // sha256Hex -> expiresAt
   const modTokens = new Map(); // sha256Hex -> { modId, username, expiresAt }
   const userTokens = new Map(); // sha256Hex -> { userId, expiresAt }
-  // Isolate lockout buckets per portal so no portal can ever reset another's lockout
-  const failedLogins = {
-    master: new Map(), // ipKey -> number[]
-    mod: new Map(),    // ipKey -> number[]
-    invite: new Map(), // ipKey -> number[]
-    user: new Map(),   // ipKey -> number[]
-  };
+  // Failed tries by network, each kept with the name it was for: getting into one account never
+  // forgives failed tries on another. The master password has a list of its own.
+  const tries = { master: new Map(), account: new Map(), invite: new Map(), register: new Map() };
 
   function appendSetCookie(res, cookieStr) {
     const prev = res.getHeader('Set-Cookie');
@@ -250,51 +248,102 @@ export function createAuth(config, nowFn) {
     return true;
   }
 
-  function pruneFailed(scope, ipKey, nowMs) {
-    const bucket = failedLogins[scope];
-    const list = bucket.get(ipKey);
-    if (!list) return [];
-    const cutoff = nowMs - config.limits.LOGIN_WINDOW_MS;
-    const kept = list.filter((ts) => ts > cutoff);
-    if (kept.length === 0) bucket.delete(ipKey);
-    else bucket.set(ipKey, kept);
+  function sweep(map, isOld) {
+    if (map.size < MAX_KEYS) return;
+    for (const [key, value] of map) if (isOld(value)) map.delete(key);
+  }
+
+  function recentTries(scope, ipKey, nowMs) {
+    const since = nowMs - config.limits.LOGIN_WINDOW_MS;
+    const kept = (tries[scope].get(ipKey) || []).filter((t) => t.at > since);
+    if (kept.length === 0) tries[scope].delete(ipKey);
     return kept;
   }
 
+  function checkAuthLockout(ipKey, scope = 'invite', max = config.limits.LOGIN_MAX_TRIES) {
+    const nowMs = nowFn();
+    const recent = recentTries(scope, ipKey, nowMs);
+    if (recent.length < max) return { locked: false, retryAfter: 0 };
+    const waitMs = recent[recent.length - max].at + config.limits.LOGIN_WINDOW_MS - nowMs;
+    return { locked: true, retryAfter: Math.max(1, Math.ceil(waitMs / 1000)) };
+  }
+
+  function recordAuthFailure(ipKey, scope = 'invite', name = '') {
+    const nowMs = nowFn();
+    sweep(tries[scope], (list) => list[list.length - 1].at <= nowMs - config.limits.LOGIN_WINDOW_MS);
+    tries[scope].set(ipKey, [...recentTries(scope, ipKey, nowMs), { at: nowMs, name }]);
+  }
+
+  function forgiveTries(ipKey, scope, name) {
+    const kept = (tries[scope].get(ipKey) || []).filter((t) => t.name !== name);
+    if (kept.length > 0) tries[scope].set(ipKey, kept);
+    else tries[scope].delete(ipKey);
+  }
+
+  const lockedAnswer = (lock) => ({ ok: false, status: 429, error: 'Too many attempts', retryAfter: lock.retryAfter });
+
   function attemptMasterLogin(req, res, password, ipKey) {
     if (!masterEnabled) return { ok: false, status: 404, error: 'Not found' };
-    const nowMs = nowFn();
-    const attempts = pruneFailed('master', ipKey, nowMs);
-    if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
-      const oldest = attempts[0];
-      const retryAfter = Math.max(
-        1,
-        Math.ceil((oldest + config.limits.LOGIN_WINDOW_MS - nowMs) / 1000),
-      );
-      return { ok: false, status: 429, error: 'Too many attempts', retryAfter };
-    }
-
-    const candidate = typeof password === 'string' ? sha256(password) : sha256('');
-    const match = typeof password === 'string'
-      && crypto.timingSafeEqual(candidate, masterDigest);
-
+    const lock = checkAuthLockout(ipKey, 'master');
+    if (lock.locked) return lockedAnswer(lock);
+    const match = typeof password === 'string' && crypto.timingSafeEqual(sha256(password), masterDigest);
     if (!match) {
-      attempts.push(nowMs);
-      failedLogins.master.set(ipKey, attempts);
+      recordAuthFailure(ipKey, 'master');
       return { ok: false, status: 401, error: 'Wrong password' };
     }
 
-    failedLogins.master.delete(ipKey);
+    forgiveTries(ipKey, 'master', '');
+    const nowMs = nowFn();
     const token = crypto.randomBytes(32).toString('hex');
-    const hash = sha256(token).toString('hex');
     const maxAgeSec = Math.floor(config.limits.MASTER_COOKIE_MS / 1000);
-    masterTokens.set(hash, nowMs + config.limits.MASTER_COOKIE_MS);
+    sweep(masterTokens, (expiresAt) => expiresAt <= nowMs);
+    masterTokens.set(sha256(token).toString('hex'), nowMs + config.limits.MASTER_COOKIE_MS);
     const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
     appendSetCookie(
       res,
       `master=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${secure}`,
     );
     return { ok: true };
+  }
+
+  // Name and password against the moderators and/or the artists. Tries count before the slow check
+  // runs, so sending many at once gives no extra ones.
+  async function attemptAccountLogin(req, res, username, password, ipKey, dbCtx, kinds) {
+    const lock = checkAuthLockout(ipKey, 'account');
+    if (lock.locked) return lockedAnswer(lock);
+    const name = plainName(username);
+    recordAuthFailure(ipKey, 'account', name || '');
+    const candidates = [];
+    if (name && kinds.includes('mod')) {
+      const row = dbCtx.stmts.getModeratorByUsername.get(name);
+      if (row && row.revoked_at == null) candidates.push({ kind: 'mod', row });
+    }
+    if (name && kinds.includes('user')) {
+      const row = dbCtx.stmts.getUserByUsername.get(name);
+      if (row) candidates.push({ kind: 'user', row });
+    }
+    if (candidates.length === 0) await verifyPassword(password, NOBODY);
+    for (const { kind, row } of candidates) {
+      if (!await verifyPassword(password, row.password_hash)) continue;
+      forgiveTries(ipKey, 'account', name);
+      if (kind === 'mod') {
+        createModSession(req, res, row);
+        return { ok: true, kind, moderator: { id: row.id, username: row.username } };
+      }
+      createUserSession(req, res, row);
+      return { ok: true, kind, user: formatPublicUser(row) };
+    }
+    return { ok: false, status: 401, error: 'Wrong name or password' };
+  }
+
+  // The one sign-in page. Staff access opens only for an exact plain name together with its password.
+  async function signIn(req, res, username, password, ipKey, dbCtx) {
+    if (masterEnabled && plainName(username) === 'master') {
+      const result = attemptMasterLogin(req, res, password, ipKey);
+      if (result.ok) return { ok: true, kind: 'master' };
+      return result.status === 401 ? { ...result, error: 'Wrong name or password' } : result;
+    }
+    return attemptAccountLogin(req, res, username, password, ipKey, dbCtx, masterEnabled ? ['mod', 'user'] : ['user']);
   }
 
   function logoutMaster(req, res) {
@@ -315,6 +364,7 @@ export function createAuth(config, nowFn) {
     const token = crypto.randomBytes(32).toString('hex');
     const hash = sha256(token).toString('hex');
     const maxAgeSec = Math.floor(config.limits.MASTER_COOKIE_MS / 1000);
+    sweep(modTokens, (entry) => entry.expiresAt <= nowMs);
     modTokens.set(hash, {
       modId: modRow.id,
       username: modRow.username,
@@ -347,33 +397,6 @@ export function createAuth(config, nowFn) {
       return { id: row.id, username: row.username };
     }
     return { id: entry.modId, username: entry.username };
-  }
-
-  function attemptModLogin(req, res, username, password, ipKey, dbCtx) {
-    const nowMs = nowFn();
-    const attempts = pruneFailed('mod', ipKey, nowMs);
-    if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
-      const oldest = attempts[0];
-      const retryAfter = Math.max(
-        1,
-        Math.ceil((oldest + config.limits.LOGIN_WINDOW_MS - nowMs) / 1000),
-      );
-      return { ok: false, status: 429, error: 'Too many attempts', retryAfter };
-    }
-
-    const cleanUser = typeof username === 'string' ? username.trim() : '';
-    const row = cleanUser ? dbCtx.stmts.getModeratorByUsername.get(cleanUser) : null;
-    const valid = Boolean(row && row.revoked_at == null && verifyPassword(password, row.password_hash));
-
-    if (!valid) {
-      attempts.push(nowMs);
-      failedLogins.mod.set(ipKey, attempts);
-      return { ok: false, status: 401, error: 'Invalid credentials' };
-    }
-
-    failedLogins.mod.delete(ipKey);
-    createModSession(req, res, row);
-    return { ok: true, moderator: { id: row.id, username: row.username } };
   }
 
   function logoutMod(req, res) {
@@ -412,6 +435,7 @@ export function createAuth(config, nowFn) {
     const nowMs = nowFn();
     const token = crypto.randomBytes(32).toString('hex');
     const hash = sha256(token).toString('hex');
+    sweep(userTokens, (entry) => entry.expiresAt <= nowMs);
     userTokens.set(hash, { userId: userRow.id, expiresAt: nowMs + USER_SESSION_MS });
     const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
     appendSetCookie(
@@ -440,27 +464,6 @@ export function createAuth(config, nowFn) {
     return formatPublicUser(row);
   }
 
-  function attemptUserLogin(req, res, username, password, ipKey, dbCtx) {
-    const nowMs = nowFn();
-    const attempts = pruneFailed('user', ipKey, nowMs);
-    if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
-      const oldest = attempts[0];
-      const retryAfter = Math.max(1, Math.ceil((oldest + config.limits.LOGIN_WINDOW_MS - nowMs) / 1000));
-      return { ok: false, status: 429, error: 'Too many attempts', retryAfter };
-    }
-    const cleanUser = typeof username === 'string' ? username.trim() : '';
-    const row = cleanUser ? dbCtx.stmts.getUserByUsername.get(cleanUser) : null;
-    const valid = Boolean(row && verifyPassword(password, row.password_hash));
-    if (!valid) {
-      attempts.push(nowMs);
-      failedLogins.user.set(ipKey, attempts);
-      return { ok: false, status: 401, error: 'Invalid username or password' };
-    }
-    failedLogins.user.delete(ipKey);
-    createUserSession(req, res, row);
-    return { ok: true, user: formatPublicUser(row) };
-  }
-
   function logoutUser(req, res) {
     const cookies = parseCookies(req);
     const token = cookies.ic_user;
@@ -471,29 +474,11 @@ export function createAuth(config, nowFn) {
     appendSetCookie(res, `ic_user=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
   }
 
-  function checkAuthLockout(ipKey, scope = 'invite') {
-    const nowMs = nowFn();
-    const attempts = pruneFailed(scope, ipKey, nowMs);
-    if (attempts.length >= config.limits.LOGIN_MAX_TRIES) {
-      const oldest = attempts[0];
-      const retryAfter = Math.max(
-        1,
-        Math.ceil((oldest + config.limits.LOGIN_WINDOW_MS - nowMs) / 1000),
-      );
-      return { locked: true, retryAfter };
-    }
-    return { locked: false, retryAfter: 0 };
-  }
-
-  function recordAuthFailure(ipKey, scope = 'invite') {
-    const nowMs = nowFn();
-    const attempts = pruneFailed(scope, ipKey, nowMs);
-    attempts.push(nowMs);
-    failedLogins[scope].set(ipKey, attempts);
-  }
-
-  function clearAuthFailures(ipKey, scope = 'invite') {
-    failedLogins[scope].delete(ipKey);
+  // Name and dashboard of the signed-in owner or moderator, for the menus of the public pages
+  function getStaff(req, dbCtx) {
+    if (isMaster(req)) return { name: 'Master', home: '/master' };
+    const mod = masterEnabled ? getModerator(req, dbCtx) : null;
+    return mod ? { name: mod.username, home: '/mod' } : null;
   }
 
   return {
@@ -505,19 +490,20 @@ export function createAuth(config, nowFn) {
     getOrCreatePainterKey,
     isMaster,
     attemptMasterLogin,
+    attemptAccountLogin,
+    signIn,
+    getStaff,
+    formatPublicUser,
     logoutMaster,
     createModSession,
     getModerator,
-    attemptModLogin,
     logoutMod,
     revokeModSessions,
     createUserSession,
     getUser,
-    attemptUserLogin,
     logoutUser,
     checkAuthLockout,
     recordAuthFailure,
-    clearAuthFailures,
     checkSameOrigin,
   };
 }

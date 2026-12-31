@@ -424,12 +424,15 @@ test('admin pages, JS gating, form login/logout, session-count, and public pages
       assert.equal(/admin/i.test(icon.text), false);
     }
 
-    // Login page served without inline scripts and with same-origin Referrer-Policy
-    // (no-referrer causes browsers to send Origin: null on HTML form POSTs)
-    const loginPage = await reqJson(port, 'GET', '/admin/login');
+    // Old sign-in addresses lead to the one login page, which has no inline scripts and a same-origin
+    // Referrer-Policy (no-referrer causes browsers to send Origin: null on HTML form POSTs)
+    const oldLogin = await reqJson(port, 'GET', '/admin/login');
+    assert.equal(oldLogin.status, 303);
+    assert.equal(oldLogin.headers.location, '/login');
+    const loginPage = await reqJson(port, 'GET', '/login');
     assert.equal(loginPage.status, 200);
     assert.equal(loginPage.headers['referrer-policy'], 'same-origin');
-    assert.equal(/<script/i.test(loginPage.text), false);
+    assert.equal(/<script(?![^>]*\ssrc=)/i.test(loginPage.text), false);
 
     // Form login sets master cookie and redirects 303 -> /admin
     const formLogin = await reqJson(port, 'POST', '/admin/login', {
@@ -514,7 +517,7 @@ test('admin pages, JS gating, form login/logout, session-count, and public pages
   }
 });
 
-test('master purple Matrix login, moderator one-time invites, permissions, revocation, flagged API, timeRange, IPv6 /64 lockout, and 3000-ID restore', async () => {
+test('one login page, moderator one-time invites, permissions, revocation, flagged API, timeRange, IPv6 /64 lockout, and 3000-ID restore', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-http-mod-'));
   let now = 1_750_000_000_000;
   const app = createApp({
@@ -525,18 +528,16 @@ test('master purple Matrix login, moderator one-time invites, permissions, revoc
   const { port } = await app.listen(0, '127.0.0.1');
   const origin = `http://127.0.0.1:${port}`;
   try {
-    // /master/login serves purple neon Matrix page; /mod/login serves blue neon Matrix page
-    const masterLoginHtml = await reqJson(port, 'GET', '/master/login');
-    assert.equal(masterLoginHtml.status, 200);
-    assert.match(masterLoginHtml.text, /matrix-purple/);
-    assert.match(masterLoginHtml.text, /\/master\/matrix\.js/);
-    assert.equal(masterLoginHtml.headers['x-robots-tag'], 'noindex');
-
-    const modLoginHtml = await reqJson(port, 'GET', '/mod/login');
-    assert.equal(modLoginHtml.status, 200);
-    assert.match(modLoginHtml.text, /matrix-blue/);
-    assert.match(modLoginHtml.text, /\/mod\/matrix\.js/);
-    assert.equal(modLoginHtml.headers['x-robots-tag'], 'noindex');
+    // /master/login and /mod/login lead to the one login page, which names neither of them
+    for (const p of ['/master/login', '/mod/login']) {
+      const r = await reqJson(port, 'GET', p);
+      assert.equal(r.status, 303, p);
+      assert.equal(r.headers.location, '/login');
+      assert.equal(r.headers['x-robots-tag'], 'noindex');
+    }
+    const loginHtml = await reqJson(port, 'GET', '/login');
+    assert.equal(loginHtml.status, 200);
+    assert.equal(/\/(master|mod|admin)\b/.test(loginHtml.text), false);
 
     // Unauthenticated /master and /mod routes return 404
     for (const p of ['/master', '/master/admin.js', '/mod', '/mod/mod.js', '/mod/api/overview']) {
@@ -603,10 +604,10 @@ test('master purple Matrix login, moderator one-time invites, permissions, revoc
     assert.equal(inv.status, 201);
     assert.match(inv.json.invitePath, /^\/mod\/invite\/[0-9a-f]{48}$/);
 
-    // Invite page renders blue Matrix form
+    // Invite page renders its form
     const invPage = await reqJson(port, 'GET', inv.json.invitePath);
     assert.equal(invPage.status, 200);
-    assert.match(invPage.text, /matrix-blue/);
+    assert.match(invPage.text, /auth-card/);
     assert.match(invPage.text, /Alice/);
 
     // Redeem one-time invite -> creates moderator + sets mod cookie

@@ -53,7 +53,7 @@ function makeClient(port) {
   };
 }
 
-test('optional user accounts, bookmarks, artwork attribution choice, isolated lockout, and ASCII infinity sign-in screens', async () => {
+test('optional user accounts, bookmarks, artwork attribution choice, isolated lockout, and one sign-in screen', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-accounts-'));
   const app = createApp({ env: { MASTER_PASSWORD: 'strong-master-pass-123' }, dataDir: dir });
   try {
@@ -63,13 +63,14 @@ test('optional user accounts, bookmarks, artwork attribution choice, isolated lo
     const alice = makeClient(port);
     const bob = makeClient(port);
 
-    // Every sign-in screen uses the neon auth card + continuous flowing ASCII infinity symbol
-    for (const p of ['/login', '/signup', '/master/login', '/admin/login', '/mod/login']) {
+    // One sign-in page for everybody; the old staff addresses lead there
+    for (const p of ['/login', '/signup']) {
       const page = await alice.req('GET', p);
       assert.equal(page.status, 200, `${p} status`);
-      assert.match(page.text, /neon-auth-card/, `${p} neon card`);
-      assert.match(page.text, /ascii-infinity-canvas/, `${p} ASCII infinity canvas`);
+      assert.match(page.text, /auth-card/, `${p} card`);
+      assert.match(page.text, /infinity-track/, `${p} infinity`);
     }
+    for (const p of ['/master/login', '/admin/login', '/mod/login']) assert.equal((await alice.req('GET', p)).status, 303, p);
 
     // Master starts a canvas
     assert.equal((await master.req('POST', '/master/login', { body: { password: 'strong-master-pass-123' }, headers: { origin } })).status, 200);

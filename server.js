@@ -9,6 +9,7 @@ import { createRateLimiter } from './src/budget.js';
 import { checkScheduledClose, resolveRootId } from './src/canvases.js';
 import { createAuth } from './src/auth.js';
 import { createEventHub } from './src/events.js';
+import { findOldDives } from './src/dives.js';
 import { createSafetyManager } from './src/safety.js';
 import { startSafetyScan } from './src/safety-scan.js';
 import { seedInitialPostsIfNeeded } from './src/posts.js';
@@ -37,6 +38,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     onFlags: (sheetId, res) => events.emit(sheetId, 'flags', { updates: res.updates, bboxes: res.bboxes, rev: res.rev }),
     log: (msg) => { if (config.nodeEnv !== 'test') console.log(msg); },
   });
+  findOldDives(dbCtx);
   // One-time seed of initial user-facing What's New patch notes.
   seedInitialPostsIfNeeded(dbCtx, nowFn());
 
