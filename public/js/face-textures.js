@@ -3,6 +3,7 @@
 // The hero face (the one looked at closely) gets a second, bigger canvas with many more strokes.
 import { backgroundAt } from '../shared/background.js';
 import { decodeRelativeCompact } from '../shared/codec.js';
+import { FACE_UNIT } from '../shared/space-layout.js';
 import { BRUSH_META_MAP } from '../shared/brushes/meta.js';
 import { fetchFaceBatch } from './net.js';
 import { drawStrokeIntoRect } from './stroke-store.js';
@@ -23,7 +24,7 @@ function pickFaceSide(solidObj, hero) {
 }
 
 // Same record shape as the flat view's stroke store, so both use one painter and one set of brushes.
-function decodeFaceStroke(raw) {
+export function decodeFaceStroke(raw) {
   const reach = BRUSH_META_MAP[raw.brush]?.reach ?? 0.8;
   const dec = decodeRelativeCompact(raw.ptsBytes || raw.pts, raw.ox, raw.oy, raw.q, raw.width, reach);
   const { minx, maxx, miny, maxy } = dec.bbox;
@@ -106,13 +107,13 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
   }
 
   // Faces are painted off screen a few milliseconds at a time and shown only when finished.
-  function startJob(e, spanW, strokes, loaded) {
+  function startJob(e, spanW, strokes, loaded, zoom) {
     if (!workCanvas) workCanvas = createCanvas(e.side, e.side);
     if (workCanvas.width !== e.side) { workCanvas.width = e.side; workCanvas.height = e.side; }
     const ctx = workCanvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    paintFaceBg(ctx, e.side, 0, 0, 1, spanW);
+    paintFaceBg(ctx, e.side, 0, 0, zoom, spanW);
     e.dirty = false;
     job = {
       e, ctx, strokes, loaded, next: 0, maxTime: maxTimeVal, scale: e.side / spanW, ox: -spanW / 2, oy: -spanW / 2,
@@ -172,7 +173,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
   }
 
   // Brings the pictures of the faces `vis` up to date; true while there is more to do. `unitPx` is how
-  // many canvas pixels one face unit shows around the middle of the face.
+  // many canvas pixels one face unit shows around the middle of the face, or tells it for each face.
   function prepareVisible(solidObj, vis, solidState, { unitPx, hero: heroFace = -1, now, budgetMs = PAINT_BUDGET_MS }) {
     cancelScheduledFree();
     const keep = new Set();
@@ -211,7 +212,9 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
         if (e.sheetId !== sid) { e.sheetId = sid; e.dirty = true; }
       }
 
-      const spanW = 2 * polyMaxR * unitPx;
+      const unit = typeof unitPx === 'function' ? unitPx(fi) : unitPx;
+      const spanW = 2 * polyMaxR * unit;
+      const zoom = FACE_UNIT / unit;
       const sk = sid != null ? snapKeyFor(sid, 0, 0, spanW, hero) : '';
       const ck = `${sk}|${e.side}`;
       if (e.camKey !== ck || e.epoch !== epoch) {
@@ -230,11 +233,11 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       }
 
       if (!e.painted) {
-        paintFaceBg(e.ctx, e.side, 0, 0, 1, spanW);
+        paintFaceBg(e.ctx, e.side, 0, 0, zoom, spanW);
         e.painted = true;
         if (!cachedSnap) e.dirty = false; // marked dirty again when its strokes arrive
       }
-      if (e.dirty) waiting.push({ e, spanW, strokes: cachedSnap ? cachedSnap.strokes : [], loaded: Boolean(cachedSnap) || sid == null, hero });
+      if (e.dirty) waiting.push({ e, spanW, zoom, strokes: cachedSnap ? cachedSnap.strokes : [], loaded: Boolean(cachedSnap) || sid == null, hero });
     }
 
     waiting.sort((a, b) => Number(b.hero) - Number(a.hero));
@@ -243,7 +246,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, fetchF
       if (!job) {
         const w = waiting.shift();
         if (!w.e.dirty) continue;
-        startJob(w.e, w.spanW, w.strokes, w.loaded);
+        startJob(w.e, w.spanW, w.strokes, w.loaded, w.zoom);
       }
       if (!stepJob(deadline, clock) || clock() >= deadline) break;
     }

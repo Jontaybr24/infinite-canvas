@@ -51,7 +51,7 @@ export function needsRim(color) {
 }
 export const RIM = 'rgba(176, 200, 255, 0.4)';
 
-export function paintSpaceMark(ctx, m, view, alpha) {
+export function paintSpaceMark(ctx, m, view, alpha, rim = true) {
   const runs = [];
   let run = null;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -73,7 +73,7 @@ export function paintSpaceMark(ctx, m, view, alpha) {
     const pad = MARGIN_PX + widthAt(close) * 2;
     if (maxX < -pad || minX > view.vw + pad || maxY < -pad || minY > view.vh + pad) return;
     const style = { color: m.color, opacity: m.opacity * alpha, width: 1 };
-    if (needsRim(m.color)) {
+    if (rim && needsRim(m.color)) {
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (const pt of pts) ctx.lineTo(pt.x, pt.y);

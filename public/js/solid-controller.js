@@ -1,5 +1,6 @@
-// Loads the space view the first time it is needed and passes messages between it and the page.
-// Until then a page only pays for the flat canvas.
+// Loads the 3D views the first time they are needed and passes messages between them and the page: the
+// volume (all canvases of one shape, seen from inside) and the dark space with all shapes. Until then a page
+// only pays for the flat canvas.
 
 export function createSolidController({
   stageEl,
@@ -10,9 +11,10 @@ export function createSolidController({
   onLiftedChange,
   onLandFace,
   onSync,
+  onMove = null, // the volume was moved: X, Y or Z changed
   spaceHost = null, // tools for the 3D brush; pages without it can only look
 }) {
-  let parts = null; // { view, air, hud, controls, textures }
+  let parts = null; // { space, volume, air, hud, ... }
   let loading = null;
   let lifted = false;
   let lastSpot = '';
@@ -20,24 +22,26 @@ export function createSolidController({
   let darkCorner = false;
 
   function sync() {
-    const { view, air, hud, spinner } = parts;
+    const { space, volume, air, hud, spinner } = parts;
     air.sync();
+    const free = volume.isFree;
+    const { face } = volume;
     hud.sync({
-      on: view.isOn && !view.landing, focus: view.focus, last: solidState.solid, face: view.focus ? view.faceOf(view.focus) : 0,
+      on: free || (space.isOn && !space.landing), focus: free ? volume.focus : null, last: solidState.solid, face,
       painting: air.on, plane: air.plane, depthText: `Depth ${Math.round(air.depth * 100)}`,
     });
-    const { focus, turning } = view;
-    if (solidState.rootId == null || (view.isOn && !focus)) spinner.sync(null);
-    else if (!view.isOn || turning) spinner.sync({ solid: solidState.solid, face: solidState.faceIndex, free: false, live: null });
-    else spinner.sync({ solid: focus, face: view.faceOf(focus), free: !view.landing, live: view.turnOf(focus) });
-    const up = view.isOn && !turning; // a turn from face to face leaves the drawing tools where they are
+    if (solidState.rootId == null || space.isOn) spinner.sync(null);
+    else if (free) spinner.sync({ solid: volume.focus, face, free: true, live: volume.turn });
+    else spinner.sync({ solid: solidState.solid, face: solidState.faceIndex, free: false, live: null });
+    const up = space.isOn || free; // a turn from face to face leaves the drawing tools where they are
+    document.body.classList.toggle('in-space', space.isOn);
+    document.body.classList.toggle('in-volume', free);
+    document.body.classList.toggle('air-brush', air.on);
     if (lifted !== up) {
       lifted = up;
-      document.body.classList.toggle('in-space', lifted);
       if (onLiftedChange) onLiftedChange(lifted);
     }
-    document.body.classList.toggle('air-brush', air.on);
-    const spot = `${view.isOn}|${view.focus}|${view.focus && view.faceOf(view.focus)}`;
+    const spot = `${space.isOn}|${free}|${face}|${solidState.solid}`;
     if (spot !== lastSpot) { lastSpot = spot; if (onSync) onSync(); }
   }
 
@@ -45,10 +49,11 @@ export function createSolidController({
     if (!loading) {
       loading = Promise.all([
         import('./face-textures.js'), import('./space-view.js'), import('./space-air.js'), import('./space-hud.js'), import('./space-controls.js'),
-        import('./face-cast.js'), import('./volume-spinner.js'),
-      ]).then(([ft, sv, sa, sh, sc, fc, vs]) => {
+        import('./face-cast.js'), import('./volume-spinner.js'), import('./volume-view.js'), import('./volume-layers.js'), import('./volume-controls.js'),
+        import('./dive-layer.js'), import('./leave-guard.js'),
+      ]).then(([ft, sv, sa, sh, sc, fc, vs, vv, vl, vc, dl, lg]) => {
         const textures = ft.createFaceTextures({
-          onDirty: () => { if (parts && parts.view.isOn) renderer.scheduleDraw(); },
+          onDirty: () => { if (parts && parts.space.isOn) renderer.scheduleDraw(); },
           getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
           getMaxTime: () => renderer.getMaxTime(),
         });
@@ -58,35 +63,45 @@ export function createSolidController({
           queued = true;
           queueMicrotask(() => { queued = false; if (parts) sync(); });
         };
-        const view = sv.createSpaceView({
-          stageEl, camera, renderer, solidState, textures, onChange: later, onLeave: onBeforeLift,
-          onLand() { if (onLandFace) onLandFace(solidState.faceIndex, true); },
-          onTurn: (q) => { if (parts) parts.spinner.follow(q); },
+        const redraw = () => renderer.scheduleDraw();
+        const getFilter = () => ({ hideFlagged: renderer.isNsfwFilterEnabled(), maxTimeMs: renderer.getMaxTime() });
+        const dives = dl.createDiveLayer({ solidState, onChange: redraw });
+        const landed = () => { if (onLandFace) onLandFace(solidState.faceIndex, true); };
+        const space = sv.createSpaceView({ stageEl, camera, renderer, solidState, textures, dives, getFilter, onChange: later, onLeave: onBeforeLift, onLand: landed });
+        const warn = lg.createLeaveHint();
+        const guard = lg.createLeaveGuard({ onWarn: warn, onLeave: showAll });
+        const volume = vv.createVolumeView({
+          stageEl, camera, renderer, solidState, dives, getFilter, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
+          layers: vl.createVolumeLayers({ solidState, getFilter, onDirty: redraw }),
+          onTurn: (q) => { if (parts && volume.isFree) parts.spinner.follow(q); },
+          onPastEnd: (factor) => guard.push(factor),
         });
-        const air = sa.createSpaceAir({ view, renderer, solidState, host: spaceHost, onChange: later });
-        view.setExtra(air);
+        const air = sa.createSpaceAir({ view: volume, renderer, solidState, host: spaceHost, onChange: later });
+        volume.setExtra(air);
         const toggleBrush = spaceHost ? () => air.setBrush(!air.on) : null;
-        const controls = sc.createSpaceControls({
-          stageEl, view, renderer, solidState, getBrush: () => (spaceHost ? air : null), onToggleBrush: toggleBrush,
-          onTap: (sx, sy, e) => Boolean(tapHandler && view.focus && tapHandler(sx, sy, e)),
-          onHostKey: spaceHost && spaceHost.key, onMode: later,
+        const spaceControls = sc.createSpaceControls({ stageEl, view: space, renderer, solidState });
+        const controls = vc.createVolumeControls({
+          stageEl, view: volume, renderer, getBrush: () => (spaceHost ? air : null), onToggleBrush: toggleBrush,
+          onTap: (sx, sy, e) => Boolean(tapHandler && tapHandler(sx, sy, e)),
+          onHostKey: spaceHost && spaceHost.key, onMode: later, onAllShapes: showAll, onOrigin: () => volume.goOrigin(),
         });
         const hud = sh.createSpaceHud({
-          resized: view.refit, open: (name) => view.enter(name), overview: view.showAll, step: controls.step,
-          enter: () => view.enter(view.focus), toggleBrush, setPlane: air.setPlane, resetDepth: air.resetDepth,
+          resized() { space.refit(); volume.refit(); }, open: (name) => space.enter(name), overview: showAll, step: controls.step,
+          enter: () => volume.land(), toggleBrush, setPlane: air.setPlane, resetDepth: air.resetDepth,
         });
         const spinner = vs.createVolumeSpinner({
-          onTurn: (axis, angle) => { if (view.focus && !air.painting) view.rotate(view.focus, axis, angle); },
-          onRelease: () => { if (view.focus && !air.painting) view.release(view.focus); },
+          onTurn: (axis, angle) => { if (!air.painting) volume.rotate(axis, angle); },
+          onRelease: () => volume.release(),
           onFace: (face) => {
-            if (!view.isOn || view.turning) view.turnTo(face);
-            else if (view.focus && !air.painting) view.snapTo(view.focus, face);
+            if (!volume.isFree) volume.turnTo(face);
+            else if (!air.painting) volume.show(face);
           },
           onFree: setFree,
+          onReach: volume.warm,
         });
         spinner.updateContrast(darkCorner);
-        const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives: view.dives, tiles, onChange: redraw }));
-        parts = { view, air, hud, controls, textures, cast, spinner };
+        const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives, tiles, onChange: redraw }));
+        parts = { space, volume, air, hud, controls, spaceControls, textures, dives, cast, spinner, guard };
         sync();
         return parts;
       });
@@ -97,29 +112,49 @@ export function createSolidController({
 
   const each = (fn) => { if (parts) fn(parts); };
 
-  // Free: the shape floats in front and turns any way. Face: its nearest face becomes the canvas.
+  // Free: the walls come into sight and turn any way. Face: the wall in front fills the screen.
   async function setFree(on) {
-    const { view } = await load();
-    if (on) view.focusOn(view.focus || solidState.solid); else if (view.focus) view.enter(view.focus);
+    const { volume } = await load();
+    if (on) volume.setFree(); else if (volume.isFree) volume.land();
   }
+  async function showAll() {
+    const { volume, space, guard } = await load();
+    guard.reset();
+    if (volume.landing) return;
+    volume.leaveNow();
+    space.showAll();
+  }
+  const isOn = () => Boolean(parts && (parts.space.isOn || parts.volume.isOn));
 
   return {
     preload: () => load().catch(() => {}),
-    get isLifted() { return Boolean(parts && parts.view.isOn); },
-    get isFocused() { return Boolean(parts && parts.view.isOn && parts.view.focus); },
+    get isLifted() { return isOn(); }, // something else than the flat canvas is on the screen
+    get isDark() { return Boolean(parts && parts.space.isOn); },
+    get isFocused() { return Boolean(parts && parts.volume.isFree); },
     get isPainting3D() { return Boolean(parts && parts.air.on); },
     get spaceMarks() { return parts ? parts.air.marks : null; },
     get place() { // the shape and face the person looks at, or null on the flat canvas
-      if (!parts || !parts.view.isOn) return null;
-      const solid = parts.view.focus;
-      return { solid, face: solid ? parts.view.faceOf(solid) : 0 };
+      if (!isOn()) return null;
+      const { volume } = parts;
+      return volume.isOn ? { solid: volume.focus, face: volume.face } : { solid: null, face: 0 };
     },
-    async showAll() { (await load()).view.showAll(); },
+    showAll,
     setFree,
-    async lookAt(target) { (await load()).air.lookAt(target); },
+    // Zooming out past the outermost layer: first a warning, the next time out to all shapes
+    async pastEnd(factor) { (await load()).guard.push(factor); },
+    // Out of this face and into the first one, at 0, 0, 0
+    async goOrigin() {
+      const { space, volume } = await load();
+      if (!space.isOn) volume.goOrigin();
+    },
+    async lookAt(target) {
+      const { space, air } = await load();
+      space.leaveNow();
+      air.lookAt(target);
+    },
     // Without a flight: used by links, bookmarks and "Show Me".
     async openFace(solid, face) {
-      if (parts && parts.view.isOn) parts.view.leaveNow();
+      if (parts) { parts.space.leaveNow(); parts.volume.leaveNow(); }
       solidState.setSolid(solid, camera, face);
       each(sync);
       if (onLandFace) onLandFace(solidState.faceIndex, true);
@@ -129,16 +164,16 @@ export function createSolidController({
     setTapHandler(fn) { tapHandler = fn; },
     refreshTools() { each(sync); },
     updateContrast(dark) { darkCorner = dark; each((p) => p.spinner.updateContrast(dark)); },
-    syncRootCanvas() { each((p) => { p.view.sheetsChanged(); p.air.reload(); sync(); }); },
-    setNsfwFilterEnabled(en) { each((p) => p.view.setNsfwFilterEnabled(en)); },
-    setMaxTime(ts) { each((p) => p.view.setMaxTime(ts)); },
-    onLiveEvent(type, sid, p) { each((q) => { q.cast.onLiveEvent(type, sid, p); q.view.onLiveEvent(type, sid, p); q.air.onLiveEvent(type, sid, p); }); },
-    onReconnect() { each((p) => { p.cast.reload(); p.textures.markStale(); p.view.sheetsChanged(); p.air.reload(); }); },
-    resize() { each((p) => p.view.resize()); },
+    syncRootCanvas() { each((p) => { p.dives.reload(); p.space.sheetsChanged(); p.air.reload(); sync(); }); },
+    setNsfwFilterEnabled(en) { each((p) => { p.space.setNsfwFilterEnabled(en); p.volume.filterChanged(en); }); },
+    setMaxTime(ts) { each((p) => { p.space.setMaxTime(ts); p.volume.filterChanged(false); }); },
+    onLiveEvent(type, sid, p) { each((q) => { q.cast.onLiveEvent(type, sid, p); q.dives.onLiveEvent(type, sid, p); q.space.onLiveEvent(type, sid, p); q.volume.onLiveEvent(type, sid, p); q.air.onLiveEvent(type, sid, p); }); },
+    onReconnect() { each((p) => { p.cast.reload(); p.textures.markStale(); p.dives.reload(); p.space.sheetsChanged(); p.volume.markStale(); p.air.reload(); }); },
+    resize() { each((p) => { p.space.resize(); p.volume.resize(); }); },
     destroy() {
-      each((p) => { p.controls.destroy(); p.air.destroy(); p.view.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); });
+      each((p) => { p.controls.destroy(); p.spaceControls.destroy(); p.air.destroy(); p.volume.destroy(); p.space.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); });
       parts = null;
-      document.body.classList.remove('in-space', 'air-brush');
+      document.body.classList.remove('in-space', 'in-volume', 'air-brush');
     },
   };
 }

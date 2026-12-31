@@ -147,6 +147,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   homeBtn.type = 'button';
   homeBtn.className = 'warp-btn';
   homeBtn.textContent = 'Origin';
+  homeBtn.title = 'Fly to 0, 0, 0 on the first face (0)';
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'warp-btn';
@@ -247,7 +248,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   });
 
   homeBtn.addEventListener('click', () => {
-    warpTo(0, 0, 0);
+    if (!opts.onOrigin || !opts.onOrigin()) warpTo(0, 0, 0);
     setOpen(false);
   });
 

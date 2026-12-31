@@ -12,9 +12,11 @@ import {
 import { planeToSpace } from '../public/shared/space-math.js';
 import { createCamera } from '../public/js/camera.js';
 import { createDiveLayer, joinDives } from '../public/js/dive-layer.js';
+import { createLeaveGuard } from '../public/js/leave-guard.js';
 import { createSolidState } from '../public/js/solid-state.js';
 import { createSpaceBrush, planeFor } from '../public/js/space-brush.js';
 import { createSpaceView } from '../public/js/space-view.js';
+import { createVolumeView } from '../public/js/volume-view.js';
 import { createTileStore } from '../public/js/tiles.js';
 
 const SCREENS = [[360, 740], [740, 360], [820, 1100], [1280, 800], [2560, 1080]];
@@ -161,62 +163,58 @@ async function inBrowser(fn) {
   }
 }
 
-test('space view: leave a canvas, turn a shape freely, bring faces to the front, and land on another canvas', async () => {
+// What the 3D views need from the flat canvas
+function fakePage(sheets) {
+  const camera = createCamera();
+  const solidState = createSolidState();
+  solidState.setRootCanvas({ id: 1, sheets });
+  const page = { camera, solidState, painter: null, paper: false, canvasIds: [], landed: [], now: performance.now() };
+  page.renderer = {
+    size: { vw: 1280, vh: 800 }, dpr: 1, scheduleDraw() {}, setLiftedRenderer(fn, paper) { page.painter = fn; page.paper = Boolean(paper); },
+    isNsfwFilterEnabled: () => true, getMaxTime: () => null, setCanvasId: (id) => page.canvasIds.push(id), prefetchView() {},
+    getStrokesInSight: () => [], takeInk: () => ({}), sampleLuminance: () => 1,
+  };
+  page.host = {
+    camera, solidState, renderer: page.renderer, onChange() {}, getFilter: () => ({ hideFlagged: true, maxTimeMs: null }),
+    onLand: () => page.landed.push(solidState.activeFaceKey() || 'flat'), dives: { want() {}, lines: () => [], paint() {} },
+  };
+  page.frame = (ms = 16) => { page.now += ms; return page.painter && page.painter(fakeCtx(), 1280, 800, 1, page.now); };
+  page.settle = () => { for (let i = 0; i < 400 && page.painter; i++) if (!page.frame()) break; };
+  return page;
+}
+
+test('all shapes: leave a canvas, turn a shape, and land at the middle of the outermost layer of a face', async () => {
   await inBrowser(async ({ stageEl }) => {
-    let painter = null;
-    const canvasIds = [];
-    const landed = [];
-    const camera = createCamera();
+    const page = fakePage([{ face: 'icosahedron-7', id: 77, outerZ: -4 }, { face: 'cube-front', id: 80, outerZ: 1.5 }]);
+    const { camera, solidState, settle } = page;
     camera.setView(150, -80, 1);
-    const solidState = createSolidState();
-    solidState.setRootCanvas({ id: 1, sheets: [{ face: 'icosahedron-7', id: 77 }] });
-    const renderer = {
-      size: { vw: 1280, vh: 800 }, scheduleDraw() {}, setLiftedRenderer(fn) { painter = fn; }, isNsfwFilterEnabled: () => true,
-      getMaxTime: () => null, setCanvasId: (id) => canvasIds.push(id), prefetchView() {},
-    };
-    const textures = new Proxy({}, { get: () => () => null });
-    const view = createSpaceView({ stageEl, camera, renderer, solidState, textures, onChange() {}, onLand: () => landed.push(solidState.activeFaceKey()) });
-    let now = performance.now();
-    const settle = () => { for (let i = 0; i < 200 && painter; i++) { now += 40; if (!painter(fakeCtx(), 1280, 800, 1, now)) break; } };
+    const units = new Map();
+    const textures = new Proxy({}, { get: (_t, k) => (k === 'prepareVisible' ? (shape, list, _s, { unitPx }) => { for (const f of list) units.set(`${shape.name}:${f}`, unitPx(f)); return false; } : () => null) });
+    const view = createSpaceView({ ...page.host, stageEl, textures });
 
     view.showAll();
     assert.equal(view.isOn, true);
+    assert.equal(page.paper, false, 'in the dark');
     assert.ok(Math.abs(view.camera.s * 1.16 / Math.SQRT2 - faceInradiusPx(1280, 800)) < 1e-6, 'the flight starts exactly at the size of the canvas');
     settle();
-    assert.equal(view.focus, null);
+    assert.equal(units.get('cube:0'), FACE_UNIT / 2 ** 1.5, 'a face shows the zoom level of its outermost layer');
+    assert.equal(units.get('flat:0'), FACE_UNIT, 'nothing is drawn there');
 
-    view.focusOn('icosahedron');
-    settle();
-    assert.equal(view.focus, 'icosahedron');
-    const upright = (name, face) => {
-      const M = quatToMat(view.turnOf(name));
-      const { U, V } = getShape(name).faces[face];
-      const [u, v] = [matMulVec(M, U), matMulVec(M, V)];
-      return Math.hypot(u[0] - 1, u[1], v[0], v[1] - 1) < 1e-6;
-    };
-    for (const name of SOLIDS) {
-      view.focusOn(name);
-      settle();
-      for (const { index } of getShape(name).faces) {
-        view.snapTo(name, index);
-        settle();
-        assert.ok(upright(name, index), `${name} ${index}`);
-      }
-    }
-
-    view.rotate('icosahedron', [0, 1, 0], 0.2);
-    const kept = view.turnOf('icosahedron');
+    // Turned by hand it goes back to the nearest face, seen a little from the side.
+    view.rotate('icosahedron', [0, 1, 0], 0.7);
     view.release('icosahedron');
     settle();
-    assert.equal(view.turnOf('icosahedron'), kept, 'stays as it was let go');
+    const near = frontFace('icosahedron', quatToMat(view.turnOf('icosahedron')));
+    const [a, b] = [view.turnOf('icosahedron'), tilted('icosahedron', near)];
+    assert.ok(Math.abs(Math.abs(a.reduce((n, v, i) => n + v * b[i], 0)) - 1) < 1e-6);
 
     view.enter('icosahedron', 7);
     settle();
     assert.equal(view.isOn, false);
-    assert.equal(painter, null);
-    assert.equal(canvasIds.at(-1), 77);
-    assert.deepEqual(landed, ['icosahedron-7']);
-    assert.deepEqual([camera.x, camera.y, camera.z], [0, 0, 0], 'at the origin of the new canvas');
+    assert.equal(page.painter, null);
+    assert.equal(page.canvasIds.at(-1), 77);
+    assert.deepEqual(page.landed, ['icosahedron-7']);
+    assert.deepEqual([camera.x, camera.y, camera.z], [0, 0, -4], 'where its picture was');
 
     // And back out and in again: the same canvas keeps its view.
     camera.setView(400, 300, 2);
@@ -225,62 +223,157 @@ test('space view: leave a canvas, turn a shape freely, bring faces to the front,
     view.goBack();
     settle();
     assert.deepEqual([camera.x, camera.y, camera.z], [400, 300, 2]);
-
-    // Another face of the same shape opens at the same X, Y and Z, from the canvas and from space.
-    view.turnTo(3);
-    assert.ok(view.turning);
-    now = performance.now();
-    let farthest = Infinity;
-    for (let i = 0; i < 200 && painter; i++) { now += 16; farthest = Math.min(farthest, view.facePx('icosahedron')); painter(fakeCtx(), 1280, 800, 1, now); }
-    assert.ok(farthest < view.restPx('icosahedron') * 1.6, 'steps back far enough to show the turn');
-    assert.deepEqual([solidState.activeFaceKey(), camera.x, camera.y, camera.z], ['icosahedron-3', 400, 300, 2]);
-    // The last face picked on the way comes next; one picked before the turn was cut short is forgotten.
-    view.turnTo(5);
-    view.turnTo(9);
-    view.turnTo(8);
-    now = performance.now();
-    for (let i = 0; i < 400 && painter; i++) { now += 16; painter(fakeCtx(), 1280, 800, 1, now); }
-    assert.equal(solidState.activeFaceKey(), 'icosahedron-8');
-    view.turnTo(5);
-    view.turnTo(9);
-    view.leaveNow();
-    view.showAll();
-    settle();
-    view.goBack();
-    settle();
-    assert.equal(view.isOn, false);
-    assert.equal(solidState.activeFaceKey(), 'icosahedron-5');
-    // A face picked while the shape still flies out stays in front.
-    view.focusOn('icosahedron');
-    view.snapTo('icosahedron', 2);
-    settle();
-    assert.ok(upright('icosahedron', 2));
-    view.snapTo('icosahedron', 11);
-    settle();
-    view.enter('icosahedron');
-    settle();
-    assert.deepEqual([solidState.activeFaceKey(), camera.x, camera.y, camera.z], ['icosahedron-11', 400, 300, 2]);
     view.showAll();
     settle();
     view.enter('cube');
     settle();
-    assert.deepEqual([solidState.solid, camera.x, camera.y, camera.z], ['cube', 0, 0, 0], 'another shape starts at its origin');
+    assert.deepEqual([solidState.solid, camera.x, camera.y, Number(camera.z.toFixed(9))], ['cube', 0, 0, 1.5]);
+
+    // A drawing further out than all others moves the picture out too.
+    solidState.noteStroke(80, { q: 1 / (8 * 2 ** -3) });
+    solidState.noteStroke(80, { q: 1 / (8 * 2 ** 5) });
+    assert.equal(solidState.outerZ('cube', 0), -3);
     view.destroy();
   });
+});
+
+test('the volume: faces snap inside it at the same X, Y and Z, nothing zooms out, and Origin leads to the first face', async () => {
+  await inBrowser(async ({ stageEl }) => {
+    const page = fakePage([{ face: 'cube-3', id: 93 }]);
+    const { camera, solidState, settle } = page;
+    const asked = [];
+    const layers = {
+      prepare(name, list, at) { asked.push({ name, list, at }); return false; }, ready: () => true, get: () => ({ sheets: [], z: camera.z }), give() {}, clear() {}, refresh() {}, onLiveEvent() {},
+    };
+    const outs = [];
+    const view = createVolumeView({ ...page.host, stageEl, layers, onPastEnd: (f) => outs.push(f) });
+    const upright = (name, face) => {
+      const M = quatToMat(view.turn);
+      const { U, V } = getShape(name).faces[face];
+      const [u, v] = [matMulVec(M, U), matMulVec(M, V)];
+      return Math.hypot(u[0] - 1, u[1], v[0], v[1] - 1) < 1e-6;
+    };
+
+    // From every face to every other, wherever the person is
+    for (const name of SOLIDS) {
+      solidState.setSolid(name, null, 0);
+      camera.setView(400, -300, 2);
+      const n = getShape(name).faces.length;
+      for (let i = 1; i <= n; i++) {
+        view.turnTo(i % n);
+        assert.equal(view.isOn, true);
+        assert.equal(page.paper, true, 'on the paper of the canvas');
+        assert.equal(view.isFree, false);
+        let smallest = Infinity;
+        for (let k = 0; k < 200 && page.painter; k++) {
+          const f = view.frame();
+          smallest = Math.min(smallest, f.wall);
+          assert.equal(f.px, FACE_UNIT * 4, 'the zoom does not change on the way');
+          page.frame();
+        }
+        assert.ok(smallest >= Math.hypot(1280, 800) / 2, 'the walls never come into the screen');
+        assert.equal(view.isOn, false);
+        assert.ok(upright(name, i % n), `${name} ${i % n}`);
+        assert.equal(solidState.faceIndex, i % n);
+        assert.deepEqual([camera.x, camera.y, camera.z], [400, -300, 2]);
+      }
+    }
+    assert.ok(asked.every(({ at }) => at.z === 2 && Math.abs(at.x - 400) < 1e-9 && Math.abs(at.y + 300) < 1e-9), 'all walls show the same place');
+
+    // The last face picked on the way comes next.
+    solidState.setSolid('cube', null, 0);
+    view.turnTo(5);
+    view.turnTo(2);
+    view.turnTo(3);
+    settle();
+    settle();
+    assert.equal(solidState.activeFaceKey(), 'cube-3');
+    assert.equal(page.canvasIds.at(-1), 93);
+
+    // Free: all of it in sight, stays as it is let go, and a turn never leaves the place.
+    view.setFree();
+    settle();
+    assert.equal(view.isFree, true);
+    assert.ok(view.frame().wall * getShape('cube').radius < 440, 'the whole volume is on the screen');
+    view.rotate([0, 1, 0], 1);
+    const kept = view.turn;
+    view.release();
+    settle();
+    assert.equal(view.turn, kept);
+    assert.deepEqual([camera.x, camera.y, camera.z], [400, -300, 2]);
+    // The wall in front follows the hand; zooming keeps the spot under the pointer.
+    const { U, V, c } = getShape('cube').faces[view.face];
+    const spotAt = (sx, sy) => { // where on the canvas of the front wall a point of the screen is
+      const f = view.frame();
+      const [u, v, m] = [U, V, c].map((a) => matMulVec(f.M, a));
+      const k = f.px / FACE_UNIT;
+      const dx = sx - f.cx - m[0] * f.wall, dy = sy - f.cy - m[1] * f.wall;
+      const det = (u[0] * v[1] - v[0] * u[1]) * k;
+      return [camera.x + (dx * v[1] - dy * v[0]) / det, camera.y + (dy * u[0] - dx * u[1]) / det];
+    };
+    const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-6 * Math.max(1, Math.hypot(...p));
+    const held = spotAt(600, 380);
+    view.pan(35, -20);
+    assert.ok(near(held, spotAt(635, 360)));
+    // Past the outermost layer it only tells, and stays.
+    camera.setView(camera.x, camera.y, -12);
+    view.zoom(0.8, 640, 400, true);
+    assert.deepEqual(outs, [0.8]);
+    assert.equal(view.isFree, true);
+    camera.setView(400, -300, 2);
+    view.land(1);
+    settle();
+    assert.deepEqual([solidState.activeFaceKey(), camera.x, camera.y, camera.z], ['cube-1', 400, -300, 2]);
+
+    // Origin: out of this face, around, into the first one at 0, 0, 0.
+    assert.equal(view.goOrigin(), true);
+    let least = Infinity;
+    for (let k = 0; k < 300 && page.painter; k++) { least = Math.min(least, view.frame().wall); page.frame(); }
+    assert.ok(least < 330, 'the volume comes into sight on the way');
+    assert.deepEqual([solidState.activeFaceKey(), camera.x, camera.y, camera.z], ['cube-front', 0, 0, 0]);
+    assert.equal(view.goOrigin(), false, 'already there');
+
+    // A drawing in the air is seen the way its artist did.
+    view.lookAt('cube', quatAxisAngle(0, 1, 0, 0.4), { x: 50, y: 20, z: 1, d: -90 });
+    const f = view.frame();
+    assert.ok(Math.abs(f.at.x - 50) < 1e-9 && Math.abs(f.at.y - 20) < 1e-9 && Math.abs(f.at.d + 90) < 1e-9 && Math.abs(f.px - FACE_UNIT * 2) < 1e-6);
+    view.destroy();
+    assert.equal(page.painter, null);
+  });
+});
+
+test('leaving a canvas takes a second try, and moving around at the outermost layer never leaves', () => {
+  let now = 0;
+  const seen = [];
+  const guard = createLeaveGuard({ onWarn: (on) => seen.push(on ? 'warn' : 'quiet'), onLeave: () => seen.push('left'), clock: () => now });
+  for (let i = 0; i < 60; i++) { now += 50; guard.push(0.7); } // one long scroll
+  assert.deepEqual(seen, ['warn']);
+  now += 500;
+  for (let i = 0; i < 30; i++) { now += 16; guard.push(i % 2 ? 0.997 : 0.999); } // two fingers that pan
+  assert.deepEqual(seen, ['warn'], 'a wobble is no try');
+  now += 500;
+  guard.push(0.7);
+  assert.deepEqual(seen, ['warn', 'quiet', 'left']);
+  now += 500;
+  guard.push(0.7);
+  assert.equal(seen.at(-1), 'warn', 'and next time it warns again');
+  now += 20_000;
+  guard.push(0.7);
+  assert.equal(seen.filter((s) => s === 'left').length, 1, 'a warning from long ago does not count');
 });
 
 test('3D brush: Shift moves sideways and deeper, Ctrl up and deeper, and the guide ties it to two levels', () => {
   assert.deepEqual([{}, { shiftKey: true }, { ctrlKey: true }, { metaKey: true }].map((e) => planeFor(e, 'xy')), ['xy', 'xz', 'yz', 'yz']);
   const M = quatToMat(quatAxisAngle(0, 1, 0, 0));
-  const frame = { name: 'cube', cx: 500, cy: 400, px: 200, M, q: [0, 0, 0, 1], camera: {} };
+  const frame = { name: 'cube', body: 'cube', cx: 500, cy: 400, px: 200, wall: 200, at: { x: 0, y: 0, d: 0 }, M, q: [0, 0, 0, 1], camera: {} };
   const brush = createSpaceBrush({ getFrame: () => frame, getMarks: () => [], onChange() {}, host: { toast() {}, zAxis: () => 'off' } });
   brush.hover({}, 600, 400);
   brush.hover({ shiftKey: true }, 640, 350);
   assert.deepEqual([brush.tip.sx, brush.tip.sy], [640, 400], 'Shift: sideways only');
-  assert.equal(brush.depth, 180, 'up on the screen goes away from the person');
+  assert.equal(brush.depth, 0.25, 'up on the screen goes away from the person');
   brush.hover({ ctrlKey: true }, 690, 330);
   assert.deepEqual([brush.tip.sx, brush.tip.sy], [640, 380], 'Ctrl: up and down only');
-  assert.equal(brush.depth, 360);
+  assert.equal(brush.depth, 0.5);
   const levels = [];
   brush.paintGuide(fakeCtx(), frame, (_ctx, _name, _M, _px, _cx, _cy, level) => levels.push(level));
   assert.equal(levels.length, 2);
@@ -336,7 +429,7 @@ test('the shape ends at its walls: outline, depth along a line of sight, and cut
 
 test('3D brush: lines end at the wall of the shape and start again when the pointer comes back', () => {
   for (const name of ['cube', 'flat']) {
-    const frame = { name, cx: 500, cy: 400, px: 200, M: quatToMat([0, 0, 0, 1]), q: [0, 0, 0, 1], camera: { camDist: 1, near: 1 } };
+    const frame = { name, body: 'cube', cx: 500, cy: 400, px: 200, wall: 200, at: { x: 0, y: 0, d: 0 }, M: quatToMat([0, 0, 0, 1]), q: [0, 0, 0, 1], camera: { camDist: 1, near: 1 } };
     const sent = [];
     const lines = [];
     const brush = createSpaceBrush({
@@ -352,7 +445,7 @@ test('3D brush: lines end at the wall of the shape and start again when the poin
     at(560, 310);
     brush.scroll(4000);
     for (let i = 1; i < 30; i++) brush.tick(performance.now() + i * 50);
-    assert.ok(brush.depth <= FACE_UNIT, 'scrolling stops at the wall');
+    assert.ok(brush.depth <= 1, 'scrolling stops at the wall');
     brush.finish();
     assert.equal(sent.length, 2, name);
     const spots = sent.map((s) => decodePoints(fromBase64(s.pts), s.ox, s.oy, s.q));

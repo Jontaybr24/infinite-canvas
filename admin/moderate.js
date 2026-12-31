@@ -177,7 +177,7 @@ function attachModeration(viewer) {
   const topLinks = [...document.querySelectorAll('.top-nav .nav-link')];
   function paintContrast() {
     const { vw, vh } = renderer.size;
-    const isDark = (x, y) => isLifted() || renderer.sampleLuminance(x, Math.max(0, y)) < 0.45;
+    const isDark = (x, y) => Boolean(viewer.solidCtrl && viewer.solidCtrl.isDark) || renderer.sampleLuminance(x, Math.max(0, y)) < 0.45;
     const darkTop = isDark(vw - 60, 30);
     modBar.classList.toggle('on-dark', isDark(vw * 0.5, vh - 40));
     for (const el of topLinks) el.classList.toggle('on-dark', darkTop);

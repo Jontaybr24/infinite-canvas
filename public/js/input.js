@@ -234,11 +234,11 @@ export function createInput(canvasEl, camera, renderer, opts) {
     zDiveRaf = requestAnimationFrame(step);
   }
 
-  // Zooming out further than the canvas goes leaves it. Never in the middle of a stroke.
+  // Zooming out further than the canvas goes leaves it, after a warning. Never in the middle of a stroke.
   function leftByZoomingOut(factor) {
     if (!opts.onZoomOutPastEnd || factor >= 1 || mode === 'draw' || camera.zoom > ZOOM_MIN * 1.002) return false;
-    opts.onZoomOutPastEnd();
-    return true;
+    opts.onZoomOutPastEnd(factor); // only warns at first, so everything else goes on
+    return isLiftedNow();
   }
 
   function onPointerDown(e) {
@@ -550,6 +550,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     else if (k === 'escape' && pickerMode) { e.preventDefault(); setPickerMode(false); }
     else if (k === '0') {
       e.preventDefault();
+      if (opts.onOrigin && opts.onOrigin()) return;
       camera.home();
       renderer.scheduleDraw(true);
       updateCursor();

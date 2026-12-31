@@ -80,3 +80,20 @@ test('a crowded face is painted over several frames instead of freezing one', as
   t.finish();
   assert.equal(t.seen(0).length, 6000);
 });
+
+test('every face can show its own zoom level, and is painted anew when that changes', () => {
+  const cube = getSolid('cube');
+  const asked = [];
+  const tex = createFaceTextures({
+    makeCanvas, getNsfwEnabled: () => true, getMaxTime: () => null,
+    fetchFaceBatchFn: (items) => { asked.push(...items); return new Promise(() => {}); },
+  });
+  const units = [720, 90];
+  tex.prepareVisible(cube, [0, 1], { sheetIdFor: (_s, f) => 10 + f }, { unitPx: (f) => units[f], hero: -1, now: 0 });
+  assert.equal(asked.length, 2);
+  const spans = () => asked.map((it) => it.span);
+  assert.ok(Math.abs(spans()[0] / spans()[1] - 8) < 1e-6, 'eight times as far out shows eight times as much');
+  units[1] = 45;
+  tex.prepareVisible(cube, [0, 1], { sheetIdFor: (_s, f) => 10 + f }, { unitPx: (f) => units[f], hero: -1, now: 0 });
+  assert.equal(asked.length, 3, 'only the changed one is asked for again');
+});

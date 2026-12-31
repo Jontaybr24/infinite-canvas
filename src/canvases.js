@@ -40,12 +40,13 @@ export function getSheetsForRoot(dbCtx, rootId) {
     face: r.face,
     id: r.id,
     strokeCount: r.stroke_count,
+    outerZ: dbCtx.spatial.outer.zOf(r.id),
   }));
 }
 
 export function formatRootCanvas(dbCtx, row, nowMs, limits) {
   if (!row) return null;
-  return formatCanvas(row, nowMs, limits, getSheetsForRoot(dbCtx, row.id));
+  return { ...formatCanvas(row, nowMs, limits, getSheetsForRoot(dbCtx, row.id)), outerZ: dbCtx.spatial.outer.zOf(row.id) };
 }
 
 export function resolveRootId(dbCtx, canvasId) {

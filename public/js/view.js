@@ -46,6 +46,12 @@ const faceChangeListeners = [];
 const liftedListeners = [];
 
 const goFree = () => ensureSolidController().then((c) => c.setFree(true));
+// To 0, 0, 0 on the first face. False on that face itself, where a plain glide is enough.
+function goOrigin() {
+  if (solidState.faceIndex === 0 && !(solidCtrl && solidCtrl.isLifted)) return false;
+  ensureSolidController().then((c) => c.goOrigin());
+  return true;
+}
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
 const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes });
 const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
@@ -103,6 +109,7 @@ const coordsHud = coordsWrap
       shareSolid: solidState.getShareSolid(),
       shareFace: solidState.getShareFace(),
     }),
+    onOrigin: goOrigin,
   })
   : null;
 let glintClickEnabled = true;
@@ -151,6 +158,7 @@ function ensureSolidController() {
           for (const fn of liftedListeners) fn();
           if (coordsHud) coordsHud.sync();
         },
+        onMove() { if (coordsHud) coordsHud.sync(); },
         onLandFace(_fi, announce) {
           syncActiveFace(announce);
         },
@@ -166,7 +174,7 @@ function ensureSolidController() {
 
 function updateContrast() {
   const { vw, vh } = renderer.size;
-  const isDark = (x, y) => inSpace() || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
+  const isDark = (x, y) => (solidCtrl && solidCtrl.isDark) || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
   const darkLeft = isDark(80, 30);
   const darkRight = isDark(vw - 60, 30);
   const darkBottom = isDark(vw * 0.5, vh - 40);
@@ -190,7 +198,8 @@ const input = createInput(stageEl, camera, renderer, {
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
   onFree: goFree,
   onAllShapes: showAllShapes,
-  onZoomOutPastEnd: showAllShapes,
+  onZoomOutPastEnd: (factor) => ensureSolidController().then((c) => c.pastEnd(factor)),
+  onOrigin: goOrigin,
   onCameraChange() {
     if (coordsHud) coordsHud.sync();
   },

@@ -1,4 +1,4 @@
-// The 3D brush: paints in the air inside a shape and stops at its walls. The tip moves sideways and up; with Shift it moves
+// The 3D brush: paints in the air inside the volume and stops at its walls. The tip moves sideways and up; with Shift it moves
 // sideways and into the depth, with Ctrl up and into the depth. Without a depth of its own a stroke that
 // starts on a mark joins it. A line through the tip to the two nearest nested copies of the shape shows
 // where in space it is. Scrolling (or the Z-Axis tool) while painting pushes the line deeper.
@@ -91,7 +91,9 @@ const OUTER = '#c084fc';
 // Which two directions a pointer moves the tip in
 export const planeFor = (e, plane) => (e.shiftKey ? 'xz' : e.ctrlKey || e.metaKey ? 'yz' : plane);
 
-// `getFrame()` says where the shape is: { name, cx, cy, px, q, M, camera } (px = pixels per face unit).
+// `getFrame()` says where the volume is: { name, body, cx, cy, px, wall, q, M, at, camera }. (cx, cy) is its middle
+// on the screen, `px` pixels show FACE_UNIT of the canvas, `wall` pixels reach from the middle of a wall to its edge,
+// and `at` = { x, y, d } is where the middle lies in space, seen the way the person looks. Depths count from there.
 export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
   const pressure = createPenPressure();
   let plane = 'xy';
@@ -106,17 +108,20 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
   let owed = 0; // depth from scrolling that still has to be given to the line
   let tickAt = 0;
 
+  const unitOf = (f) => (f.wall / f.px) * FACE_UNIT; // how far a wall reaches on the canvas
+
   // The depths the tip can have at a spot of the screen, or null beside the shape
   function room(sx, sy) {
     const f = getFrame();
-    const r = depthRange(f.name, f.M, (sx - f.cx) / f.px, (sy - f.cy) / f.px);
-    return r && r.map((v) => v * FACE_UNIT * INSET);
+    const r = depthRange(f.body, f.M, (sx - f.cx) / f.wall, (sy - f.cy) / f.wall);
+    return r && r.map((v) => v * unitOf(f) * INSET);
   }
   const within = (d, r) => Math.max(r[0], Math.min(r[1], d));
 
   function setDepth(d) {
     const r = tip && room(tip.sx, tip.sy);
-    const wall = bodyOf(getFrame().name).radius * FACE_UNIT;
+    const f = getFrame();
+    const wall = bodyOf(f.name).radius * unitOf(f);
     depth = r ? within(d, r) : Math.max(-wall, Math.min(wall, d));
     if (tip) tip.d = depth;
   }
@@ -141,7 +146,7 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
     const r = room(at.sx, at.sy);
     if (r) {
       if (pts.length === 0) {
-        meta = { ...meta, view: { r: meta.view.r, d: within(tip.d, r) } };
+        setPlaneDepth(within(tip.d, r));
         if (was) {
           meta.seed = crypto.getRandomValues(new Uint32Array(1))[0];
           meta.startedAt = Date.now();
@@ -162,6 +167,10 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
     }
   }
 
+  // The plane the line is written down on. `from` counts from the middle of the volume, the plane from the
+  // middle of space.
+  function setPlaneDepth(from) { meta = { ...meta, from, view: { r: meta.view.r, d: from + getFrame().at.d } }; }
+
   function through(a, b) {
     for (let i = 1; i < 16; i++) {
       const s = { sx: a.sx + ((b.sx - a.sx) * i) / 16, sy: a.sy + ((b.sy - a.sy) * i) / 16 };
@@ -180,10 +189,10 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
   }
 
   function put({ sx, sy }, p, minPx) {
-    const { cx, cy } = getFrame();
+    const { cx, cy, at } = getFrame();
     const r = room(sx, sy);
     if (!r) return;
-    const next = { x: (sx - cx) / meta.zoom, y: (sy - cy) / meta.zoom, z: within(tip.d, r) - meta.view.d, p };
+    const next = { x: (sx - cx) / meta.zoom + at.x, y: (sy - cy) / meta.zoom + at.y, z: within(tip.d, r) - meta.from, p };
     const prev = pts[pts.length - 1];
     if (prev && Math.hypot(next.x - prev.x, next.y - prev.y, next.z - prev.z) * meta.zoom < minPx) return;
     pts.push(next);
@@ -213,7 +222,8 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
       seed: crypto.getRandomValues(new Uint32Array(1))[0],
       startedAt: Date.now(),
       zoom,
-      view: { r, d: depth },
+      view: { r, d: depth + f.at.d },
+      from: depth,
       name: f.name,
     };
     pressure.reset();
@@ -266,7 +276,7 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
   return {
     get painting() { return Boolean(pts); },
     get plane() { return plane; },
-    get depth() { return depth; },
+    get depth() { return depth / unitOf(getFrame()); },
     get tip() { return tip; },
     setPlane(next) { plane = next; onChange(); },
     resetDepth() { setDepth(0); ownDepth = false; onChange(); },
@@ -304,21 +314,21 @@ export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
       if (!pts || pts.length === 0) return null;
       const deep = pts.some((p) => Math.abs(p.z) > 1e-7 * SPACE_UNIT);
       return makeSpaceMark(
-        { ...meta, id: 'live', q: 1 / (8 * meta.zoom) }, pts, deep ? pts.map((p) => p.z) : null, meta.name,
+        { ...meta, id: 'live', q: 1 / (8 * meta.zoom) }, pts, deep ? pts.map((p) => p.z) : null,
       );
     },
     // The two nearest nested copies of the shape, and the line that ties the tip to them.
     paintGuide(ctx, f, paintLevel) {
       const r = tip && room(tip.sx, tip.sy);
       if (!r) return;
-      const at = planeToSpace(f.M, (tip.sx - f.cx) / f.px, (tip.sy - f.cy) / f.px, within(tip.d, r) / FACE_UNIT);
+      const at = planeToSpace(f.M, (tip.sx - f.cx) / f.wall, (tip.sy - f.cy) / f.wall, within(tip.d, r) / unitOf(f));
       const near = nearestLevels(bodyOf(f.name), at);
       if (!near) return;
-      const onScreen = (p) => [f.cx + (f.M[0] * p[0] + f.M[1] * p[1] + f.M[2] * p[2]) * f.px, f.cy + (f.M[3] * p[0] + f.M[4] * p[1] + f.M[5] * p[2]) * f.px];
+      const onScreen = (p) => [f.cx + (f.M[0] * p[0] + f.M[1] * p[1] + f.M[2] * p[2]) * f.wall, f.cy + (f.M[3] * p[0] + f.M[4] * p[1] + f.M[5] * p[2]) * f.wall];
       ctx.lineJoin = 'round';
       ctx.globalAlpha = 0.55;
-      paintLevel(ctx, f.name, f.M, f.px, f.cx, f.cy, near.inner, INNER, 1.2);
-      paintLevel(ctx, f.name, f.M, f.px, f.cx, f.cy, near.outer, OUTER, 1.2);
+      paintLevel(ctx, f.name, f.M, f.wall, f.cx, f.cy, near.inner, INNER, 1.2);
+      paintLevel(ctx, f.name, f.M, f.wall, f.cx, f.cy, near.outer, OUTER, 1.2);
       ctx.globalAlpha = 1;
       const [x0, y0] = onScreen(near.from);
       const [x1, y1] = onScreen(near.to);

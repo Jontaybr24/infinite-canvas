@@ -1,9 +1,9 @@
 // Paints the dark space: stars, the shapes with the pictures on their faces, the Z-Axis lines inside
-// them, their names, and the nested levels the 3D brush measures its depth with.
+// them, and their names. Every face shows the middle of the outermost layer of its canvas.
 
 import { pointInPoly } from '../shared/solids.js';
-import { silhouette } from '../shared/shape-bounds.js';
-import { FACE_UNIT, bodyOf, getShape, lookRadius, onFace, projectFace, shapeScale, toScreen } from '../shared/space-layout.js';
+import { FACE_UNIT, getShape, lookRadius, onFace, projectFace, shapeScale, toScreen } from '../shared/space-layout.js';
+import { linesFrom } from './dive-layer.js';
 import { solidDisplayName } from './solid-state.js';
 
 const SPACE = '#060814';
@@ -109,9 +109,9 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  // One shape. `glass` (0..1) lets the inside show through; `cover` is the last look at the canvas,
-  // laid over its face while the person comes out of it or goes back in.
-  function paintShape(ctx, name, { M, cam, bob = 0, dpr, vw, vh, now, hero = -1, glass = 0, cover = null, lit = 0, inside = null, budgetMs = 4 }) {
+  // One shape. `cover` is the last look at the canvas, laid over its face while the person comes out of it
+  // or goes back in.
+  function paintShape(ctx, name, { M, cam, bob = 0, dpr, vw, vh, now, hero = -1, cover = null, lit = 0, budgetMs = 4 }) {
     const shape = getShape(name);
     const px = shapeScale(name) * cam.s;
     const [cx, cy] = toScreen(cam, vw, vh, cam.at[name][0], cam.at[name][1] + bob);
@@ -134,38 +134,24 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
       if (at.facing > 0.008) seen.push({ face, at }); else if (at.facing < -0.008) back.push({ face, at });
     }
     const more = textures.prepareVisible(shape, seen.map((f) => f.face.index), solidState, {
-      unitPx: FACE_UNIT, hero, now, budgetMs,
+      unitPx: (face) => FACE_UNIT / 2 ** solidState.outerZ(name, face), hero, now, budgetMs,
     });
 
-    // Seen from behind: the empty back of the square, or the far walls of a shape made of glass
-    if (flat || glass > 0.01) {
+    if (flat) { // seen from behind: the empty back of the square
       for (const { face, at } of back) {
         outline(ctx, face, at);
-        ctx.fillStyle = flat ? '#94a3b8' : `rgba(148, 163, 184, ${(0.1 * glass).toFixed(3)})`;
+        ctx.fillStyle = '#94a3b8';
         ctx.fill();
-        ctx.strokeStyle = `rgba(${EDGE}, ${flat ? 0.5 : (0.3 * glass).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(${EDGE}, 0.5)`;
         ctx.lineWidth = 1;
         ctx.stroke();
       }
     }
-    // Nothing that is drawn in 3D leaves the shape into the space around it.
-    const within = (paint) => {
-      ctx.save();
-      ctx.beginPath();
-      silhouette(name, M).forEach(([x, y], i) => ctx[i === 0 ? 'moveTo' : 'lineTo'](cx + x * px, cy + y * px));
-      ctx.closePath();
-      ctx.clip();
-      paint();
-      ctx.restore();
-    };
-    if (inside && inside.behind) within(() => inside.behind(ctx));
-
     for (const { face, at } of seen) {
       const tex = textures.get(face.index, name, face.index === hero);
       ctx.save();
       outline(ctx, face, at, 0.6);
       ctx.clip();
-      ctx.globalAlpha = 1 - glass * 0.62;
       if (tex) paintPicture(ctx, tex, at, dpr);
       if (cover && cover.name === name && cover.face === face.index && cover.soft > 0.01) {
         const k = 1 / cover.unitPx;
@@ -192,17 +178,16 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
     // Seen square-on a Z-Axis line lies on its own picture; it runs into the shape as that turns.
     const lines = dives.lines(name);
     if (lines.length > 0 && (!cover || cover.alpha < 0.5)) {
-      within(() => {
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        for (const { face, at } of flat ? seen.concat(back) : seen) { // the square is a window from both sides
-          const strength = Math.min(1, (Math.abs(at.facing) - 0.05) / 0.25);
-          if (strength > 0.02) dives.paint(ctx, lines, face.index, at, px, strength, hidden);
-        }
-      });
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const { face, at } of flat ? seen.concat(back) : seen) { // the square is a window from both sides
+        const strength = Math.min(1, (Math.abs(at.facing) - 0.05) / 0.25);
+        const z = solidState.outerZ(name, face.index);
+        const s = 2 ** z;
+        const as = { ...at, ux: at.ux * s, uy: at.uy * s, vx: at.vx * s, vy: at.vy * s };
+        if (strength > 0.02) dives.paint(ctx, linesFrom(lines, face.index, z), face.index, as, px * s, strength, hidden);
+      }
     }
-    if (inside && inside.front) within(() => inside.front(ctx));
-    if (inside) inside.over(ctx);
     return more;
   }
 
@@ -229,16 +214,6 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
     ctx.globalAlpha = 1;
   }
 
-  // Edges of the nested copy of a shape that is `size` times as big as the shape itself.
-  function paintLevel(ctx, name, M, px, x, y, size, color, width) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    for (const face of bodyOf(name).faces) {
-      outline(ctx, face, projectFace(face, M, px * size, x, y, false));
-      ctx.stroke();
-    }
-  }
-
   // The face of a shape under a point of the screen, or -1.
   function faceAt(name, M, cam, vw, vh, sx, sy) {
     const px = shapeScale(name) * cam.s;
@@ -251,7 +226,7 @@ export function createSpaceScene({ textures, dives, solidState, getFilter }) {
   }
 
   return {
-    faceAt, paintStars, paintShape, paintName, paintLevel, hidden,
+    faceAt, paintStars, paintShape, paintName,
     free() { stars = null; starsKey = ''; textures.scheduleFreeAfterLanding(); },
   };
 }

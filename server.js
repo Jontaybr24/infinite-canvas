@@ -95,6 +95,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
       server.listen(port, host, () => {
         server.off('error', reject);
         const addr = server.address();
+        dbCtx.spatial.outer.refresh(dbCtx.stmts.listAllCanvasRows.all().map((c) => c.id), 20);
         // Pre-warm the active canvas AND all its 3D child sheets asynchronously in small non-blocking chunks
         if (dbCtx.spatial && typeof dbCtx.spatial.prewarmCanvas === 'function') {
           const openRow = dbCtx.stmts.getOpenCanvas.get();

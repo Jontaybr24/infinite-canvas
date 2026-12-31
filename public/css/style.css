@@ -901,7 +901,8 @@ html:has(body.gallery-page) {
   border-radius: 22px;
 }
 
-.in-space .volume-box {
+.in-space .volume-box,
+.in-volume .volume-box {
   bottom: calc(max(var(--hud-bottom-h, 76px), var(--space-bar-h, 76px)) + 12px);
 }
 
@@ -1022,6 +1023,35 @@ html:has(body.gallery-page) {
   }
 }
 
+/* Before zooming out of a canvas */
+.leave-hint {
+  position: fixed;
+  left: 50%;
+  top: calc(var(--hud-top-h, 64px) + 14px);
+  z-index: 40;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 11px 18px;
+  border-radius: 18px;
+  background: #0f172a;
+  color: #fff;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.6), 0 14px 34px rgba(2, 6, 23, 0.32);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -8px);
+  transition: opacity 160ms, transform 160ms, visibility 160ms;
+}
+
+.leave-hint.open {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
 /* The dark space with all shapes */
 .space-melt {
   position: fixed;
@@ -1039,7 +1069,10 @@ html:has(body.gallery-page) {
 
 .in-space .coords-wrap,
 .in-space .zoom-hint,
-.in-space:not(.air-brush) .toolbar-wrap {
+.in-volume .zoom-hint,
+.in-volume .depth-hud,
+.in-space .toolbar-wrap,
+.in-volume:not(.air-brush) .toolbar-wrap {
   display: none !important;
 }
 
@@ -1060,7 +1093,9 @@ html:has(body.gallery-page) {
 
 .air-brush .space-hud,
 .in-space .time-bar-wrap:not(.hidden) ~ .space-hud,
+.in-volume .time-bar-wrap:not(.hidden) ~ .space-hud,
 .in-space .mod-bar ~ .space-hud,
+.in-volume .mod-bar ~ .space-hud,
 .space-hud.lifted {
   bottom: calc(var(--hud-bottom-h, 76px) + 8px);
 }

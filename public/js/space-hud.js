@@ -1,5 +1,5 @@
-// The bar at the bottom of the space view. All shapes in sight: one button per shape. One shape in
-// focus: step through its faces, paint in the air, or go in to draw. Turning is up to volume-spinner.js.
+// The bar at the bottom of the 3D views. All shapes in sight: one button per shape. Inside the volume of one
+// shape: step through its faces, paint in the air, or go to a face to draw. Turning is up to volume-spinner.js.
 
 import { SHAPES, getShape } from '../shared/space-layout.js';
 import { LAYOUT_EVENT } from './hud-layout.js';
@@ -61,8 +61,8 @@ export function createSpaceHud(act) {
   where.className = 'space-where';
   where.setAttribute('aria-live', 'polite');
   const next = button('Next Face', 'Next face (])', () => act.step(1), { glyph: icon('right'), text: false });
-  const brush = act.toggleBrush ? button('3D Brush', 'Paint in the air inside the shape (B)', act.toggleBrush, { glyph: icon('brush3d') }) : null;
-  const draw = button(act.toggleBrush ? 'Draw Here' : 'Open Face', 'Go into this face (Enter)', act.enter, { glyph: icon('enter'), cls: 'primary' });
+  const brush = act.toggleBrush ? button('3D Brush', 'Paint in the air between the faces (B)', act.toggleBrush, { glyph: icon('brush3d') }) : null;
+  const draw = button(act.toggleBrush ? 'Draw Here' : 'Open Face', 'Draw on the face in front (Enter)', act.enter, { glyph: icon('enter'), cls: 'primary' });
 
   // While the 3D brush is on
   const planes = [

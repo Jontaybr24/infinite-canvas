@@ -1,4 +1,4 @@
-// The small shape in the corner and the Free | Face switch below it. Free: dragging it turns the big shape
+// The small shape in the corner and the Free | Face switch below it. Free: dragging it turns the volume
 // along with it. Face: only the small shape turns and lights up the face it will snap to; letting go brings
 // that face to the screen. Dragging the ring rolls the shape, a click on one of its faces picks that face.
 
@@ -14,7 +14,7 @@ const CLICK_PX = 4;
 const SETTLE_MS = 260;
 const ARROWS = { ArrowLeft: [0, 1, 0], ArrowRight: [0, -1, 0], ArrowUp: [1, 0, 0], ArrowDown: [-1, 0, 0] };
 
-export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree }) {
+export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach = null }) {
   const box = document.createElement('div');
   box.className = 'volume-box ui-adaptive hidden';
   box.setAttribute('role', 'group');
@@ -27,7 +27,7 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree }) {
   label.className = 'volume-face';
   const toggle = document.createElement('div');
   toggle.className = 'volume-mode';
-  const modes = [[true, 'Free', 'Free: turn the shape any way you like (T)'], [false, 'Face', 'Face: draw on one face, square in front of you (T)']].map(([free, text, title]) => {
+  const modes = [[true, 'Free', 'Free: see all faces around you and turn them any way you like (T)'], [false, 'Face', 'Face: draw on one face, square in front of you (T)']].map(([free, text, title]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = text;
@@ -38,6 +38,9 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree }) {
   });
   box.append(canvas, label, toggle);
   document.body.append(box);
+
+  // Somebody reaches for it: the pictures of the other faces can be made already
+  if (onReach) for (const type of ['pointerenter', 'pointerdown', 'focusin']) box.addEventListener(type, () => onReach());
 
   const ctx = canvas.getContext('2d');
   let state = null; // { solid, face, free, live }: live = the way the big shape is turned, when it is in sight

@@ -1,0 +1,134 @@
+// The volume: all canvases of a shape at once. Each face is a wall that shows its canvas at the same
+// X, Y and Z, and a drawing lies as deep in the volume as it reaches out from the middle. So the same
+// square on all six faces of the cube closes to a cube, and smaller drawings nest inside bigger ones.
+// The person looks straight on (no vanishing point), so a face seen square-on is exactly its flat canvas.
+
+import { quatToMat } from './solids.js';
+import { getShape } from './space-layout.js';
+
+const JOIN_Z = 0.75; // drawings made at zooms further apart than this are not taken for one
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// Size of a volume on the screen. `wall` is how far a wall reaches from its middle in pixels of the canvas,
+// `lens` how much smaller the whole is shown. Open (turned freely) all of it fits on the screen; closed (one
+// face) the wall reaches past the corners of the screen, so the person is inside.
+export function volumeSize(name, vw, vh, open, room = vh) {
+  const shut = Math.hypot(vw, vh) / 2 + 4;
+  const free = Math.min(vw, vh) / 2;
+  const fit = Math.min(1, Math.min(0.495 * vw, 0.55 * room) / (getShape(name).radius * free));
+  return { wall: shut * (free / shut) ** open, lens: fit ** open };
+}
+
+// How big the copy of a face is whose edge goes through (x, y), in the unit of x and y.
+export function reachOf(face, x, y) {
+  let most = 0;
+  for (let i = 0; i < face.poly.length; i++) {
+    const [ax, ay] = face.poly[i];
+    const [bx, by] = face.poly[(i + 1) % face.poly.length];
+    const len = Math.hypot(bx - ax, by - ay);
+    const nx = (by - ay) / len, ny = (ax - bx) / len;
+    const edge = nx * ax + ny * ay; // negative when the corners run the other way round
+    most = Math.max(most, (nx * x + ny * y) / edge);
+  }
+  return most;
+}
+
+// Strokes that lie over or in each other and were made at about the same zoom are one drawing.
+// `items`: [{ box: { minx, maxx, miny, maxy }, z }]. Returns lists of indexes.
+export function groupDrawings(items, use = items.map((_, i) => i)) {
+  const parent = Int32Array.from(items, (_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const order = use.slice().sort((a, b) => items[a].box.minx - items[b].box.minx);
+  let open = []; // those that still reach as far right as the one looked at
+  for (const i of order) {
+    const q = items[i];
+    open = open.filter((j) => items[j].box.maxx >= q.box.minx);
+    for (const j of open) {
+      const p = items[j];
+      if (q.box.miny > p.box.maxy || q.box.maxy < p.box.miny || Math.abs(p.z - q.z) > JOIN_Z) continue;
+      parent[find(j)] = find(i);
+    }
+    open.push(i);
+  }
+  const groups = new Map();
+  for (const i of use) { const k = find(i); if (groups.has(k)) groups.get(k).push(i); else groups.set(k, [i]); }
+  return [...groups.values()];
+}
+
+/**
+ * Sorts the strokes of one face into sheets of glass, a drawing always in one piece. `items` also have
+ * `pts` = [x0, y0, x1, y1, ...] seen from the middle of the window. Returns [{ reach, items }], the wall
+ * (reach = Infinity, everything that reaches as far as `wall`) last, at most `most` sheets.
+ */
+export function sortIntoSheets(items, face, wall, most = 4) {
+  const reach = items.map(({ pts }) => {
+    let r = 0;
+    const step = Math.max(2, Math.floor(pts.length / 128) * 2);
+    for (let i = 0; i < pts.length; i += step) r = Math.max(r, reachOf(face, pts[i], pts[i + 1]));
+    return Math.max(r, reachOf(face, pts[pts.length - 2], pts[pts.length - 1]));
+  });
+  // What reaches the wall by itself needs no company
+  const near = [];
+  for (let i = 0; i < items.length; i++) if (reach[i] < wall) near.push(i);
+  const inner = groupDrawings(items, near).map((list) => ({ list, reach: list.reduce((r, i) => Math.max(r, reach[i]), 0) }));
+  inner.sort((a, b) => a.reach - b.reach);
+  // Too many depths: drawings of nearly the same size share a sheet
+  while (inner.length > most - 1) {
+    let at = 0;
+    let least = Infinity;
+    for (let i = 0; i + 1 < inner.length; i++) {
+      const gap = Math.log2(Math.max(inner[i + 1].reach, 1e-9) / Math.max(inner[i].reach, 1e-9));
+      if (gap < least) { least = gap; at = i; }
+    }
+    inner[at + 1].list.push(...inner[at].list);
+    inner.splice(at, 1);
+  }
+  const sheets = inner.map((g) => ({ reach: g.reach, items: g.list.sort((a, b) => a - b).map((i) => items[i]) }));
+  const outer = [];
+  for (let i = 0; i < items.length; i++) if (reach[i] >= wall) outer.push(items[i]);
+  if (outer.length > 0) sheets.push({ reach: Infinity, items: outer });
+  return sheets;
+}
+
+// The volume turns around the drawing in the middle of the screen, so that it closes to a body even when it
+// was not drawn exactly there. `items` are seen from the middle; `near` is how far off it may be, `size` how
+// big. Returns the middle of that drawing, or [0, 0].
+export function middleDrawing(items, near, size) {
+  const use = [];
+  items.forEach(({ box }, i) => {
+    const w = Math.max(box.maxx - box.minx, box.maxy - box.miny);
+    if (w <= size && box.minx < size && box.maxx > -size && box.miny < size && box.maxy > -size) use.push(i);
+  });
+  let best = [0, 0];
+  let least = near;
+  for (const list of groupDrawings(items, use)) {
+    const at = (k, pick) => list.reduce((v, i) => pick(v, items[i].box[k]), items[list[0]].box[k]);
+    const x0 = at('minx', Math.min), x1 = at('maxx', Math.max), y0 = at('miny', Math.min), y1 = at('maxy', Math.max);
+    const w = Math.max(x1 - x0, y1 - y0);
+    if (w > size || w < size * 0.04) continue;
+    const mid = [(x0 + x1) / 2, (y0 + y1) / 2];
+    const gap = Math.hypot(...mid) - w * 0.1; // of two that are equally close the bigger one
+    if (gap < least) { least = gap; best = mid; }
+  }
+  return best;
+}
+
+// Which point of space is in the middle of the volume when a face shows (x, y) of its canvas.
+export function middleOf(name, face, x, y) {
+  const { U, V } = getShape(name).faces[face];
+  return [0, 1, 2].map((k) => U[k] * x + V[k] * y);
+}
+
+// The same place on the way from one view of the canvas to another: everything moves at an even pace.
+export function glideView(a, b, t) {
+  const z = lerp(a.z, b.z, t);
+  const s0 = 2 ** a.z, s1 = 2 ** b.z;
+  const k = Math.abs(a.z - b.z) < 1e-4 ? 1 - t : (1 / 2 ** z - 1 / s1) / (1 / s0 - 1 / s1);
+  return { x: b.x + (a.x - b.x) * k, y: b.y + (a.y - b.y) * k, z };
+}
+
+// Moves the middle by pixels of the screen, for a volume turned by `q` and shown `scale` px per canvas pixel.
+export function slideMiddle(c, q, dx, dy, scale) {
+  const M = quatToMat(q);
+  return c.map((v, k) => v - (M[k] * dx + M[3 + k] * dy) / scale);
+}

@@ -73,8 +73,8 @@ const spaceHost = {
     if (on && !spaceHintShown) {
       spaceHintShown = true;
       showToast(matchMedia('(pointer: coarse)').matches
-        ? 'Paint in the air with one finger. Turn the shape with two.'
-        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Turn the shape with the small one in the corner.', 7000);
+        ? 'Paint in the air with one finger. Turn the volume with two.'
+        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Turn the volume with the small shape in the corner.', 7000);
     }
   },
   toast: (msg) => showToast(msg, 2600),
@@ -104,6 +104,10 @@ function ensureSolidController() {
           updateAdaptiveContrast();
         },
         onSync: () => coordsHud && coordsHud.sync(),
+        onMove() {
+          toolbar.syncZoom(camera.zoom);
+          if (coordsHud) coordsHud.sync();
+        },
         onLandFace(_faceIdx, announce) {
           syncActiveSheet(announce);
         },
@@ -184,6 +188,12 @@ const navBar = createNavBar({
   onShapes: () => showAllShapes(),
 });
 const goFree = () => ensureSolidController().then((c) => c.setFree(true));
+// To 0, 0, 0 on the first face. False on that face itself, where a plain glide is enough.
+function goOrigin() {
+  if (solidState.faceIndex === 0 && !(solidCtrl && solidCtrl.isLifted)) return false;
+  ensureSolidController().then((c) => c.goOrigin());
+  return true;
+}
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
 
 const toolbar = createToolbar(toolbarWrap, {
@@ -254,6 +264,7 @@ const coordsHud = coordsWrap
       updateZoomHint();
     },
     onCopied: (msg) => showToast(msg, 2400),
+    onOrigin: goOrigin,
   })
   : null;
 
@@ -335,7 +346,7 @@ function updateZoomHint() {
 
 function updateAdaptiveContrast() {
   const { vw, vh } = renderer.size;
-  const inSpace = Boolean(solidCtrl && solidCtrl.isLifted);
+  const inSpace = Boolean(solidCtrl && solidCtrl.isDark);
   const isDark = (x, y) => inSpace || renderer.sampleLuminance(Math.max(0, x), Math.max(0, y)) < 0.45;
   const darkBottom = isDark(vw * 0.5, vh - 40);
   const darkTopLeft = isDark(90, 30);
@@ -623,7 +634,8 @@ input = createInput(stageEl, camera, renderer, {
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onFree: goFree,
   onAllShapes: showAllShapes,
-  onZoomOutPastEnd: showAllShapes,
+  onZoomOutPastEnd: (factor) => ensureSolidController().then((c) => c.pastEnd(factor)),
+  onOrigin: goOrigin,
   onStepSize: (dir) => {
     toolbar.stepSize(dir);
   },
