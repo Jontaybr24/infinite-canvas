@@ -10,7 +10,8 @@ import {
 import { sameInk } from './nsfw-features.js';
 import { detectBloodSplatter } from './nsfw-gore.js';
 import { goesOn, jointLines, writingLines } from './nsfw-lines.js';
-import { readRun } from './nsfw-read.js';
+import { inFocus, joinPieces, turnedLines, twoRows } from './nsfw-prepare.js';
+import { allowSteps, piecesOfLonger, readPrepared, readRun, readWhole, wasCut } from './nsfw-read.js';
 
 import {
   NSFW_STORAGE_KEY,
@@ -30,6 +31,8 @@ const MAX_SHAPE_STROKES = 60;
 const MAX_GORE_STROKES = 200;
 const MAX_PATCHED_STROKES = 24;
 const JOINT_LEAD = 0.015; // letters of several people can be combined in many ways, so they have to be clearer
+const LINE_END = 40; // strokes at the end of a line that may still be one word
+const JOIN_PART = 2000; // strokes looked through for short pieces at once
 const MAX_HELD = 400; // strokes whose letters are kept at once
 
 function byArtist(feats) {
@@ -48,11 +51,19 @@ function byArtist(feats) {
 function findWords(feats, focus) {
   const all = [];
   const lines = []; // per person
-  for (const own of byArtist(feats).values()) {
-    const written = writingLines(own.filter((f) => !f.empty), 1);
+  for (const mine of byArtist(feats).values()) {
+    const own = mine.filter((f) => !f.empty);
+    const written = writingLines(own, 1);
     lines.push(written);
     if (focus && !own.some((f) => focus.has(f.id))) continue;
-    for (const run of written) if (run.length >= 2) all.push(...readRun(run, focus));
+    all.push(...ownWords(own, written, focus));
+    // In parts that overlap by a long word, because a full canvas has too many strokes to hold them all twice
+    for (let from = 0; from < own.length; from += JOIN_PART) {
+      const part = own.slice(Math.max(0, from - LINE_END), from + JOIN_PART);
+      const joined = joinPieces(part);
+      if (joined) all.push(...ownWords(joined, writingLines(joined, 1).filter((run) => run.some((f) => f.ids)), focus));
+      if (!focus) for (const f of part) f.letGo();
+    }
   }
   if (lines.length > 1) {
     const artist = new Map(feats.map((f) => [f.id, f.rec.artist]));
@@ -73,10 +84,57 @@ function findWords(feats, focus) {
   return clearest(all);
 }
 
+// `own`: all strokes of one person, `written`: the lines of writing among them.
+function ownWords(own, written, focus) {
+  const found = [];
+  const has = new Set(); // lines with a word in them
+  for (const run of written) {
+    const hits = readRun(run, focus);
+    if (hits.length > 0) has.add(run);
+    found.push(...hits);
+  }
+  for (const run of turnedLines(own, focus)) found.push(...readPrepared(run, focus));
+  for (let i = 1; i < written.length; i++) {
+    const [a, b] = [written[i - 1], written[i]];
+    if (has.has(a) || has.has(b) || (focus && !b.some((f) => inFocus(f, focus)))) continue;
+    const both = twoRows(a, b);
+    if (!both) continue;
+    found.push(...readWhole(both, focus));
+    if (!focus) for (const f of [...a, ...b]) f.letGo();
+  }
+  return found;
+}
+
+// A stroke was added: which strokes of the same person were read as a word before and are now the beginning of
+// a longer, harmless one? Without this "ass" would stay hidden in "assist".
+export function grownLonger(records, id) {
+  const rec = records.find((r) => r.id === id);
+  if (!rec) return [];
+  const mine = records.filter((r) => r.artist === rec.artist).map((r) => {
+    const f = r._nsfwFeat || extractStrokeFeatures(r);
+    f.drawZ = r.q > 0 ? Math.log2(drawZoomFromQ(r.q)) : 0;
+    return f;
+  }).filter((f) => f.pts.length > 0);
+  const line = writingLines(mine).find((run) => run.some((f) => f.id === id));
+  return line ? piecesOfLonger(line.slice(-LINE_END)) : [];
+}
+
 // Letters that were not made in reading order, or not all by the same hand: read them from left to right.
 function findPatchedWord(feats, focus) {
   if (feats.length < 3 || feats.length > MAX_PATCHED_STROKES) return [];
+  if (madeInOrder(feats)) return []; // read before, line by line
   return clearest(readRun(feats.slice().sort((a, b) => a.minx - b.minx), focus));
+}
+
+// One person, from left to right, with no more than the way back within one letter
+function madeInOrder(feats) {
+  const tall = feats.reduce((t, f) => Math.max(t, f.h), 0);
+  let far = -Infinity;
+  for (const f of feats.slice().sort((a, b) => a.id - b.id)) {
+    if (f.rec.artist !== feats[0].rec.artist || f.minx < far - tall * 0.75) return false;
+    far = Math.max(far, f.minx);
+  }
+  return true;
 }
 
 function clearest(all) {
@@ -249,6 +307,7 @@ function withStains(feats, items) {
 
 // records: strokes with `id`, points and, when known, `artist` (any stable string per person).
 // opts.focusIds: only look at what these strokes are part of (used when one stroke was added).
+// opts.maxSteps: stop looking for words after that much work; the regions then have `cut` set.
 export function analyzeStrokesForNsfw(records, opts = {}) {
   const threshold = opts.threshold ?? DETECTION_THRESHOLD;
   const focus = opts.focusIds || null;
@@ -275,9 +334,10 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
   const addWords = (hits) => {
     for (const h of hits) {
       for (const id of h.strokeIds) used.add(id);
-      addRegion(h.strokeIds.map((id) => byId.get(id)), { score: h.score, category: h.category, reason: h.reason });
+      addRegion(h.strokeIds.map((id) => byId.get(id)), { score: h.score, category: h.category, reason: h.reason, word: h.word });
     }
   };
+  allowSteps(opts.maxSteps ?? Infinity);
   addWords(findWords(items, focus));
 
   let last = [];
@@ -310,6 +370,7 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     takeShape(rest);
   }
 
+  regions.cut = wasCut();
   return regions;
 }
 

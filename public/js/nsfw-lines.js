@@ -1,5 +1,7 @@
 // Finds the strokes that may be a line of writing, before anything is read.
 
+import { inFocus } from './nsfw-prepare.js';
+
 // Strokes one person made one after the other that may form a line of writing. A jump away, a much larger
 // or smaller stroke or another pen starts a new run.
 export function writingLines(ownFeats, atLeast = 2) {
@@ -10,7 +12,7 @@ export function writingLines(ownFeats, atLeast = 2) {
       const size = Math.max(run.size, f.extent);
       const pen = Math.max(f.width, run.width) / Math.max(1e-9, Math.min(f.width, run.width));
       if (f.extent <= run.size * 3 && pen <= 2 && Math.abs((f.drawZ || 0) - run.drawZ) <= 1.2
-        && f.maxx >= run.minx - size * 0.35 && f.minx <= run.maxx + size * 1.8
+        && f.maxx >= run.minx - size * 0.35 && f.minx <= run.maxx + size * 2.1
         && f.cy >= run.last.cy - size * 1.3 && f.cy <= run.last.cy + size * 1.3) {
         run.feats.push(f);
         run.size = size;
@@ -130,7 +132,7 @@ export function jointLines(linesByArtist, focus) {
     out.push({ feats: withoutFrames(feats), beside: [...new Set(group.flatMap((l) => near.get(l)))].filter((l) => !inside.has(l)) });
   };
   for (const l of lines) {
-    if (focus && !l.feats.some((f) => focus.has(f.id))) continue;
+    if (focus && !l.feats.some((f) => inFocus(f, focus))) continue;
     if (crowded.has(l)) continue;
     let tries = 0;
     for (const a of othersAt(l)) {
