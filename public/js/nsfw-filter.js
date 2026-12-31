@@ -7,8 +7,10 @@ import {
   detectSwastikaCluster,
   extractStrokeFeatures,
 } from './nsfw-shapes.js';
-import { detectProfanityRegions } from './nsfw-text.js';
-import { byArtist, isPartOfLongerWord, missingLetterParts, wordCandidates } from './stroke-groups.js';
+import { sameInk } from './nsfw-features.js';
+import { detectBloodSplatter } from './nsfw-gore.js';
+import { writingLines } from './nsfw-lines.js';
+import { readRun } from './nsfw-read.js';
 
 import {
   NSFW_STORAGE_KEY,
@@ -25,36 +27,45 @@ export {
 
 const DETECTION_THRESHOLD = 0.72;
 const MAX_SHAPE_STROKES = 60;
+const MAX_GORE_STROKES = 200;
+const MAX_PATCHED_STROKES = 24;
 
-// Looks for words in every group that may have been written in one go, and in all strokes together. The
-// longest and clearest reading wins, and a word over a drawing takes only its own letters with it.
+function byArtist(feats) {
+  const map = new Map();
+  for (const f of feats) {
+    const a = (f.rec && f.rec.artist) || '';
+    const own = map.get(a);
+    if (own) own.push(f);
+    else map.set(a, [f]);
+  }
+  return map;
+}
+
+// Rude words in what each person wrote, stroke after stroke. The longest and clearest reading wins, and a
+// word over a drawing takes only its own letters with it.
 function findWords(feats, focus) {
   const all = [];
-  const read = new Map();
-  for (const { feats: group, strict, drawnBy } of wordCandidates(feats)) {
-    if (focus && !group.some((f) => focus.has(f.id))) continue;
-    for (const h of detectProfanityRegions(group, read)) {
-      if (h.score < DETECTION_THRESHOLD) continue;
-      if (strict) {
-        // Petals and windows of one color are rows of closed loops; written words also have open lines.
-        const ids = new Set(h.strokeIds);
-        if (!group.some((f) => ids.has(f.id) && !f.isClosed && !f.isDot)) continue;
-        if (drawnBy && isPartOfLongerWord(h, drawnBy)) continue;
-      }
-      all.push({ h, drawnBy });
-    }
+  for (const own of byArtist(feats).values()) {
+    if (focus && !own.some((f) => focus.has(f.id))) continue;
+    for (const run of writingLines(own)) all.push(...readRun(run, focus));
   }
-  all.sort((a, b) => b.h.word.length - a.h.word.length || b.h.rawAvg - a.h.rawAvg);
-  const hits = [];
+  return clearest(all);
+}
+
+// Letters that were not made in reading order, or not all by the same hand: read them from left to right.
+function findPatchedWord(feats, focus) {
+  if (feats.length < 3 || feats.length > MAX_PATCHED_STROKES) return [];
+  return clearest(readRun(feats.slice().sort((a, b) => a.minx - b.minx), focus));
+}
+
+function clearest(all) {
+  all.sort((a, b) => b.word.length - a.word.length || b.rawAvg - a.rawAvg);
   const found = new Set();
-  for (const { h, drawnBy } of all) {
-    if (h.strokeIds.some((id) => found.has(id))) continue;
-    const parts = drawnBy ? missingLetterParts(h, drawnBy).filter((id) => !found.has(id)) : [];
-    const strokeIds = [...h.strokeIds, ...parts];
-    for (const id of strokeIds) found.add(id);
-    hits.push({ ...h, strokeIds });
-  }
-  return hits;
+  return all.filter((h) => {
+    if (h.strokeIds.some((id) => found.has(id))) return false;
+    for (const id of h.strokeIds) found.add(id);
+    return true;
+  });
 }
 
 function clusterByScaleAndSpace(items) {
@@ -176,8 +187,10 @@ function isTextRow(feats) {
   return band >= feats.length * 0.55;
 }
 
-// The strokes of `feats` that make up a hate symbol or an explicit shape, or null.
+// The strokes of `feats` that make up a hate symbol, a bloody or an explicit picture, or null.
 function findShape(feats, threshold) {
+  const blood = feats.length <= MAX_GORE_STROKES ? detectBloodSplatter(feats) : null;
+  if (blood) return { score: 0.9, category: 'nsfw', reason: 'gore', feats: blood };
   if (feats.length === 0 || feats.length > MAX_SHAPE_STROKES || isTextRow(feats)) return null;
   const swastika = detectSwastikaCluster(feats);
   if (swastika >= threshold) return { score: swastika, category: 'hate', reason: 'hate_symbol', feats };
@@ -204,6 +217,15 @@ function findShape(feats, threshold) {
   return best;
 }
 
+// Blobs and drops of the same red within a splatter, however much thicker or thinner their strokes are.
+function withStains(feats, items) {
+  const box = boundsOf(feats);
+  const pad = Math.max(box.maxx - box.minx, box.maxy - box.miny) * 0.15;
+  const { color } = feats[0].rec;
+  return items.filter((f) => f.cx > box.minx - pad && f.cx < box.maxx + pad && f.cy > box.miny - pad && f.cy < box.maxy + pad
+    && Math.abs(f.drawZ - box.drawZ) <= 2.5 && sameInk(f.rec.color, color));
+}
+
 // records: strokes with `id`, points and, when known, `artist` (any stable string per person).
 // opts.focusIds: only look at what these strokes are part of (used when one stroke was added).
 export function analyzeStrokesForNsfw(records, opts = {}) {
@@ -225,28 +247,34 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     regions.push({ ...boundsOf(feats), ...info, strokeIds: feats.map((f) => f.id) });
   };
 
-  for (const feats of clusterByScaleAndSpace(items)) {
+  const used = new Set();
+  const byId = new Map(items.map((f) => [f.id, f]));
+  const addWords = (hits) => {
+    for (const h of hits) {
+      for (const id of h.strokeIds) used.add(id);
+      addRegion(h.strokeIds.map((id) => byId.get(id)), { score: h.score, category: h.category, reason: h.reason });
+    }
+  };
+  addWords(findWords(items, focus));
+
+  for (const feats of clusterByScaleAndSpace(items.filter((f) => !used.has(f.id)))) {
     if (focus && !feats.some((f) => focus.has(f.id))) continue;
     if (feats.some((f) => f.nsfw)) {
       addRegion(feats, { score: 1, category: 'nsfw', reason: 'flagged' });
       continue;
     }
 
-    const used = new Set();
-    for (const h of findWords(feats, focus)) {
-      if (h.score < threshold) continue;
-      const ids = new Set(h.strokeIds);
-      for (const id of ids) used.add(id);
-      addRegion(feats.filter((f) => ids.has(f.id)), { score: h.score, category: h.category || 'nsfw', reason: h.reason });
-    }
-    if (used.size === 0 && isTextRow(feats)) continue; // plain writing, not a picture
+    const patched = findPatchedWord(feats, focus);
+    if (patched.length > 0) { addWords(patched); continue; }
+    if (isTextRow(feats)) continue; // plain writing, not a picture
 
     // Shapes: first in what each person drew alone, then in everything that is left together.
-    let rest = used.size > 0 ? feats.filter((f) => !used.has(f.id)) : feats;
+    let rest = feats;
     const takeShape = (group) => {
       if (focus && !group.some((f) => focus.has(f.id))) return;
       const shape = findShape(group, threshold);
       if (!shape) return;
+      if (shape.reason === 'gore') shape.feats = withStains(shape.feats, items);
       addRegion(shape.feats, { score: shape.score, category: shape.category, reason: shape.reason });
       const hit = new Set(shape.feats);
       rest = rest.filter((f) => !hit.has(f));

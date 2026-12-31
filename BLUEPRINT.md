@@ -78,12 +78,14 @@ public/js/depth-echoes.js decides per stroke (never per tile) which large stroke
 public/js/depth-glints.js breathing depth glints + HUD jump pill
 public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
 public/js/nsfw-filter.js  cluster orchestration: words first (so only the word is hidden), then shapes per artist
-public/js/stroke-groups.js splits a crowded spot by artist, color and time so a word on a drawing stands alone
 public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask for Review, the answer
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
-public/js/nsfw-text.js    whole-word profanity & hate-slur matcher (dashed/dotted aware)
-public/js/nsfw-glyphs.js  7x7 A-Z + handwritten lowercase glyph templates & discriminators
+public/js/nsfw-gore.js    splattered blood
+public/js/nsfw-lines.js   which strokes may be a line of writing (no frames, dashes or underlines)
+public/js/nsfw-read.js    reads words stroke after stroke: tilted, spread out, drawn out, starred
+public/js/nsfw-letters.js one handwritten letter from examples (line directions on a 5x5 grid)
+public/js/nsfw-lexicon.js hidden words and the everyday words they are weighed against
 public/js/input.js        pointer/touch/keys (pointercancel discard + auto-fit < 8 KB)
 public/js/eraser.js       visitor self-eraser (refunds ink) + hit testing
 public/js/eyedropper.js   HiDPI canvas color sampler (key I)
@@ -177,7 +179,9 @@ maintains separate SFW and merged SFW+NSFW layers (lazy-rasterizing the active l
 fallback pyramid with synchronized two-phase zoom crossfades. Safe Mode (ON by default, toggleable by visitors,
 auto-disabled on moderation views) simply reads `s.f` so flagged strokes are omitted completely at every zoom from
 -12 to +12, in gallery previews, during 4D time-bar playback, and in hidden-drawing glints/counts.
-A word over a drawing hides only the word: nearby marks are split by artist, color and drawing order before reading.
+Hidden: rude words and slurs, "shit", drug names, explicit shapes, hate symbols, splattered blood. Fine by the owner's
+decision: poop, weapons, BS, WTF, damn, crap, hell. A word over a drawing hides only the word (read per artist in the
+order of drawing).
 Artists in Safe Mode are told when their own drawing is hidden and may ask for a review; any moderator can answer
 (Show Again / Keep Hidden). Moderators can hide a drawing themselves (Mark NSFW); rescans never undo a moderator's choice.
 Strokes under 1.5 px wide on screen are drawn as plain lines.

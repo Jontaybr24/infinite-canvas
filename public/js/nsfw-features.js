@@ -9,6 +9,14 @@ export function parseHexRgb(hex) {
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
 
+// Two colors that look like the same pen.
+export function sameInk(a, b) {
+  if (a === b) return true;
+  const p = parseHexRgb(a);
+  const q = parseHexRgb(b);
+  return Boolean(p && q) && dist(dist(p[0] - q[0], p[1] - q[1]), p[2] - q[2]) <= 45;
+}
+
 export function isSkinTone(hex) {
   const rgb = parseHexRgb(hex);
   if (!rgb) return false;

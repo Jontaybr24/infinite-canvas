@@ -1,6 +1,6 @@
 // Scale- and rotation-invariant multi-stroke & silhouette phallic shape detector.
 
-import { colorBoost } from './nsfw-features.js';
+import { colorBoost, sameInk } from './nsfw-features.js';
 
 function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt, twinSpan) {
   const proj = [];
@@ -52,7 +52,9 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
     if (proj[i].u < uMin) uMin = proj[i].u;
     if (proj[i].u > uMax) uMax = proj[i].u;
   }
-  if (uMax < avgExt * 1.22 || uMin > avgExt * 0.75 || uMin < -avgExt * 0.82) return { score: 0, coreIndices: null };
+  // The shaft starts between the round parts (an open arc has its center further out).
+  const start = feats[skipA].isClosed && feats[skipB].isClosed ? 0.6 : 0.75;
+  if (uMax < avgExt * 1.22 || uMin > avgExt * start || uMin < -avgExt * 0.82) return { score: 0, coreIndices: null };
   if (uMin < -uMax * 0.42) return { score: 0, coreIndices: null };
 
   let vMinBody = Infinity; let vMaxBody = -Infinity;
@@ -89,6 +91,20 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
     if (sliceMax[si] - sliceMin[si] >= avgExt * 0.16) filledSlices++;
   }
   if (filledSlices < 3) return { score: 0, coreIndices: null };
+
+  // Both sides of the shaft are drawn with the pen of the round parts, in strokes longer than those are
+  // wide. Strings, stems, noodles, petals and tables next to two circles fail here.
+  let inkMin = Infinity; let inkMax = -Infinity; let inkLen = 0;
+  for (let i = 0; i < proj.length; i++) {
+    const { u, v, k } = proj[i];
+    const f = feats[k];
+    if ((f.isRoundLobe && f.aspect < 1.5) || !sameInk(f.rec.color, feats[skipA].rec.color)) continue;
+    if (f.extent > inkLen) inkLen = f.extent;
+    if (u < uBodyLo || u > uBodyHi) continue;
+    if (v < inkMin) inkMin = v;
+    if (v > inkMax) inkMax = v;
+  }
+  if (inkLen < avgExt * 1.2 || inkMax - inkMin < shaftW * 0.6) return { score: 0, coreIndices: null };
 
   let hasTipClosure = false;
   const tipStartU = uMax * 0.68;
@@ -206,12 +222,31 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
   return { score: 0.84, coreIndices: [skipA, skipB, ...matchedIdx] };
 }
 
+// Round like a circle or an ellipse, not a gem, a leaf or a sail.
+function isSmoothlyRound(f) {
+  if (!f.isClosed) return true;
+  const n = f.pts.length;
+  let xx = 0; let xy = 0; let yy = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = f.pts[i].x - f.cx;
+    const dy = f.pts[i].y - f.cy;
+    xx += dx * dx; xy += dx * dy; yy += dy * dy;
+  }
+  const mid = (xx + yy) / 2;
+  const dev = Math.sqrt(((xx - yy) / 2) ** 2 + xy * xy);
+  const long = Math.sqrt((mid + dev) / Math.max(mid - dev, 1e-12));
+  return f.rCv <= (long - 1) * 0.3 + 0.12;
+}
+
 function detectMultiStrokePhallic(feats, boost) {
   const lobes = [];
+  let curved = 0;
   for (let i = 0; i < feats.length; i++) {
-    if (feats[i].isCurvedLobe && !feats[i].isWash) lobes.push(i);
+    if (!feats[i].isCurvedLobe || feats[i].isWash) continue;
+    curved++;
+    if (isSmoothlyRound(feats[i])) lobes.push(i);
   }
-  if (lobes.length < 2 || lobes.length > 14) return { score: 0, coreIndices: null };
+  if (lobes.length < 2 || curved > 14) return { score: 0, coreIndices: null };
 
   let best = 0;
   let bestCore = null;
@@ -220,7 +255,7 @@ function detectMultiStrokePhallic(feats, boost) {
       const a = feats[lobes[ai]];
       const b = feats[lobes[bi]];
       const ratio = a.extent / Math.max(b.extent, 1e-6);
-      if (ratio < 0.42 || ratio > 2.38) continue;
+      if (ratio < 0.55 || ratio > 1.82 || !sameInk(a.rec.color, b.rec.color)) continue;
       const avgExt = (a.extent + b.extent) * 0.5;
       const dist = Math.hypot(b.cx - a.cx, b.cy - a.cy);
       if (dist < avgExt * 0.42 || dist > avgExt * 1.95) continue;

@@ -6,7 +6,7 @@ import { extractStrokeFeatures } from '../public/js/nsfw-shapes.js';
 import { resolveRootId } from './canvases.js';
 import { attachViews, isSpaceFace, pointsSeenFrom, spaceNeighbors, splitByView } from './space-strokes.js';
 
-export const CURRENT_SAFETY_VERSION = '4';
+export const CURRENT_SAFETY_VERSION = '5';
 const ARTIST_RECENT = 48; // strokes of the same hand that are read together with a new one
 
 export function flagCodeFromRow(row) {

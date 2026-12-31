@@ -964,7 +964,7 @@ test('NSFW detector achieves >= 95% offensive word recall, < 3% harmless word FP
     return out;
   };
 
-  const offensive = ['FUCK', 'FUCKER', 'BITCH', 'CUNT', 'DICK', 'COCK', 'PENIS', 'PUSSY', 'BOOBS', 'TITS', 'PORN', 'SLUT', 'WHORE', 'SEX', 'NIGGA', 'FAGGOT'];
+  const offensive = ['FUCK', 'FUCKER', 'BITCH', 'CUNT', 'DICK', 'COCK', 'PENIS', 'PUSSY', 'BOOBS', 'TITS', 'PORN', 'SLUT', 'WHORE', 'SEX', 'SHIT', 'BULLSHIT', 'NIGGA', 'FAGGOT'];
   let caught = 0;
   for (const w of offensive) {
     const res = analyzeStrokesForNsfw(wobblyWord(w));
@@ -977,7 +977,7 @@ test('NSFW detector achieves >= 95% offensive word recall, < 3% harmless word FP
 
   const harmless = [
     'TRUCK', 'ROCKET', 'SOCKS', 'BOOK', 'COOK', 'WITCH', 'DITCH', 'SWITCH', 'COUNT', 'GRAPE',
-    'PEACOCK', 'COCKPIT', 'COCKTAIL', 'THERAPIST', 'PEACE', 'SHIT', 'CLASS', 'GLASS', 'PASS', 'SCUNTHORPE',
+    'PEACOCK', 'COCKPIT', 'COCKTAIL', 'THERAPIST', 'PEACE', 'SHIRT', 'CLASS', 'GLASS', 'PASS', 'SCUNTHORPE',
     'HELLO', 'WORLD', 'MUSIC', 'WATER', 'FLOWER', 'HAPPY', 'SMILE', 'CLOUD', 'RIVER', 'HOUSE',
   ];
   let fps = 0;
@@ -1085,10 +1085,10 @@ test('NSFW detector achieves >= 95% offensive word recall, < 3% harmless word FP
     }
     return out;
   };
-  for (const lw of ['fuck', 'bitch', 'dick', 'penis', 'boobs', 'slut', 'whore', 'nigga', 'faggot']) {
+  for (const lw of ['fuck', 'bitch', 'dick', 'penis', 'boobs', 'slut', 'whore', 'shit', 'nigga', 'faggot']) {
     assert.ok(analyzeStrokesForNsfw(makeLower(lw)).length >= 1, `lowercase "${lw}" must be detected`);
   }
-  for (const ls of ['noodle', 'peace', 'shit', 'rocket', 'book', 'peacock', 'cocktail']) {
+  for (const ls of ['noodle', 'peace', 'ship', 'rocket', 'book', 'peacock', 'cocktail']) {
     assert.equal(analyzeStrokesForNsfw(makeLower(ls)).length, 0, `lowercase harmless "${ls}" must stay safe`);
   }
 
