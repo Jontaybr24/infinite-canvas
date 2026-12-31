@@ -1,9 +1,10 @@
 // The pictures on the walls of the volume. For every face the strokes around the middle of the view are
 // loaded, sorted into sheets of glass by how far they reach (volume-math.js), and painted onto one small
 // see-through bitmap per sheet, a few milliseconds per frame. An old picture stays until the new one is done.
+// Finished bitmaps move to the graphics card when there is one (volume-gl.js).
 
 import { getShape } from '../shared/space-layout.js';
-import { outerReach, sortIntoSheets } from '../shared/volume-math.js';
+import { outerReach, sortIntoSheets, splitByLevel } from '../shared/volume-math.js';
 import { paintOrder } from './depth-echoes.js';
 import { decodeFaceStroke } from './face-textures.js';
 import { fetchFaceBatch } from './net.js';
@@ -11,7 +12,8 @@ import { decodeStrokePoints, drawStrokeIntoRect } from './stroke-store.js';
 
 const Z_STEP = 0.5; // the view may zoom this far before a picture is made again
 const MOVE = 0.15; // and move this part of a wall
-const SPARE = 1.15; // so much more than a wall is loaded and painted, so that moving shows no gaps
+const SPARE = 1.15; // so much more than a wall is loaded and painted, so that moving shows no gaps. The open volume asks for more
+const LEVELS = 4; // sheets on the wall itself, by the zoom their drawings were made at
 const SAMPLE = 48; // points looked at to see how far a stroke reaches
 const MAX_SIDE = 2048;
 const MAX_BYTES = 72 * 1024 * 1024;
@@ -33,7 +35,7 @@ function outlineOf(s, x, y) {
   return pts;
 }
 
-export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch = fetchFaceBatch, makeCanvas = null }) {
+export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch = fetchFaceBatch, makeCanvas = null, painter = () => null }) {
   const faces = new Map(); // `${name}:${face}` -> { shown, next, used }
   let retryAt = 0;
   let bytes = 0;
@@ -42,7 +44,13 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
   const newCanvas = makeCanvas || ((w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h }));
 
   const free = (set) => {
-    for (const sheet of (set && set.sheets) || []) { if (sheet.canvas) { bytes -= sheet.bytes; sheet.canvas.width = 0; sheet.canvas = null; } }
+    for (const sheet of (set && set.sheets) || []) {
+      if (!sheet.canvas && !sheet.tex) continue;
+      bytes -= sheet.bytes;
+      if (sheet.canvas) sheet.canvas.width = 0;
+      if (sheet.tex) painter()?.drop(sheet.tex);
+      sheet.canvas = sheet.tex = null;
+    }
   };
   const hidden = (s) => {
     const { hideFlagged, maxTimeMs } = getFilter();
@@ -51,15 +59,15 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
 
   // Good enough for a look at `at`? { x, y, z, half, crop, scale }: middle, zoom and how far the walls reach on
   // the canvas, what never comes into sight, and how many pixels of the bitmap one pixel at zoom z gets.
-  // `still`: nothing moves, so the picture can be exact.
-  const fits = (set, sid, at, fine = false) => set && set.sid === sid && !set.stale && (set.fine || !fine || !at.still) && Math.abs(set.z - at.z) <= (at.still ? 0.1 : Z_STEP)
+  // `still`: nothing moves, so the picture can be exact. `body`: half the size of the open volume. `spare`: how far past the edges of a wall it goes.
+  const fits = (set, sid, at, fine = false, name = set?.name) => set && (set.spare ?? 0) >= (at.spare ?? 0) && set.span >= spanOf(name, set.face, at) * 0.8 && set.sid === sid && !set.stale && (set.fine || !fine || !at.still) && Math.abs(set.z - at.z) <= (at.still ? 0.1 : Z_STEP)
     && Math.hypot(set.x - at.x, set.y - at.y) <= at.half * (at.still ? 0.02 : MOVE) && set.half >= at.half * 0.92 && set.half <= at.half * 2.6
     && set.scale * 2 ** (set.z - at.z) >= at.scale * 0.62;
   // Not what is needed any more, but closer than the old picture: made to the end, or a long move would show
   // nothing new until it is over, and ask the server for every bit of the way.
   const near = (set, at) => Math.abs(set.z - at.z) <= 1.5 && Math.hypot(set.x - at.x, set.y - at.y) <= at.half;
   const helps = (set, sid, at) => set && set.sid === sid && !set.stale && near(set, at) && set.half * 2 ** (set.z - at.z) >= at.half * 0.92;
-  const spanOf = (name, face, at) => Math.min(at.crop, at.half * SPARE * getShape(name).faces[face].poly.reduce((m, [u, v]) => Math.max(m, Math.abs(u), Math.abs(v)), 1));
+  const spanOf = (name, face, at) => Math.min(at.crop, at.half * (at.spare ?? SPARE) * getShape(name).faces[face].poly.reduce((m, [u, v]) => Math.max(m, Math.abs(u), Math.abs(v)), 1));
   const covers = (data, at, span) => Math.abs(data.z - at.z) <= Z_STEP && data.half - Math.max(Math.abs(data.x - at.x), Math.abs(data.y - at.y)) >= span * 0.86;
 
   function begin(entry, name, face, sid, at) {
@@ -121,7 +129,7 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
     const face = getShape(set.name).faces[set.face];
     const zoom = 2 ** set.z;
     const { half } = set;
-    const box = face.poly.reduce((b, [u, v]) => [Math.min(b[0], u), Math.max(b[1], u), Math.min(b[2], v), Math.max(b[3], v)], [0, 0, 0, 0]).map((v) => Math.max(-set.crop, Math.min(set.crop, v * half * SPARE)));
+    const box = face.poly.reduce((b, [u, v]) => [Math.min(b[0], u), Math.max(b[1], u), Math.min(b[2], v), Math.max(b[3], v)], [0, 0, 0, 0]).map((v) => Math.max(-set.crop, Math.min(set.crop, v * half * (set.spare ?? SPARE))));
     if (!set.order) {
       const tileZ = Math.max(-12, Math.min(12, Math.floor(set.z + 0.62))); // as the tiles of the flat canvas
       // Huge strokes make room for the finer art below them here too
@@ -139,11 +147,16 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
     }
     if (from < order.length && performance.now() >= deadline) return false;
     // What reaches a bit past the walls keeps its own sheet, so nothing jumps when the view moves out.
-    set.sheets = sortIntoSheets(items, face, half * 1.6, set.most).map(({ reach, items: list }) => {
+    const sheets = sortIntoSheets(items, face, (set.body ?? half) * 1.6, set.most);
+    if (sheets.length > 0 && sheets.at(-1).reach === Infinity) {
+      const wall = sheets.pop();
+      sheets.push(...splitByLevel(wall.items, Math.floor(set.z), LEVELS).reverse().map((s) => ({ ...s, reach: Infinity })));
+    }
+    set.sheets = sheets.map(({ reach, items: list, z }) => {
       const r = list.reduce((a, { box: b }) => [Math.min(a[0], b.minx), Math.max(a[1], b.maxx), Math.min(a[2], b.miny), Math.max(a[3], b.maxy)], [Infinity, -Infinity, Infinity, -Infinity]);
       const x0 = Math.max(box[0], r[0]), x1 = Math.min(box[1], r[1]), y0 = Math.max(box[2], r[2]), y1 = Math.min(box[3], r[3]);
       const px = Math.min(set.scale * zoom, MAX_SIDE / Math.max(x1 - x0, y1 - y0));
-      return { reach, list: list.map(({ s }) => s), x: x0, y: y0, w: x1 - x0, h: y1 - y0, px, canvas: null, ctx: null, at: 0 };
+      return { reach, list: list.map(({ s }) => s), x: x0, y: y0, w: x1 - x0, h: y1 - y0, px, z, canvas: null, tex: null, ctx: null, at: 0 };
     }).reverse(); // the wall first: what is smaller lies on top, like on the flat canvas
     const need = set.sheets.reduce((sum, { w, h, px }) => sum + w * h * px * px * 4, 0);
     if (need > set.room) for (const sheet of set.sheets) sheet.px *= Math.sqrt(set.room / need);
@@ -175,6 +188,8 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
         if (performance.now() >= deadline) { if (sheet.at < sheet.list.length) return false; break; }
       }
       sheet.list = sheet.ctx = null;
+      sheet.tex = painter()?.upload(sheet.canvas) || null;
+      if (sheet.tex) { sheet.canvas.width = 0; sheet.canvas = null; }
       set.made++;
       if (performance.now() >= deadline && set.made < set.sheets.length) return false;
     }
@@ -259,7 +274,7 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
       return list.some((face) => { const e = faces.get(keyOf(face)); return e.next || !fits(e.shown, solidState.sheetIdFor(name, face), at, face === fine); });
     },
     // Strokes that are on the page already spare the way to the server.
-    give(name, face, at, strokes) {
+    give(name, face, at, strokes, most = 4) {
       const sid = solidState.sheetIdFor(name, face);
       if (sid == null) return;
       const list = strokes.filter((s) => Number.isInteger(s.id));
@@ -268,12 +283,12 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
       const entry = faces.get(key) || { shown: null, next: null, used: 0 };
       faces.set(key, entry);
       if (fits(entry.shown, sid, at)) return;
-      const set = begin(entry, name, face, sid, { ...at, fine: true, most: 4, room: FINE_BYTES });
+      const set = begin(entry, name, face, sid, { ...at, fine: true, most, room: FINE_BYTES });
       set.data = dataOf(set, list);
     },
     // Never the picture of another canvas that had this place before
     get(name, face, tag = '') { const set = faces.get(`${tag}${name}:${face}`)?.shown; return set && set.sid === solidState.sheetIdFor(name, face) ? set : null; },
-    ready(name, face, at) { const e = faces.get(`${name}:${face}`); return Boolean(e && fits(e.shown, solidState.sheetIdFor(name, face), at)); },
+    ready(name, face, at, tag = '') { const e = faces.get(`${tag}${name}:${face}`); return Boolean(e && fits(e.shown, solidState.sheetIdFor(name, face), at)); },
     refresh(hide = false) { for (const e of faces.values()) again(e, hide); onDirty(); },
     onLiveEvent(type, sid, p) {
       const drop = type === 'remove' || (type === 'flags' && getFilter().hideFlagged && p.updates.some((u) => u.f > 0));

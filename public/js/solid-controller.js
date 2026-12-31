@@ -51,8 +51,8 @@ export function createSolidController({
       loading = Promise.all([
         import('./face-textures.js'), import('./space-view.js'), import('./space-air.js'), import('./space-hud.js'), import('./space-controls.js'),
         import('./face-cast.js'), import('./volume-spinner.js'), import('./volume-view.js'), import('./volume-layers.js'), import('./volume-controls.js'),
-        import('./dive-layer.js'), import('./leave-guard.js'),
-      ]).then(([ft, sv, sa, sh, sc, fc, vs, vv, vl, vc, dl, lg]) => {
+        import('./dive-layer.js'), import('./leave-guard.js'), import('./volume-gl.js'),
+      ]).then(([ft, sv, sa, sh, sc, fc, vs, vv, vl, vc, dl, lg, vg]) => {
         const textures = ft.createFaceTextures({
           onDirty: () => { if (parts && parts.space.isOn) renderer.scheduleDraw(); },
           getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
@@ -72,13 +72,18 @@ export function createSolidController({
         const space = sv.createSpaceView({ stageEl, camera, renderer, solidState, textures, dives, getFilter, onChange: later, onLeave: onBeforeLift, onLand: landed });
         const warn = lg.createLeaveHint();
         const guard = lg.createLeaveGuard({ onWarn: warn, onLeave: showAll });
+        // The graphics card paints the walls. When it gives up, they are made again and seen straight on.
+        let planes;
+        const painter = () => (planes === undefined ? (planes = vg.createPlanePainter({ onLost: cardLost })) : planes);
+        const layers = vl.createVolumeLayers({ solidState, getFilter, onDirty: redraw, painter });
+        function cardLost() { planes = null; layers.clear(); volume.forgetCard(); redraw(); }
         const volume = vv.createVolumeView({
           stageEl, camera, renderer, solidState, dives, getFilter, claims, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
-          layers: vl.createVolumeLayers({ solidState, getFilter, onDirty: redraw }),
+          layers, painter,
           onTurn: (q) => { if (parts && volume.isFree) parts.spinner.follow(q); },
           onPastEnd: (factor) => guard.push(factor),
         });
-        const air = sa.createSpaceAir({ view: volume, renderer, solidState, host: spaceHost, onChange: later });
+        const air = sa.createSpaceAir({ view: volume, renderer, solidState, host: spaceHost, onChange: later, getClaims: (solid) => (claims ? claims.on(solid) : []) });
         volume.setExtra(air);
         const toggleBrush = spaceHost ? () => air.setBrush(!air.on) : null;
         const spaceControls = sc.createSpaceControls({ stageEl, view: space, renderer, solidState });
@@ -103,7 +108,8 @@ export function createSolidController({
         });
         spinner.updateContrast(darkCorner);
         const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives, tiles, claims, onChange: redraw }));
-        parts = { space, volume, air, hud, controls, spaceControls, textures, dives, cast, spinner, guard };
+        const freeCard = () => { if (planes) planes.destroy(); planes = null; };
+        parts = { freeCard, space, volume, air, hud, controls, spaceControls, textures, dives, cast, spinner, guard };
         sync();
         return parts;
       });
@@ -155,6 +161,14 @@ export function createSolidController({
       space.leaveNow();
       air.lookAt(target);
     },
+    // The open volume the way a link describes it
+    async openVolume({ solid, turn, x, y, z }) {
+      const { space, volume } = await load();
+      space.leaveNow();
+      volume.openAt(solid, turn, { x, y, z });
+    },
+    // What a link to the open volume has to say, or null
+    get freePlace() { return parts && parts.volume.isFree && !parts.volume.flying ? parts.volume.place : null; },
     // Without a flight: used by links, bookmarks and "Show Me".
     async openFace(solid, face) {
       if (parts) { parts.space.leaveNow(); parts.volume.leaveNow(); }
@@ -176,7 +190,7 @@ export function createSolidController({
     claimsChanged(moved) { each((p) => { if (moved) { p.cast.claimsChanged(); p.air.reload(); } p.textures.repaint(); renderer.scheduleDraw(); }); },
     resize() { each((p) => { p.space.resize(); p.volume.resize(); }); },
     destroy() {
-      each((p) => { p.controls.destroy(); p.spaceControls.destroy(); p.air.destroy(); p.volume.destroy(); p.space.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); });
+      each((p) => { p.controls.destroy(); p.spaceControls.destroy(); p.air.destroy(); p.volume.destroy(); p.space.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); p.freeCard(); });
       parts = null;
       document.body.classList.remove('in-space', 'in-volume', 'air-brush');
     },

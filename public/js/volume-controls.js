@@ -74,7 +74,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     if (pinch && pts.size >= 2) {
       const [a, b] = [...pts.values()];
       const next = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
-      if (brush) turnBy(next.x - pinch.x, next.y - pinch.y); else view.pan(next.x - pinch.x, next.y - pinch.y);
+      if (brush) turnBy(next.x - pinch.x, next.y - pinch.y); else view.pan(next.x - pinch.x, next.y - pinch.y, next.x, next.y);
       view.zoom(next.gap / pinch.gap, next.x, next.y, true);
       pinch = next;
       return;
@@ -85,7 +85,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     drag.moved = true;
     view.setLit(-1);
     const dx = sx - old.x, dy = sy - old.y;
-    if (drag.kind === 'pan') { view.pan(dx, dy); return; }
+    if (drag.kind === 'pan') { view.pan(dx, dy, sx, sy); return; }
     const now = performance.now();
     const did = turnBy(dx, dy);
     if (did) {
@@ -122,7 +122,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     const step = e.deltaY * unit;
     const brush = brushOn();
     if (brush && brush.wheel(step)) return;
-    if (isTrackpadPan(e)) { view.pan(-e.deltaX, -e.deltaY); return; }
+    if (isTrackpadPan(e)) { view.pan(-e.deltaX, -e.deltaY, sx, sy); return; }
     view.zoom(Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0018)), sx, sy, e.ctrlKey);
   }
 

@@ -90,3 +90,21 @@ export function viewFromQuery(search) {
   const n = raw ? raw.split('_').map(Number) : [];
   return n.length === 5 ? cleanView({ r: n.slice(0, 4), d: n[4] }) : null;
 }
+
+// ---- links to the open volume ----
+// Either a turn (&r=), with X, Y in the middle of all walls, or the view of a drawing in the air (&v=).
+
+export function turnFromQuery(search) {
+  const raw = new URLSearchParams(search || '').get('r');
+  const n = raw ? raw.split('_').map(Number) : [];
+  return n.length === 4 && n.every(Number.isFinite) && Math.abs(Math.hypot(...n) - 1) < 1e-3 ? quatNorm(n) : null;
+}
+
+// What a page has to open for a link, or null when it is only a place on a flat canvas
+export function openViewFromQuery(search, solid, at) {
+  if (!at) return null;
+  const view = viewFromQuery(search);
+  if (view) return { solid, view, ...at };
+  const turn = turnFromQuery(search);
+  return turn && { solid, turn, ...at };
+}

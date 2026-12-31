@@ -121,7 +121,7 @@ const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
     getFaceInfo() {
       const { solid, face } = faceInFront();
-      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face };
+      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face, open: solidCtrl && solidCtrl.freePlace };
     },
     onOrigin: goOrigin,
   })
@@ -349,10 +349,10 @@ async function init() {
     setGlintClickEnabled(v) { glintClickEnabled = Boolean(v); },
     setNsfwFilterEnabled(v) { nsfwCtl.setEnabled(Boolean(v), false); },
   };
-  if (initialCoords && window.location.search.includes('v=')) {
-    const { viewFromQuery } = await import('../shared/space-math.js');
-    const view = viewFromQuery(window.location.search);
-    if (view) jumpTo({ ...initialCoords, solid: solidState.solid, view });
+  if (initialCoords && /[?&][vr]=/.test(window.location.search)) { // the open volume, or a drawing in the air
+    const { openViewFromQuery } = await import('../shared/space-math.js');
+    const place = openViewFromQuery(window.location.search, solidState.solid, initialCoords);
+    if (place && place.view) jumpTo(place); else if (place) (await ensureSolidController()).openVolume(place);
   }
   window.dispatchEvent(new CustomEvent('canvasviewer:ready', { detail: window.__canvasViewer }));
 }

@@ -1,8 +1,10 @@
 // Paints 3D brush marks with the real brushes, seen from the fly camera, and finds the mark under a finger.
 
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
+import { traceSmoothPath } from '../shared/brushes/rng.js';
 
 const MARGIN_PX = 80;
+const SOLID = new Set(['pen', 'fineliner']); // brushes whose pieces may overlap without showing it
 const WIDTH_STEP = 1.09; // a mark that runs towards the camera is painted in pieces of nearly equal width
 
 const smooth = (t) => { const c = t < 0 ? 0 : t > 1 ? 1 : t; return c * c * (3 - 2 * c); };
@@ -15,7 +17,8 @@ function pointAt(i) {
 
 export function spaceDepth(m, view) {
   const { M, pos } = view;
-  return M[6] * (m.cx - pos[0]) + M[7] * (m.cy - pos[1]) + M[8] * (m.cz - pos[2]);
+  const [x, y, z] = m.off;
+  return M[6] * (m.cx + x - pos[0]) + M[7] * (m.cy + y - pos[1]) + M[8] * (m.cz + z - pos[2]);
 }
 
 // Strength 0..1: gentle haze with distance, and marks the camera is about to fly through melt away.
@@ -28,7 +31,7 @@ export function spaceStrength(m, vz, view, lineWidth) {
 function project(m, i, view, out) {
   const { M, pos, near, fLen, halfW, halfH } = view;
   const j = i * 3;
-  const x = m.p3[j] - pos[0], y = m.p3[j + 1] - pos[1], z = m.p3[j + 2] - pos[2];
+  const x = m.p3[j] + m.off[0] - pos[0], y = m.p3[j + 1] + m.off[1] - pos[1], z = m.p3[j + 2] + m.off[2] - pos[2];
   const vz = M[6] * x + M[7] * y + M[8] * z;
   if (vz < near) return false;
   const k = fLen / vz;
@@ -51,6 +54,40 @@ export function needsRim(color) {
 }
 export const RIM = 'rgba(176, 200, 255, 0.4)';
 
+// The curve a brush draws through points on the screen, cut where the depth `z` has changed by a step. The pieces lie
+// exactly on the curve that the whole mark would be, so a mark keeps its shape while the volume turns.
+export function piecesOf(pts) {
+  const mid = (a, b, t = 0.5) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p: a.p + (b.p - a.p) * t, z: a.z + (b.z - a.z) * t });
+  const out = [];
+  const n = pts.length;
+  let list = null;
+  let low = 0, high = 0, parts = 0;
+  const close = (end) => { if (list) { list.push(end); out.push({ list, z: Math.sqrt(low * high) }); list = null; } };
+  let a = pts[0];
+  for (let i = 1; i < Math.max(2, n - 1); i++) { // as forEachSmoothQuad in rng.js: from a to b, bent towards c
+    const c = n > 2 ? pts[i] : mid(pts[0], pts[1]);
+    const b = i >= n - 2 ? pts[n - 1] : mid(c, pts[i + 1]);
+    const deep = Math.max(a.z, b.z, c.z) / Math.min(a.z, b.z, c.z);
+    const count = Math.min(24, Math.max(1, Math.ceil(Math.log(deep) / Math.log(WIDTH_STEP))));
+    if (count !== parts) close(a);
+    parts = count;
+    const at = (t) => mid(mid(a, c, t), mid(c, b, t), t);
+    for (let k = 0; k < count; k++) {
+      const from = k ? at(k / count) : a, to = k < count - 1 ? at((k + 1) / count) : b;
+      const turn = k ? mid(mid(a, c, k / count), mid(c, b, k / count), (k + 1) / count) : mid(a, c, 1 / count);
+      const near = Math.min(from.z, to.z), far = Math.max(from.z, to.z);
+      if (list && Math.max(high, far) / Math.min(low, near) > WIDTH_STEP) close(from);
+      if (!list) { list = [from]; low = near; high = far; }
+      list.push(turn);
+      low = Math.min(low, near);
+      high = Math.max(high, far);
+    }
+    a = b;
+  }
+  close(a);
+  return out;
+}
+
 export function paintSpaceMark(ctx, m, view, alpha, rim = true) {
   const runs = [];
   let run = null;
@@ -58,7 +95,7 @@ export function paintSpaceMark(ctx, m, view, alpha, rim = true) {
   for (let i = 0; i < m.count; i++) {
     const pt = pointAt(i);
     if (!project(m, i, view, pt)) { run = null; continue; }
-    if (!run || m.starts?.[i]) { run = []; runs.push(run); }
+    if (!run) { run = []; runs.push(run); }
     run.push(pt);
     if (pt.x < minX) minX = pt.x;
     if (pt.x > maxX) maxX = pt.x;
@@ -74,9 +111,7 @@ export function paintSpaceMark(ctx, m, view, alpha, rim = true) {
     if (maxX < -pad || minX > view.vw + pad || maxY < -pad || minY > view.vh + pad) return;
     const style = { color: m.color, opacity: m.opacity * alpha, width: 1 };
     if (rim && needsRim(m.color)) {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (const pt of pts) ctx.lineTo(pt.x, pt.y);
+      traceSmoothPath(ctx, pts);
       ctx.lineCap = ctx.lineJoin = 'round';
       ctx.globalAlpha = style.opacity;
       ctx.strokeStyle = RIM;
@@ -84,21 +119,15 @@ export function paintSpaceMark(ctx, m, view, alpha, rim = true) {
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
-    // See-through marks stay in one piece: overlapping ends would show as dark spots.
-    if (far / close <= WIDTH_STEP || style.opacity < 0.97) {
-      style.width = widthAt((far + close) / 2);
+    // See-through marks stay in one piece: overlapping ends would show as spots.
+    if (far / close <= WIDTH_STEP || style.opacity < 0.97 || !SOLID.has(m.brush)) {
+      style.width = widthAt(Math.sqrt(far * close));
       drawStrokeToCtx(ctx, pts, style, m.brush, m.seed);
       continue;
     }
-    let from = 0;
-    let base = pts[0].z;
-    for (let i = 1; i < pts.length; i++) {
-      const last = i === pts.length - 1;
-      if (!last && Math.max(pts[i].z / base, base / pts[i].z) < WIDTH_STEP) continue;
-      style.width = widthAt((base + pts[i].z) / 2);
-      drawStrokeToCtx(ctx, pts.slice(from, i + 1), style, m.brush, m.seed + from);
-      from = i;
-      base = pts[i].z;
+    for (const { list, z } of piecesOf(pts)) {
+      style.width = widthAt(z);
+      drawStrokeToCtx(ctx, list, style, m.brush, m.seed);
     }
   }
 }
@@ -115,7 +144,7 @@ export function traceMark(ctx, m, view) {
     let open = false;
     for (let i = 0; i < m.count; i++) {
       if (!project(m, i, view, A)) { open = false; continue; }
-      if (open && !m.starts?.[i]) ctx.lineTo(A.x, A.y);
+      if (open) ctx.lineTo(A.x, A.y);
       else { ctx.moveTo(A.x, A.y); ctx.lineTo(A.x + 0.01, A.y); }
       open = true;
     }
@@ -131,12 +160,11 @@ const B = { x: 0, y: 0, p: 0, z: 0 };
 export function marksAt(marks, sx, sy, view, reach) {
   const hits = [];
   for (const m of marks) {
-    if (m.count === 0) continue; // all of it is outside the shape
     const vz = spaceDepth(m, view);
     if (vz + m.radius < view.near) continue;
     const { M, pos, fLen, halfW, halfH } = view;
     if (vz > m.radius * 1.5) {
-      const x = m.cx - pos[0], y = m.cy - pos[1], z = m.cz - pos[2];
+      const x = m.cx + m.off[0] - pos[0], y = m.cy + m.off[1] - pos[1], z = m.cz + m.off[2] - pos[2];
       const k = fLen / vz;
       const far = Math.hypot(halfW + (M[0] * x + M[1] * y + M[2] * z) * k - sx, halfH + (M[3] * x + M[4] * y + M[5] * z) * k - sy);
       if (far > (m.radius * fLen) / (vz - m.radius) + reach) continue;
@@ -147,7 +175,7 @@ export function marksAt(marks, sx, sy, view, reach) {
     if (had && m.count === 1) { gap = Math.hypot(A.x - sx, A.y - sy); depth = A.z; }
     for (let i = 1; i < m.count; i++) {
       const has = project(m, i, view, B);
-      if (had && has && !m.starts?.[i]) {
+      if (had && has) {
         const dx = B.x - A.x, dy = B.y - A.y;
         const len = dx * dx + dy * dy;
         const t = len > 0 ? Math.max(0, Math.min(1, ((sx - A.x) * dx + (sy - A.y) * dy) / len)) : 0;

@@ -68,6 +68,7 @@ export function createTileStore(onTileReady, opts = {}) {
   let canvasId = null;
   let lastViewZ = 0;
   let prevRenderedZ = null;
+  let settled = false;
   let transition = null;
   let lastViewBounds = null;
   let lastProtectedKeys = new Set();
@@ -675,6 +676,7 @@ export function createTileStore(onTileReady, opts = {}) {
   function setCanvasId(id, { clearCache = false } = {}) {
     if (canvasId === id && !clearCache) return;
     canvasId = id;
+    settled = false;
     for (const inf of inflight.values()) inf.ctrl.abort();
     inflight.clear();
     fetchQueue.clear();
@@ -809,6 +811,7 @@ export function createTileStore(onTileReady, opts = {}) {
     });
     transition = comp.transition;
     if (comp.keepAnimating) keepAnimating = true;
+    settled = allVisibleReady && !comp.keepAnimating && !transition;
 
     prevRenderedZ = z;
     pruneStaleQueues(z, x0, x1, y0, y1);
@@ -841,6 +844,7 @@ export function createTileStore(onTileReady, opts = {}) {
 
   return {
     setCanvasId,
+    isSettled: () => canvasId == null || settled, // the last picture had everything in it
     setNsfwFilterEnabled,
     isNsfwFilterEnabled: () => nsfwEnabled,
     setMaxTime,

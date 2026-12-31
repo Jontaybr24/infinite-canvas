@@ -207,10 +207,21 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   async function doShare() {
     const info = opts.getFaceInfo ? opts.getFaceInfo() : null;
     const baseCoords = info && info.shareCoords ? info.shareCoords : camera.getCoords();
-    const coords = info && info.shareSolid
+    const open = info && info.open; // the open volume, turned by hand
+    if (open && open.view) { // a look at a drawing in the air
+      const { viewToQuery } = await import('../shared/space-math.js');
+      const url = new URL(window.location.href);
+      url.search = viewToQuery(open.solid, open.view, open);
+      url.hash = '';
+      share(url.toString());
+      return;
+    }
+    const coords = open ? { ...open, s: open.solid, f: open.face } : info && info.shareSolid
       ? { ...baseCoords, s: info.shareSolid, f: info.shareFace }
       : baseCoords;
-    const link = buildShareUrl(window.location.href, coords);
+    share(buildShareUrl(window.location.href, coords));
+  }
+  async function share(link) {
     const ok = await copyText(link);
     clearTimeout(copyTimer);
     shareBtn.classList.add('copied');

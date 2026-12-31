@@ -14,7 +14,16 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
   The lock button or `L` switches. This replaces free roam and the turning handle; the Shape picker is gone too.
 - **Z-Axis lines** run into the shape and are visible while it turns (`src/dives.js`, `dive-layer.js`).
 - **3D brush.** Plain drag moves sideways and up; Shift moves sideways and in depth; Ctrl moves up and in depth. Guide lines run from
-  the tip to the two nearest shells around the shape. Marks may start only near the shape.
+  the tip to the two nearest shells around the shape. The brush has the whole space, inside the volume, past its walls and behind it;
+  no mark is ever cut at a wall. (v1.6)
+- **The open volume (Free) has depth. (v1.6)** The eye is 1.9 body radii from the middle, so the back is smaller than the front
+  (`volume-look.js`). Each wall is a plane that goes on past its edges and fades out. Smaller drawings lie nested towards the middle, bigger ones
+  further out. Zooming moves only the drawings, never the frame of the volume: they grow from the middle, dissolve on the walls in front
+  once they are too big, and stay large on the walls at the back.
+- **A turn ends on the flat canvas itself. (v1.6)** The new canvas is painted before the turn is over and is on the wall already when it
+  stops (`volume-ends.js`). A 3D mark lies in the closed volume exactly where the flat face shows it (`shiftOf`, tested against `castOffset`).
+  While the new face is still loading, the turn slows down half way instead of landing on an empty face.
+- **Links to the open volume. (v1.6)** Share in Free adds the turn as `r=qx_qy_qz_qw` to `s`, `f`, `x`, `y`, `z`; the link opens Free at once.
 - **3D marks on faces.** Every flat face shows the marks in the air as seen from that face's side (`src/face-cast.js`), so the opposite
   face shows them mirrored. They are pictures of the mark: the eraser and moderators work on the real one.
   Far from 0, 0 a mark belongs to an X, Y of its own (`ax`, `ay`, shared with its neighbors), and every face shows it around there, as the volume does.
@@ -36,7 +45,7 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
 Failure, even if it works: the flat canvas gets slower or shifts by a pixel; you can see edges when square-on;
 a Safe Mode drawing shows for one frame while turning; a face lands upside down.
 
-Not in scope: drawing while turned, lines that cross an edge, custom solids, sharing a
+Not in scope of the first version: drawing while turned, lines that cross an edge, custom solids, sharing a
 half-turned angle, WebGL for the solid.
 
 ## 2. Approaches considered
@@ -152,7 +161,7 @@ then always lies outside the window, so at scale 1 and no rotation the edges can
 - Flat has nothing to turn: with Flat chosen there is no handle, and `T` opens the picker.
 
 **Links.** Add `s` (solid) and `f` (face number): `?s=cube&f=3&x=..&y=..&z=..`. Leave both out for Flat. Old links work unchanged. A bad `s` or
-`f` falls back to Flat. Sharing while lifted shares the nearest face.
+`f` falls back to Flat. Sharing in Free also keeps the turn (section 0).
 
 ## 8. Server
 

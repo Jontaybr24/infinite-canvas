@@ -26,6 +26,13 @@ function bad(message) {
   return err;
 }
 
+// The place the page says a new mark belongs to; only one it is drawn at (see placeOf in space-brush.js)
+const DRAWN_WITHIN = 60_000; // px on the screen of the artist
+function readWish(a, center, radius, q) {
+  if (!Array.isArray(a) || a.length !== 2 || !a.every((v) => Number.isFinite(v) && Math.abs(v) <= 2 ** 30)) return null;
+  return { at: a, within: radius + DRAWN_WITHIN * 8 * q, center }; // q = 1 / (8 * zoom)
+}
+
 // Adds the 3D part to a stroke that already passed the normal checks. Depth counts as length and as bytes.
 export function readSpacePart(rawView, parsed, limits) {
   const view = cleanView(rawView);
@@ -44,6 +51,7 @@ export function readSpacePart(rawView, parsed, limits) {
   }
   return {
     view,
+    wish: readWish(rawView.a, center, radius, parsed.q),
     xyz,
     center,
     radius: radius + padIn3D(parsed),
@@ -77,7 +85,9 @@ export const viewOf = (row) => withAnchor(JSON.parse(row.view), row);
 export function saveSpacePart(dbCtx, strokeId, sheetId, space, q, claims = []) {
   const { view, center, radius } = space;
   const { solid } = parseSpaceKey(dbCtx.stmts.getCanvasById.get(sheetId).face);
-  const [ax, ay] = space.anchor ?? (claims.length > 0 ? [claims[0].x, claims[0].y] : anchorFor(dbCtx, strokeId, sheetId, solid, space, q));
+  const { wish } = space;
+  const wished = wish && Math.hypot(...middleAt(solid, ...wish.at).map((v, i) => v - wish.center[i])) <= wish.within ? wish.at : null;
+  const [ax, ay] = space.anchor ?? (claims.length > 0 ? [claims[0].x, claims[0].y] : wished ?? anchorFor(dbCtx, strokeId, sheetId, solid, space, q));
   dbCtx.stmts.insertSpaceStroke.run(strokeId, JSON.stringify(view), center[0], center[1], center[2], radius, ax, ay);
   space.view = withAnchor(view, { ax, ay });
   dbCtx.stmts.insertSpaceRt.run(

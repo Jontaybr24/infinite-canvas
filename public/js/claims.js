@@ -38,10 +38,12 @@ export function clipPoly(poly, half) {
 const path = (ctx, poly) => { ctx.beginPath(); for (const [x, y] of poly) ctx.lineTo(x, y); ctx.closePath(); };
 
 // Paints around (0, 0) of `ctx`, where X, Y = (ox, oy) is, `scale` pixels per unit and not further than `half` pixels.
+// Without a face (-1) the background fills everything.
 export function fillClaim(ctx, claim, face, { ox, oy, scale, half }) {
   const { bg } = claim;
   if (!bg) return;
-  const poly = clipPoly(claimPoly(claim, face).map(([x, y]) => [(x - ox) * scale, (y - oy) * scale]), half);
+  const all = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [ox + (x * half) / scale, oy + (y * half) / scale]);
+  const poly = clipPoly((face < 0 ? all : claimPoly(claim, face)).map(([x, y]) => [(x - ox) * scale, (y - oy) * scale]), half);
   if (poly.length < 3) return;
   const r = claim.r * scale;
   const cx = (claim.x - ox) * scale, cy = (claim.y - oy) * scale;

@@ -80,6 +80,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, claims = nu
   let made = new Map(); // everything worked out for this face so far
   let lines = null;
   let running = 0;
+  let done = 0; // the last run that came to its end
   let covered = new Map(); // cast id -> is it hidden by a claimed space? Until the spaces change
 
   // Brings the strokes on the face in line with the marks and lines that are known now.
@@ -125,6 +126,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, claims = nu
     if (gone.length) tiles.applyRemove(gone, null);
     if (flags.length) tiles.applyFlags(flags, null);
     if (fresh.length > FEW) tiles.addStrokes(fresh); else for (const s of fresh) tiles.applyStroke(s, s._bbox);
+    done = run;
     if (gone.length || flags.length || fresh.length) onChange();
   }
 
@@ -192,7 +194,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, claims = nu
         region = '';
         loading = null;
         lines = null;
-        running++;
+        done = ++running;
         if (marks.size > 0) refresh();
       }
       if (solid !== 'flat') {
@@ -226,5 +228,7 @@ export function createFaceCast({ solidState, dives, tiles, onChange, claims = nu
     // Marks may have got another place on the faces, and others are covered now
     claimsChanged() { if (shape) { covered = new Map(); loading = null; region = ''; all = false; doubt = true; refresh(); } },
     get size() { return list.size; },
+    // All that is seen here has reached the tiles
+    get isSettled() { return done === running && (sheet == null || (!loading && (all || region !== ''))); },
   };
 }

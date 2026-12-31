@@ -139,7 +139,7 @@ const nsfwToggle = document.getElementById('nsfw-toggle');
 
 const camera = createCamera();
 const LAST_SHAPE_KEY = 'ic-last-shape';
-const bareVisit = !/[?&](s|x|y|z|v)=/.test(window.location.search);
+const bareVisit = !/[?&](s|x|y|z|v|r)=/.test(window.location.search);
 // Without a link to a place, a visitor starts on the shape they drew on last, at its origin.
 function lastShape() {
   try { return parseSolidFromSearch(`?s=${localStorage.getItem(LAST_SHAPE_KEY) || ''}`); } catch { return { solid: 'flat', face: 0 }; }
@@ -282,7 +282,7 @@ const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
     getFaceInfo() {
       const { solid, face } = faceInFront();
-      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face };
+      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face, open: solidCtrl && solidCtrl.freePlace };
     },
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
@@ -876,14 +876,16 @@ async function loadInitialState() {
   openLinkedSpace();
 }
 
-// A link to a drawing in the air (?v=…) shows it the way its artist saw it.
+// A link to the open volume shows it turned the same way, one to a drawing in the air as its artist saw it.
 let linkOpened = false;
 async function openLinkedSpace() {
-  if (linkOpened || !currentCanvas || !initialCoords || !window.location.search.includes('v=')) return;
+  if (linkOpened || !currentCanvas || !initialCoords || !/[?&][vr]=/.test(window.location.search)) return;
   linkOpened = true;
-  const { viewFromQuery } = await import('../shared/space-math.js');
-  const view = viewFromQuery(window.location.search);
-  if (view) (await ensureSolidController()).lookAt({ solid: solidState.solid, view, ...initialCoords });
+  const { openViewFromQuery } = await import('../shared/space-math.js');
+  const place = openViewFromQuery(window.location.search, solidState.solid, initialCoords);
+  if (!place) return;
+  const ctrl = await ensureSolidController();
+  if (place.view) ctrl.lookAt(place); else ctrl.openVolume(place);
 }
 
 window.addEventListener('resize', () => {

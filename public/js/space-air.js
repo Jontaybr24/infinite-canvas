@@ -3,15 +3,15 @@
 
 import { FACE_UNIT } from '../shared/space-layout.js';
 import { SPACE_UNIT, spaceToPlane, viewBasis } from '../shared/space-math.js';
-import { createSpaceLayer, insideOf } from './space-layer.js';
+import { cameraOf, shiftOf, toScreen } from '../shared/volume-look.js';
+import { createSpaceLayer } from './space-layer.js';
 import { paintLevel } from './volume-scene.js';
 import { marksAt, paintSpaceMark, spaceDepth, spaceStrength, traceMark } from './space-paint.js';
 
 const PER_FACE = FACE_UNIT / SPACE_UNIT; // units of the marks in one face unit
-const FAR = 65536; // seen from this far away nothing gets smaller with its distance
 const SPOT_MS = 5000;
 
-export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
+export function createSpaceAir({ view, renderer, solidState, host, onChange, getClaims = () => [] }) {
   const redraw = () => { if (view.isOn) renderer.scheduleDraw(); };
   const layer = createSpaceLayer({ sheetId: () => (shown ? solidState.spaceSheetId(shown) : null), onChange: redraw });
   let shown = null; // the shape whose marks are loaded
@@ -23,18 +23,21 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   let picked = new Set();
   let filter = null;
 
-  // Looking straight on: seen from very far away nothing gets smaller with its distance.
   function getFrame() {
     const f = view.frame();
     const { vw, vh } = renderer.size;
-    const pos = f.mid.map((v, k) => v / SPACE_UNIT - f.M[6 + k] * FAR);
-    return { ...f, camera: { M: f.M, pos, near: 1, camDist: FAR, fLen: (f.px / PER_FACE) * FAR, halfW: f.cx, halfH: f.cy, vw, vh } };
+    return { ...f, camera: cameraOf(f.look, SPACE_UNIT, vw, vh) };
   }
-  // What can be seen, cut off at the walls
+  // What can be seen, each mark around the place it belongs to
   function marksIn(f) {
-    const mid = f.mid.map((v) => v / SPACE_UNIT);
-    const unit = (f.wall / f.px) * PER_FACE;
-    return visible().map((m) => insideOf(m, f.name, mid, unit)).filter((m) => m && m.count > 0);
+    const shifts = new Map();
+    const marks = visible();
+    for (const m of marks) {
+      const key = String(m.anchor);
+      if (!shifts.has(key)) shifts.set(key, shiftOf(f.look, m.anchor).map((v) => v / SPACE_UNIT));
+      m.off = shifts.get(key);
+    }
+    return marks;
   }
   const visible = () => (filter ? layer.marks.filter((m) => !((filter.hideFlagged && m.f > 0) || (filter.maxTimeMs != null && m.t != null && m.t > filter.maxTimeMs))) : layer.marks);
 
@@ -57,7 +60,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     wanted = next;
     if (next && !brush) {
       const { createSpaceBrush } = await import('./space-brush.js');
-      if (!brush) brush = createSpaceBrush({ getFrame, getMarks: () => marksIn(getFrame()), host, onChange: () => { redraw(); if (onChange) onChange(); } });
+      if (!brush) brush = createSpaceBrush({ getFrame, getMarks: () => marksIn(getFrame()), getClaims, host, onChange: () => { redraw(); if (onChange) onChange(); } });
     }
     if (wanted !== next || on === next || (next && (!view.focus || view.landing))) return;
     if (!next && brush.painting) brush.finish();
@@ -92,8 +95,8 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     list.sort((a, b) => b.z - a.z);
     const marks = (ctx) => {
       for (const { m, z } of list) {
-        const strength = spaceStrength(m, z, cam, (m.width3D * cam.fLen) / z);
-        if (strength > 0.01) paintSpaceMark(ctx, m, cam, strength, view.dark);
+        const strength = spaceStrength(m, z, cam, (m.width3D * cam.fLen) / z) * frame.fade; // the flat canvas shows them itself
+        if (strength > 0.01) paintSpaceMark(ctx, m, cam, strength, view.dark && view.open > 0.5);
         if (picked.has(m.id)) traceMark(ctx, m, cam);
       }
       ctx.globalAlpha = 1;
@@ -108,7 +111,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
     };
   }
 
-  function paintSpot(ctx, { M, cx, cy, px, at }, now) {
+  function paintSpot(ctx, { M, px, at, look }, now) {
     if (now > spot.until) { spot = null; return; }
     const { bbox: b, view: v } = spot;
     const B = viewBasis(v);
@@ -123,7 +126,8 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
       [[b.minx - pad, b.miny - pad], [b.maxx + pad, b.miny - pad], [b.maxx + pad, b.maxy + pad], [b.minx - pad, b.maxy + pad]].forEach(([x, y], i) => {
         const p = [0, 1, 2].map((j) => B[j] * x + B[3 + j] * y + B[6 + j] * v.d);
         const s = spaceToPlane(M, p);
-        ctx[i === 0 ? 'moveTo' : 'lineTo'](cx + (s[0] - at.x) * k, cy + (s[1] - at.y) * k);
+        const [sx, sy] = toScreen(look, [(s[0] - at.x) * k, (s[1] - at.y) * k, (s[2] - at.d) * k]);
+        ctx[i === 0 ? 'moveTo' : 'lineTo'](sx, sy);
       });
       ctx.closePath();
       ctx.stroke();
