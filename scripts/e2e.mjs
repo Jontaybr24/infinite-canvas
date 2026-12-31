@@ -128,6 +128,7 @@ const parts = {
     check(start.x === 300 && start.y === 200 && start.z === 2, 'a link opens its place', start);
     // Face: the spinner turns inside the volume and lands at the same X, Y and Z
     const faces = new Set([start.face]);
+    let last = start.face;
     for (const [dx, dy] of [[-26, 0], [-26, 0], [0, 26], [-26, 0], [0, -26], [26, 0]]) {
       await spin(p, dx, dy);
       await p.waitForTimeout(150);
@@ -136,6 +137,8 @@ const parts = {
       await p.waitForTimeout(1300);
       const now = await p.place();
       faces.add(now.face);
+      check(now.face !== last, `a drag by ${dx}, ${dy} turns to another face`, `${last} -> ${now.face}`);
+      last = now.face;
       check(same(now, start) && !now.body.includes('in-volume'), 'it lands at the same X, Y and Z', now);
     }
     check(faces.size >= 3, 'the faces really change', [...faces]);

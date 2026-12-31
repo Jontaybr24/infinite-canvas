@@ -103,6 +103,8 @@
   - Safe Mode: words by several people are no longer looked for on crowded spots (a line touching lines of more than 8 others). Before, the scan could take minutes and each undo there seconds.
   - Volume: strokes of others landed on the wrong face after leaving Free through All Shapes; 3D marks stayed behind when X, Y, Z was typed in; memory of the walls is really bounded now (65 MB); sorting and unpacking are split over frames; trackpad scrolling pans.
   - Reports: an answer of a signed-out moderator stays open, unseen marks cannot be answered, a deleted drawing brought back within an hour keeps its report.
+- v1.2.2 (by Claude Opus 5.6): the small shape snaps after the same drag in every direction (its tilt made right and down twice as long). `scripts/e2e.mjs`: all 68 checks pass on a copy of the full canvas (634,000 strokes).
+  - Measured there, without a graphics card: own lines on screen in the next frame; saving a line 8 ms (median) and 14 ms (95%) on the most crowded spot, undo 2 ms, tiles 3 to 10 ms, pictures of the faces 9 ms. Painting work per frame: drawing and panning under 1 ms, zooming 5 ms, turning and opening Free 11 to 15 ms (95% of frames).
 - v1.0.2: the server starts even when some Z-Axis slices were marked before the one-time search for old ones.
 
 ## Remaining

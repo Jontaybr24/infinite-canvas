@@ -3,7 +3,7 @@
 // that face to the screen. Dragging the ring rolls the shape, a click on one of its faces picks that face.
 
 import { pointInPoly, quatAxisAngle, quatMul, quatNorm, quatSlerp, quatToMat } from '../shared/solids.js';
-import { faceToward, frontFace, getShape, projectFace, tilted } from '../shared/space-layout.js';
+import { facing, faceToward, frontFace, getShape, projectFace, tilted } from '../shared/space-layout.js';
 import { solidDisplayName } from './solid-state.js';
 
 const SIZE = 84;
@@ -52,7 +52,7 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
 
   // Free: like the big shape. Face: a little from the side, so that it reads as a body.
   const goal = () => state.live || tilted(state.solid, state.face);
-  const target = () => (drag && drag.moved ? frontFace(state.solid, quatToMat(q)) : state.face);
+  const target = () => (drag && drag.moved ? frontFace(state.solid, quatToMat(drag.aim || q)) : state.face);
 
   function redraw() {
     if (!waiting) waiting = requestAnimationFrame((now) => { waiting = 0; paint(now); });
@@ -131,6 +131,7 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
     if (state.free) { onTurn(axis, angle); return; } // the big shape turns, and this one follows it
     settle = null;
     q = quatNorm(quatMul(quatAxisAngle(...axis, angle), q));
+    if (drag) drag.aim = quatNorm(quatMul(quatAxisAngle(...axis, angle), drag.aim));
     redraw();
   }
 
@@ -151,6 +152,8 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
     const p = spot(e);
     settle = null;
     drag = { id: e.pointerId, from: p, last: p, moved: false, roll: Math.hypot(p.x - SIZE / 2, p.y - SIZE / 2) > ROLL_FROM, free: state.free, solid: state.solid };
+    // Counted from the face square in front, or its tilt would make one direction longer than the other
+    if (!state.free) drag.aim = facing(state.solid, state.face);
     redraw();
   });
   canvas.addEventListener('pointermove', (e) => {
