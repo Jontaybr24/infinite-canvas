@@ -344,6 +344,12 @@ test('reports are limited per visitor, per network and by how many are waiting',
     assert.equal(tooMany.status, 429, 'too many waiting');
     assert.equal((await bob.report(ids[0])).status, 201, 'one of the waiting ones again is fine');
 
+    // Looking a drawing up is work too: ten at once, then one per second
+    const look = async (n) => { let ok = 0; for (let i = 0; i < n; i++) ok += (await bob.get(`/api/strokes/${ids[0]}/outline`)).status === 200; return ok; };
+    assert.equal(await look(12), 10);
+    clock.now += 1000;
+    assert.equal(await look(3), 1);
+
     // Throwing the cookies away only helps until the network has had its share
     clock.now += 3600_000 * 3;
     let sent = 0;

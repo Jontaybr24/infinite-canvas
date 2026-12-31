@@ -126,7 +126,8 @@ export function createRouter({ dbCtx, config, auth, reports, events, rateLimiter
   const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
   const drawingReports = createDrawingReports(dbCtx, safetyMgr, reviews.findDrawing, limits);
   const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
-  const outlineLimiter = createRateLimiter(limits);
+  // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
+  const outlineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 1 });
   const moderation = createModerationApi({ safety: safetyMgr, reviews, drawingReports, flagEvents, events, nowFn, limits });
 
   const handleAdmin = createAdminHandler({

@@ -202,7 +202,8 @@ Anybody, signed in or not, can report a drawing. The server finds the whole draw
 hides nothing, says nothing about the artist, and joins an open report that shares a mark with it (one report, a count of
 people). Moderators answer Hide (same path as Mark NSFW) or Dismiss. Marks judged that way do not come back; the drawing
 can be reported again once it holds a mark no moderator has judged. If a report grew while a moderator looked at it, the
-answer is refused (409, reason `grown`) until they have seen the new marks.
+answer is refused (409, reason `grown`) until they have seen the new marks. The report of a deleted drawing waits
+an hour, in case a moderator brings the drawing back; then it closes itself.
 Moderation lists change card by card and never reload from scratch, so the page keeps its place. "Inspect" links carry
 `&review=ID`, `&report=ID` or `&flag=<first stroke id>`; the canvas page opens the inspect bar for it.
 Strokes under 1.5 px wide on screen are drawn as plain lines.
