@@ -141,16 +141,20 @@
   - Without a graphics card a frame of the turning volume takes 33 ms (17 before) with 300 spaces in sight, at 0.6 of the resolution; the flat canvas is as fast as before.
   - Known (v1.5): with 2,000 spaces in sight the turning volume paints 60 backgrounds on each wall and the flat canvas 300, the largest first. Nobody has tried claiming on a real phone.
 - v1.7.0 (owner's wishes, by Claude Opus 5.6): 3D brush on real axes. Free Hand | X + Y | X + Z | Y + Z; Ctrl swaps out X, Shift swaps out Y (`public/shared/brush-planes.js`); three anchor lines with reference points instead of the two nested shells (`public/js/space-guide.js`). `nearestLevels` had no use any more and is gone. Tests: `test/brush-planes.test.js` replaces the test of the old Shift and Ctrl directions and of the old guide in `test/space-view.test.js`.
-- v1.9.0 (storage, by Claude Opus 5.6): old marks are packed 512 at a time (`src/mark-store.js`, `mark-block.js`, `mark-queries.js`, `sealer.js`; rules in BLUEPRINT.md, "Old marks are packed"). Measured on a copy of the live database with 636,259 marks: 201 MB before, 34 MB after, in 197 s while the site runs; the site waits 43 ms at most in 99 of 100 steps, 111 ms at worst. Canvases count real bytes, so the live canvas goes from 75% full to about a quarter. Sheets in memory are limited to 400 MB in all instead of 500,000 marks. The server keeps the newest three copies it made itself.
-  - Canvases still close at 50 MB (`CANVAS_MAX_MB`), not at the 300 MB of the design: a sheet is held in memory as a whole, and one of 300 MB would need more than 1 GB. Load sheets in parts before raising it.
-  - Tried and dropped: leaving out more points (no gain over what pages do already), a coder of our own instead of Brotli (3 bytes a mark), 1,024 marks a block (3 bytes).
-- Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
 - v1.8.0 (owner's wish, by Claude Opus 5.6): Fly, the third way to look at a shape (section 0 of `BLUEPRINT-3D.md`).
   - New: `public/js/volume-fly.js`, `test/volume-fly.test.js`, parts `fly` and `flyland` of `scripts/e2e.mjs`. The fake view in `test/volume-layers.test.js` got the new property `flies`.
   - `scripts/e2e.mjs` has `page.idle()`: without a graphics card the walls at the back take up to 10 s, which made "stays the way it was let go" fail.
   - Fixed on the way: a link into the open volume kept the middle of the screen it had measured while the page was still loading (22 px off), and could use a wall picture made around another middle.
   - Known (also in v1.7.0): after opening a link into the open volume, 2 to 5% of the picture still changes when the first landing ends. Landing after the Free button is exact.
   - Known: right in front of a wall its drawings look soft, because the pictures of the walls are made for the distance of Free. Not tried with a real graphics card or on a real phone.
+- v1.9.0 (storage, by Claude Opus 5.6): old marks are packed 512 at a time (`src/mark-store.js`, `block-cache.js`, `mark-block.js`, `mark-queries.js`, `sealer.js`; rules in BLUEPRINT.md, "Old marks are packed"). Measured on a copy of the live database with 636,259 marks: 201 MB before, 38.3 MB after (about 57 bytes a mark), in 178 s while the site runs; the site waits 34 ms at most in 99 of 100 steps, 76 ms at worst. Canvases count real bytes, so the live canvas goes from 75% to 27% full. Sheets in memory are limited to 400 MB in all instead of 500,000 marks. The server keeps the newest three copies it made itself.
+  - Shapes stay exact. A coarser grid was tried (45 bytes a mark) and dropped: it put a dent into a big line when zoomed far in.
+  - Slower than before: a sheet of 177,000 marks is read in 2.9 to 3.7 s instead of 2.3 to 2.5 s after a start, and the first search for a free place on the biggest canvas takes 2.7 s instead of 0.3 s. Faster: the statistics of the dashboard.
+  - The total ink of very old canvases is counted again from their marks, so it differs from before (canvas 3: 971 instead of 854 million).
+  - Known: "and shows the same picture" of `view3d` fails (also in v1.8.0) when several browsers run at once, and `test/safe-mode-hands.test.js` failed once under load with "statement has been finalized".
+  - Canvases still close at 50 MB (`CANVAS_MAX_MB`), not at the 300 MB of the design: a sheet is held in memory as a whole, and one of 300 MB would need more than 1 GB. Load sheets in parts before raising it.
+  - Tried and dropped: leaving out more points (no gain over what pages do already), a coder of our own instead of Brotli (3 bytes a mark), 1,024 marks a block (3 bytes).
+- Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.

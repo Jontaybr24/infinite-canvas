@@ -17,6 +17,7 @@ src/db.js                 schema, prepared statements, migrations (canvases/3D s
 src/canvases.js           lifecycle: start, schedule, close, fill, status, timeRange, 3D child sheets
 src/strokes.js            validate, store, tile query, remove, restore (cross-sheet aware)
 src/mark-store.js         the one place that reads and changes marks, packed or not
+src/block-cache.js        unpacked blocks, and the ids and boxes of the others
 src/mark-block.js         packs 512 old marks into one small block and back
 src/mark-queries.js       the statements of db.js that read marks, made to see packed ones too
 src/sealer.js             packs old marks in the background

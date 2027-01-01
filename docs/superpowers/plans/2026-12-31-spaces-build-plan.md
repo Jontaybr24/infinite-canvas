@@ -103,7 +103,7 @@ Every statement that reads `strokes` must see sealed marks: `spatial-index.js` (
 - [x] `src/room.js`: `usedBytes(rootId)` = blocks + ordinary marks × 340; the dashboard shows it as "Room used"; a canvas still closes at 50 MB, now of real bytes. 300 MB has to wait until sheets are loaded in parts: one sheet of that size would need more than 1 GB of memory.
 - [x] `spatial-index.js`: limit by bytes (400 MB) instead of 500,000 marks and 64 sheets; the sheet unused for longest goes first; test with small limits.
 - [x] Backups: keep the newest 3 the server made itself; check for free disk space first.
-- [ ] Release.
+- [x] Release.
 
 ## v2.0.0 Spaces (own detailed plan after v1.9.0)
 

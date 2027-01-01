@@ -139,6 +139,17 @@ const RELEASE_NOTES = [
       '- Share Links: they keep the exact spot you are looking from.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.9.0',
+    title: 'More Room on Every Canvas',
+    showOnVisit: false,
+    body: [
+      'Drawings now take up about a fifth of the space on our server, and they look the same as before:',
+      '- More Room: a canvas holds several times as many drawings before it is full.',
+      '- Nothing Lost: every old drawing keeps its exact shape, however far you zoom in.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

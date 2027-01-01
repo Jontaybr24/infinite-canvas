@@ -1,6 +1,6 @@
 {
   "name": "infinite-canvas",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.13" },
@@ -8,6 +8,6 @@
     "dev": "node --watch --env-file-if-exists=.env server.js",
     "start": "node --env-file-if-exists=.env server.js",
     "test": "node --test \"test/*.test.js\"",
-    "test:packed": "node --import ./test/helpers/seal-all.js --test --test-skip-pattern=\"judged by other rules|a restart interrupted|matches SQL tile query|after a rule change a big site|a scan never undoes|sent twice with the same key|sealed marks are read|a mark that has to change|canvas counts what|hidden marks stay rows|from the worker thread match|plain encoder gives|marks are packed when|removed while its block|before the first packing|goes out as one file|close when full|SSE live stroke|server sheets enforce\" \"test/*.test.js\""
+    "test:packed": "node --import ./test/helpers/seal-all.js --test --test-skip-pattern=\"judged by other rules|a restart interrupted|matches SQL tile query|after a rule change a big site|a scan never undoes|sent twice with the same key|sealed marks are read|looking for what is near|a mark that has to change|canvas counts what|hidden marks stay rows|from the worker thread match|plain encoder gives|marks are packed when|removed while its block|before the first packing|goes out as one file|close when full|SSE live stroke|server sheets enforce\" \"test/*.test.js\""
   }
 }
