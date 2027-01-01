@@ -178,5 +178,6 @@ export function createFlaggedPanel(containerEl, opts = {}) {
       store.setCanvas(id);
     },
     refresh: () => store.refresh(),
+    showReports() { activeTab = 'reports'; fresh = false; render(); },
   };
 }

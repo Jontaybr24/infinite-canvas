@@ -3,9 +3,9 @@
 export function initPwa(installBtnEl = null) {
   if (typeof window === 'undefined') return;
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
-    });
+    const register = () => navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    if (document.readyState === 'complete') register(); // this file often arrives after the page has loaded
+    else window.addEventListener('load', register);
   }
 
   let deferredPrompt = null;

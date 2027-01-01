@@ -77,6 +77,7 @@ function attachModeration(viewer) {
   let downInfo = null;
   let dragBox = null;
   let lastTap = null; // { x, y, hits: stroke[], idx: number }
+  let drawing = null; // { part, ids } of the marks that "Whole Drawing" just selected, when there are more around them
   let pendingSession = null; // { strokeId, count, timer }
   let flaggedPanel = null;
   let inspectBar = null;
@@ -99,7 +100,9 @@ function attachModeration(viewer) {
     removeBtn.disabled = n === 0;
     sessionBtn.disabled = n !== 1;
     clearBtn.disabled = n === 0;
-    wholeBtn.disabled = n !== 1;
+    if (drawing && (n !== drawing.part.length || !drawing.part.every((id) => selectedIds.has(id)))) drawing = null;
+    wholeBtn.disabled = n !== 1 && !drawing;
+    wholeBtn.textContent = drawing ? 'More Around It' : 'Whole Drawing';
     nsfwBtn.disabled = n === 0;
     safeBtn.textContent = safeView ? 'Safe: On' : 'Safe: Off';
     safeBtn.setAttribute('aria-pressed', String(safeView));
@@ -467,11 +470,20 @@ function attachModeration(viewer) {
 
   wholeBtn.addEventListener('click', async () => {
     wholeBtn.blur();
-    if (selectedIds.size !== 1) return;
-    const [strokeId] = selectedIds;
-    const res = await api(`${PORTAL_BASE}/api/strokes/${strokeId}/drawing`);
-    if (!res.ok || !res.data || !selectedIds.has(strokeId)) return;
-    for (const id of res.data.ids) selectedIds.add(id);
+    // First what holds together with the mark, then everything by the same hand close by
+    if (drawing) {
+      for (const id of drawing.ids) selectedIds.add(id);
+      drawing = null;
+    } else {
+      if (selectedIds.size !== 1) return;
+      const [strokeId] = selectedIds;
+      const res = await api(`${PORTAL_BASE}/api/strokes/${strokeId}/drawing`);
+      if (!res.ok || !res.data || selectedIds.size !== 1 || !selectedIds.has(strokeId)) return;
+      const { part, ids } = res.data;
+      const marks = part.length > 1 ? part : ids;
+      for (const id of marks) selectedIds.add(id);
+      drawing = ids.length > marks.length ? res.data : null;
+    }
     lastTap = null;
     syncUi();
   });
@@ -597,6 +609,7 @@ function attachModeration(viewer) {
       toggleDrawer();
       flaggedBtn.blur();
     });
+    if (window.location.hash === '#reports') { flaggedPanel.showReports(); toggleDrawer(true); } // from a notification or the menu
     if (flaggedClose) {
       flaggedClose.addEventListener('click', () => toggleDrawer(false));
     }

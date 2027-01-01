@@ -40,6 +40,9 @@ src/clear-canvas.js       removes a canvas with all its sheets and everything th
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
 src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
+src/drawings.js           which marks belong to a tapped one: the mark, its figure or word, or everything by that hand around it
+src/report-news.js        moderators hear about reports: number in the menu, live message, notifications per device
+src/web-push.js           Web Push without a library (RFC 8291/8292), only to the push services of browsers
 src/moderation-api.js     mark-safe, mark-nsfw, whole drawing, review and report routes shared by both portals
 src/flagged.js            per-sheet cached server-flag review feed for Master & Moderator portals
 src/stats.js              cached anonymous drawing analytics (Ink Over Time, live unique painters, returning sessions)
@@ -112,6 +115,7 @@ public/js/space-travel.js going in and out   space-crumb.js the way back, top le
 public/js/space-pictures.js   the pictures on a space from outside, made like those of All Shapes   space-body.js the turned body they are on
 public/js/space-place.js  placing and moving: the frame, what is in its way, Next Free Spot   space-panel.js "My Spaces"   space-shapes.js its shapes and the way to the next one
 public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
+public/js/staff-news.js   the number of reports in the menu and the switch for notifications, for signed-in staff
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
 public/js/nsfw-blobs.js   drawings that are filled: hatched rings, soft discs, pointed shapes, without trusting single lines
@@ -330,6 +334,9 @@ returning both canvas bytes and spent ink. Long fast strokes are automatically s
 - Cookies (`master`, `mod`, `ic_user`, `sid`, `pid`): HttpOnly, SameSite=Strict/Lax, Path=/, Secure on https. Sign-ins
   (`src/sign-ins.js`) are random 32-byte tokens, hashed in the `sign_ins` table, so a restart signs nobody out. They end
   30 days after the last visit, on sign-out, when a moderator is revoked, and the master's when MASTER_PASSWORD changes. Every write needs an `Origin` equal to `Host`.
+- Notifications about reports: `POST /api/notify` (staff only) keeps a device in `push_devices`, tied to its sign-in and gone
+  with it. A new report sends at most one a minute, sealed, with the number and the link and nothing about the drawing or
+  the reporter. The key pair is `data/push.key`; a new one ends all subscriptions.
 - No public page, script, robots.txt, sitemap or API answer may mention `/admin`, `/master`, or `/mod`. All portal
   answers: `X-Robots-Tag: noindex`, `Cache-Control: no-store`. Logged-out visits (other than login and invite pages)
   are 404, not a redirect. Portal JS is served only to signed-in Master/Moderators.

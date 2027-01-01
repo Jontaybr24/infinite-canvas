@@ -27,7 +27,7 @@ function formatBookmark(r) {
   };
 }
 
-export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
+export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir, reportNews }) {
   const limits = config.limits;
 
   return async function handleUserRoute(req, res, pathname) {
@@ -39,10 +39,15 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       return false;
     }
 
+    if (pathname === '/api/notify' && (method === 'POST' || method === 'DELETE')) {
+      await reportNews.handle(req, res);
+      return true;
+    }
+
     if (pathname === '/api/me' && method === 'GET') {
       auth.keepSignedIn(req, res); // every page asks this when it opens
       const staff = auth.getStaff(req);
-      sendJson(req, res, 200, { user: auth.getUser(req), ...(staff ? { staff } : {}) }, { 'Cache-Control': 'no-store' });
+      sendJson(req, res, 200, { user: auth.getUser(req), ...(staff ? { staff: { ...staff, ...reportNews.forStaff(req, staff) } } : {}) }, { 'Cache-Control': 'no-store' });
       return true;
     }
 

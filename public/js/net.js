@@ -146,7 +146,7 @@ export function connectEvents(canvasId, handlers) {
   let retryMs = 1000;
   let timer = null;
 
-  const eventNames = ['stroke', 'remove', 'restore', 'flags', 'sheet', 'status', 'closed', 'started', 'my-flags', 'spaces', 'space'];
+  const eventNames = ['stroke', 'remove', 'restore', 'flags', 'sheet', 'status', 'closed', 'started', 'my-flags', 'spaces', 'space', 'reports'];
 
   function open() {
     if (closed) return;

@@ -19,6 +19,7 @@ export function createSignIns({ db, limits, nowFn, readCookies, setCookie }) {
     extend: db.prepare('UPDATE sign_ins SET expires_at = ? WHERE token_hash = ?'),
     remove: db.prepare('DELETE FROM sign_ins WHERE token_hash = ?'),
     removeAll: db.prepare('DELETE FROM sign_ins WHERE kind = ? AND who = ?'),
+    byHash: db.prepare('SELECT kind, who FROM sign_ins WHERE token_hash = ? AND expires_at > ?'),
     removeOld: db.prepare('DELETE FROM sign_ins WHERE expires_at <= ?'),
   };
 
@@ -49,6 +50,10 @@ export function createSignIns({ db, limits, nowFn, readCookies, setCookie }) {
     },
 
     who: (req, kind) => find(req, kind)?.who ?? null,
+
+    // The name of a sign-in in the database, and what it is, for things that last as long as it does
+    idOf: (req, kind) => { const found = find(req, kind); return found && hashOf(found.token); },
+    byId: (id) => sql.byHash.get(id, nowFn()) ?? null,
 
     // Called when a page opens: whoever keeps coming back stays signed in. Writes at most once a day.
     keep(req, res, kind) {

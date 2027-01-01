@@ -1,9 +1,9 @@
 // "Please look again": artists see which of their own drawings Safe Mode hides and can ask for a
 // review; any moderator (or the master) then shows the drawing again or keeps it hidden.
 
-import { getRootCanvasById, resolveRootId } from './canvases.js';
+import { getRootCanvasById } from './canvases.js';
 import { describeGroup, groupFlaggedRows } from './flagged.js';
-import { attachViews, isSpaceFace } from './space-strokes.js';
+import { attachViews } from './space-strokes.js';
 
 const MAX_PENDING_PER_ARTIST = 20;
 const MAX_IDS = 400;
@@ -151,44 +151,5 @@ export function createFlagReviews(dbCtx, safety, limits) {
     return { state, canvasId: rv.canvas_id, painterKey: rv.painter_key, bySheet: res.bySheet };
   }
 
-  // Everything the same hand drew here in one go, so a whole drawing can be marked with one tap. Anybody can ask
-  // for its frame, so it must not show that an anonymous mark and a signed one are by the same person.
-  function findDrawing(strokeId) {
-    const seed = stmts.getStrokeWithBbox.get(Number(strokeId));
-    if (!seed || seed.removed_at != null) throw fail(404, 'Mark not found');
-    const span = 30 * 60 * 1000;
-    const rows = stmts.listArtistStrokesAround
-      .all(seed.canvas_id, seed.painter_key || seed.session_id, seed.created_at - span, seed.created_at + span)
-      .filter((r) => r.q <= seed.q * 6 && r.q >= seed.q / 6 && r.author_name === seed.author_name);
-    const inside = new Set([seed.id]);
-    const done = () => ({ ids: [...inside].sort((x, y) => x - y), canvasId: seed.canvas_id, rootId: resolveRootId(dbCtx, seed.canvas_id) });
-    if (isSpaceFace(stmts.getCanvasById.get(seed.canvas_id).face)) {
-      const balls = rows.map((r) => ({ ...stmts.getSpaceStroke.get(r.id), width: r.width }));
-      const open = balls.filter((b) => b.id === seed.id);
-      while (open.length > 0) {
-        const a = open.pop();
-        for (const b of balls) {
-          if (inside.has(b.id) || Math.hypot(a.cx - b.cx, a.cy - b.cy, a.cz - b.cz) > (a.radius + b.radius) * 1.15) continue;
-          inside.add(b.id);
-          open.push(b);
-        }
-      }
-      return done();
-    }
-    const queue = [seed];
-    while (queue.length > 0) {
-      const a = queue.pop();
-      const padA = Math.max(a.maxx - a.minx, a.maxy - a.miny) * 0.2 + a.width * 1.5;
-      for (const b of rows) {
-        if (inside.has(b.id)) continue;
-        const pad = Math.max(padA, b.width * 1.5);
-        if (a.maxx + pad < b.minx || a.minx - pad > b.maxx || a.maxy + pad < b.miny || a.miny - pad > b.maxy) continue;
-        inside.add(b.id);
-        queue.push(b);
-      }
-    }
-    return done();
-  }
-
-  return { listMine, request, markSeen, listPending, decide, findDrawing };
+  return { listMine, request, markSeen, listPending, decide };
 }

@@ -1974,6 +1974,12 @@ body.gallery-page {
   background: linear-gradient(135deg, #0284c7, #7c3aed);
 }
 .nav-link.account-corner-btn { position: relative; }
+.report-count {
+  position: absolute; top: -5px; right: -5px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 10px;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; color: #fff; background: #dc2626;
+}
+.account-staff .account-link { margin-top: 6px; }
+.account-staff .account-check { margin-top: 10px; min-height: 32px; }
 body:has(.account-link.has-unread) .account-corner-btn::after,
 .account-link.has-unread::after {
   content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 10px rgba(56, 189, 248, 0.9);
@@ -2036,6 +2042,7 @@ button.account-link { grid-column: 1 / -1; appearance: none; color: inherit; fon
 body.reporting .toolbar-wrap, body.reporting .time-bar-wrap, body.reporting .space-hud { visibility: hidden; pointer-events: none; }
 body.reporting .toolbar-wrap *, body.reporting .time-bar-wrap *, body.reporting .space-hud * { visibility: hidden; pointer-events: none; }
 body.reporting .stage { cursor: pointer !important; }
+@media (max-width: 640px) { body.reporting .nav-bar { display: none; } } /* the form needs its place */
 .report-frame {
   position: fixed; left: 0; top: 0; z-index: 24; pointer-events: none; border-radius: 14px;
   border: 2.5px dashed #0284c7; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 0 0 2px rgba(255, 255, 255, 0.85);
@@ -2053,6 +2060,9 @@ body.reporting .stage { cursor: pointer !important; }
 .report-reasons { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .report-legend { padding: 0 0 6px; font-size: 13px; opacity: 0.8; }
 .report-reason { position: relative; cursor: pointer; }
+.report-sizes { flex-wrap: nowrap; }
+.report-sizes .report-reason { flex: 1 1 0; min-width: 0; }
+.report-sizes .report-reason span { width: 100%; box-sizing: border-box; padding: 0 6px; white-space: nowrap; }
 .report-radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .report-reason span, .report-btn {
   display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 12px;

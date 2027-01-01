@@ -178,6 +178,10 @@
   - First start saves the old database as `data/backups/pre-2.1-<time>-canvas.db`. Tests: `test/space-unlocks.test.js`, part `unlocks` of `scripts/e2e.mjs`.
   - Known: from outside, marks of the 3D brush only show on faces that have a drawing of their own. The server still takes marks for other shapes inside a space when they do not come from the page.
   - Staying signed in (owner's wish): sign-ins moved from memory to the table `sign_ins` (`src/sign-ins.js`, `test/sign-ins.test.js`). Restarts sign nobody out any more; 30 days after the last visit for everybody (`SIGN_IN_MS`, renewed by `/api/me` and the dashboards at most once a day). A new MASTER_PASSWORD ends the master's sign-ins.
+- v2.2.0 (owner's wishes, by Claude Opus 5.6): reports.
+  - A tap means one figure or word (`src/drawings.js`: real distance between the lines, or lying inside). `size` in `/api/reports` is `mark`, `part` or `drawing`; without it `drawing`, as older pages send. The moderators' Whole Drawing works the same way, a second press (More Around It) takes everything. Known limit: a large figure on a ground painted with a wide brush at the same zoom counts as one with it.
+  - Moderators and the master see the number of waiting reports on the menu button (live over SSE `reports`, staff only), a message for new ones, a link `#reports` that opens the list, and can turn on notifications per device (`src/report-news.js`, `src/web-push.js`, `public/js/staff-news.js`). Checked with the example of RFC 8291 and a played push service; **not yet seen on a real phone**.
+  - The service worker is now registered also when its script arrives after the page has loaded.
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.

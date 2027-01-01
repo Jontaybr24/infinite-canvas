@@ -31,6 +31,7 @@ import { createSpaceHandler, createSpaceNews, tellState } from './space-routes.j
 import { inkLimits } from './ink-pace.js';
 import { spacesFor } from './spaces.js';
 import { createFlagEvents } from './flag-events.js';
+import { createDrawingFinder } from './drawings.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { cleanReport, createDrawingReports } from './drawing-reports.js';
 import { createRateLimiter, getBudgetSnapshot } from './budget.js';
@@ -86,7 +87,7 @@ function encodeCompactTile(tile) {
 }
 
 export function createRouter({
-  dbCtx, config, auth, reports, events, rateLimiter, safety, importer, checkSheets, nowFn, rootDir,
+  dbCtx, config, auth, reports, events, rateLimiter, safety, importer, checkSheets, reportNews, nowFn, rootDir,
 }) {
   const publicDir = path.join(rootDir, 'public');
   const adminDir = path.join(rootDir, 'admin');
@@ -129,12 +130,13 @@ export function createRouter({
   const flaggedScanner = createFlaggedScanner(dbCtx, limits);
   const flagEvents = createFlagEvents(dbCtx, events);
   const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
-  const drawingReports = createDrawingReports(dbCtx, safetyMgr, reviews.findDrawing, limits);
+  const drawings = createDrawingFinder(dbCtx);
+  const drawingReports = createDrawingReports(dbCtx, safetyMgr, drawings, limits, () => reportNews.changed(true));
   const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
   // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
   const outlineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 1 });
   const spaceNews = createSpaceNews(dbCtx, events);
-  const moderation = createModerationApi({ dbCtx, safety: safetyMgr, reviews, drawingReports, flagEvents, events, spaceNews, nowFn, limits });
+  const moderation = createModerationApi({ dbCtx, safety: safetyMgr, reviews, drawings, drawingReports, flagEvents, events, spaceNews, nowFn, limits });
 
   const handleAdmin = createAdminHandler({
     dbCtx,
@@ -170,6 +172,7 @@ export function createRouter({
 
   const handleSpaces = createSpaceHandler({ dbCtx, config, auth, news: spaceNews, nowFn });
   const handleUser = createUserHandler({
+    reportNews,
     dbCtx,
     config,
     auth,
@@ -197,10 +200,12 @@ export function createRouter({
       if ((isAdminRoute || isModRoute) && req.method === 'GET') auth.keepSignedIn(req, res);
       if (isAdminRoute) {
         await handleAdmin(req, res, pathname);
+        if (req.method !== 'GET') reportNews.changed(); // an answer or a deleted drawing
         return;
       }
       if (isModRoute) {
         await handleMod(req, res, pathname);
+        if (req.method !== 'GET') reportNews.changed();
         return;
       }
 
@@ -682,7 +687,7 @@ export function createRouter({
         const cid = rawCid && /^\d+$/.test(rawCid) ? Number(rawCid) : null;
         const ipKey = auth.getIpKey(req);
         const painterKey = auth.getOrCreatePainterKey(req, null);
-        const sub = events.subscribe(req, res, cid, ipKey, painterKey);
+        const sub = events.subscribe(req, res, cid, ipKey, painterKey, () => auth.staffSignIn(req) !== null);
         if (!sub.ok) {
           sendJson(req, res, sub.status, { error: sub.error });
         }

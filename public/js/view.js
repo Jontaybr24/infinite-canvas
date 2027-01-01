@@ -262,6 +262,7 @@ async function jumpTo({ x, y, z, solid, face, view, bbox }) {
 function listen(id) {
   if (stream) stream.close();
   stream = connectEvents(id, {
+    reports: (news) => { if (accountHud) accountHud.onReports(news); },
     spaces: (news) => spaces.onNews(news),
     onReconnect() {
       renderer.onReconnect();

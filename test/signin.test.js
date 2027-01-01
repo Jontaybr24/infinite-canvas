@@ -103,8 +103,11 @@ test('the right name needs its own password, and only staff get staff access', a
 
     // Public pages learn who is signed in, and only the person themselves is told about a dashboard
     const me = async (cookie) => (await req('GET', '/api/me', undefined, { cookie })).json;
-    assert.deepEqual(await me(master.cookie), { user: null, staff: { name: 'Master', home: '/master' } });
-    assert.deepEqual((await me(mod.cookie)).staff, { name: 'Nora_Mod', home: '/mod' });
+    const { pushKey, ...staff } = (await me(master.cookie)).staff;
+    assert.match(pushKey, /^[\w-]{87}$/);
+    assert.deepEqual(staff, { name: 'Master', home: '/master', reports: 0, reportsAt: '/master', notify: false });
+    assert.equal((await me(master.cookie)).user, null);
+    assert.deepEqual((await me(mod.cookie)).staff, { name: 'Nora_Mod', home: '/mod', reports: 0, reportsAt: '/mod', notify: false, pushKey });
     assert.equal('staff' in await me(user.cookie), false);
     assert.deepEqual(await me(), { user: null });
   });

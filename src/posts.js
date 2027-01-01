@@ -207,6 +207,18 @@ const RELEASE_NOTES = [
       '- Stay Signed In: you stay signed in for 30 days after your last visit.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.2.0',
+    title: 'Report Just One Drawing',
+    showOnVisit: false,
+    body: [
+      'When several drawings are close together, you can now report exactly the one you mean:',
+      '- One Tap, One Drawing: the frame goes around the drawing or the word you tapped, not everything nearby.',
+      '- Less or More: choose One Line, This Drawing or All Around It before you send.',
+      '- On Phones: the form covers less of the canvas.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

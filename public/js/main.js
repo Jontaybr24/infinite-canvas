@@ -844,6 +844,7 @@ function noteRoom(data) {
 function attachEvents(canvasId) {
   if (eventStream) eventStream.close();
   eventStream = connectEvents(canvasId, {
+    reports: (news) => { if (accountHud) accountHud.onReports(news); },
     onReconnect() {
       renderer.onReconnect();
       if (solidCtrl) solidCtrl.onReconnect();

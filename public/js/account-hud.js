@@ -5,6 +5,7 @@ import { formatCoordsQuery } from './camera.js';
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 import { icon } from './icons.js';
 import { formatFaceLabel } from './solid-state.js';
+import { createStaffNews } from './staff-news.js';
 
 async function apiJson(url, method = 'GET', body) {
   const headers = {};
@@ -43,6 +44,8 @@ export function createAccountHud(navEl, opts = {}) {
   pop.setAttribute('aria-label', 'Menu');
   document.body.appendChild(pop);
 
+  const news = createStaffNews({ btn, getStaff: () => staff, onToast: opts.onToast });
+
   function close() {
     open = false;
     pop.classList.add('hidden');
@@ -65,6 +68,7 @@ export function createAccountHud(navEl, opts = {}) {
     btn.append(lbl);
     btn.setAttribute('aria-label', name ? `Menu. Signed in as ${name}` : 'Menu');
     btn.title = name ? `Signed in as ${name}` : 'Menu';
+    news.sync();
   }
 
   function bookmarkHref(b) {
@@ -109,7 +113,7 @@ export function createAccountHud(navEl, opts = {}) {
     const row = document.createElement('div');
     row.className = 'account-head';
     row.append(who, out);
-    box.append(row, menuLink('Dashboard', staff.home, 'primary'));
+    box.append(row, menuLink('Dashboard', staff.home, 'primary'), ...news.rows(staff));
     return box;
   }
 
@@ -351,6 +355,7 @@ export function createAccountHud(navEl, opts = {}) {
 
   return {
     isSignedIn: () => Boolean(user || staff), // with any account
+    onReports(data) { if (news.onNews(data) && open) renderPop(); },
     updateContrast(dark) {
       isDark = Boolean(dark);
       btn.classList.toggle('on-dark', isDark);

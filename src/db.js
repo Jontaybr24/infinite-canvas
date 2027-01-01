@@ -111,6 +111,16 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 
+-- Devices of moderators and the owner that want a notification about reports; they go with their sign-in
+CREATE TABLE IF NOT EXISTS push_devices (
+  sign_in TEXT PRIMARY KEY,
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  site TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
 -- who: a moderator's or artist's id; for the owner a mark that changes with the password
 CREATE TABLE IF NOT EXISTS sign_ins (
   token_hash TEXT PRIMARY KEY,

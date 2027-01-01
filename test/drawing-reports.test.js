@@ -95,7 +95,8 @@ test('anybody can report a drawing without an account; it stays visible and only
     assert.equal(frame.status, 200);
     assert.equal(frame.json.canvasId, cid);
     assert.ok(frame.json.bbox.minx <= 590 && frame.json.bbox.maxx >= 710 && frame.json.bbox.maxy >= 700, 'the whole drawing is framed');
-    assert.deepEqual(Object.keys(frame.json).sort(), ['bbox', 'canvasId', 'face', 'solid', 'x', 'y', 'z'], 'and nothing else is said about it');
+    assert.deepEqual(Object.keys(frame.json).sort(), ['bbox', 'canvasId', 'face', 'sizes', 'solid', 'x', 'y', 'z'], 'and nothing else is said about it');
+    for (const s of frame.json.sizes) assert.deepEqual(Object.keys(s).sort(), ['bbox', 'face', 'size', 'solid', 'x', 'y', 'z'], 'nor about its parts');
 
     const sent = await bob.report(ids[1], 'gore', '  look\nhere <b>\u202e  ');
     assert.equal(sent.status, 201);

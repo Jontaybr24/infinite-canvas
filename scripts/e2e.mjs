@@ -819,6 +819,74 @@ const parts = {
     await m.done();
   },
 
+  // On a phone: a small figure in the corner of a large one, by the same hand
+  async pick() {
+    const p = await visit('/?s=cube&f=0&x=61000&y=61000&z=1', { w: 390, h: 800, touch: true });
+    for (const [from, to] of [[[60, 250], [200, 390]], [[170, 250], [200, 280]], [[200, 250], [170, 280]]]) { await p.drag(from, to); await p.waitForTimeout(400); }
+    await p.waitForTimeout(600);
+    await p.click('.account-corner-btn');
+    await p.click('text=Report a Drawing');
+    await p.waitForTimeout(500);
+    const frame = async () => { await p.waitForTimeout(900); return p.locator('.report-frame').boundingBox(); };
+    await p.touchscreen.tap(185, 265);
+    const part = await frame();
+    await p.look('pick-part');
+    check(part.width < 90 && part.height < 90, 'a tap frames only the small figure', part);
+    const offered = await p.locator('.report-reason:visible').allInnerTexts();
+    check(offered.slice(0, 3).join() === 'One Line,This Drawing,All Around It', 'and offers less and more', offered);
+    await p.locator('.report-reason:has-text("All Around It")').click();
+    const all = await frame();
+    await p.look('pick-all');
+    check(all.width > 140 && all.height > 140, 'All Around It frames both', all);
+    const dock = await p.locator('.report-dock').boundingBox();
+    check(all.y + all.height <= dock.y && dock.y + dock.height <= 800 && !await p.locator('.nav-bar').isVisible(), 'nothing covers the frame', [all, dock]);
+    await p.locator('.report-reason:has-text("This Drawing")').click();
+    await p.locator('.report-reason:has-text("Something Else")').click();
+    const [sent] = await Promise.all([p.waitForRequest((r) => r.url().endsWith('/api/reports')), p.click('.report-btn.primary')]);
+    await p.waitForTimeout(500);
+    check(sent.postDataJSON().size === 'part' && p.posts.some(([u, c]) => u === '/api/reports' && c === 201), 'the report is about what was framed', sent.postData());
+    await p.done();
+  },
+
+  // A moderator with the canvas open on a phone hears about a report, also when the page is not open
+  async news() {
+    const m = await visit('/', { w: 390, h: 800, touch: true });
+    await m.evaluate((password) => fetch('/master/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) }), password);
+    // No notification service here: the browser's part is played, and the server is not told
+    const asked = [];
+    await m.route('**/api/notify', (r) => { asked.push([r.request().method(), r.request().postDataJSON()]); return r.fulfill({ status: 201, json: { notify: true } }); });
+    await m.addInitScript(() => {
+      Notification.requestPermission = async () => 'granted';
+      PushManager.prototype.getSubscription = async () => null;
+      PushManager.prototype.subscribe = async (o) => ({ toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/x', keys: { n: o.applicationServerKey.length } }) });
+    });
+    await m.reload();
+    await m.waitForTimeout(2200);
+    const number = async () => Number(await m.locator('.report-count').textContent({ timeout: 300 }).catch(() => 0));
+    const before = await number();
+    const p = await visit('/?s=cube&f=1&x=71000&y=71000&z=1');
+    const [drawn] = await Promise.all([p.waitForResponse((r) => r.url().endsWith('/strokes')), p.drag([560, 330], [720, 450])]);
+    const { stroke } = await drawn.json();
+    await p.evaluate((strokeId) => fetch('/api/reports', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ strokeId, reason: 'other' }) }), stroke.id);
+    await m.waitForTimeout(500);
+    check(await number() === before + 1, 'the number on the menu button goes up at once', `${before} -> ${await number()}`);
+    check(/New report/.test(await m.evaluate(() => document.body.innerText)), 'and a short message says so');
+    await m.look('news-button');
+    await m.click('.account-corner-btn');
+    await m.waitForTimeout(300);
+    await m.click('text=Notify me about reports');
+    await m.waitForTimeout(700);
+    check(asked.length === 1 && asked[0][0] === 'POST' && asked[0][1].keys.n === 65, 'the switch turns notifications on', JSON.stringify(asked));
+    await m.look('news-menu');
+    await m.click('.account-reports');
+    await m.waitForTimeout(3000);
+    await m.look('news-list');
+    const tab = await m.locator('.flagged-tabs [aria-pressed=true]').textContent();
+    check(await m.locator('#mod-flagged-drawer').isVisible() && /^Reports/.test(tab) && await m.locator('.flagged-card').count() >= 1, 'the link opens the list of reports', tab);
+    await p.done();
+    await m.done();
+  },
+
   async pages() {
     const p = await visit('/');
     await p.click('#nsfw-toggle');

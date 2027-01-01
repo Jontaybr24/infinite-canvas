@@ -7,6 +7,7 @@
 // - Who reported is kept as a keyed hash, only until a moderator answers.
 
 import { describeGroup } from './flagged.js';
+import { SIZES } from './drawings.js';
 import { attachViews, splitByView } from './space-strokes.js';
 import { getRootCanvasById } from './canvases.js';
 
@@ -27,10 +28,11 @@ function cleanNote(note) {
 }
 
 export function cleanReport(body) {
-  const { strokeId, reason, note } = body && typeof body === 'object' ? body : {};
+  const { strokeId, reason, note, size = 'drawing' } = body && typeof body === 'object' ? body : {};
   if (!Number.isSafeInteger(strokeId) || strokeId <= 0) throw fail(400, 'Invalid stroke id');
   if (!REPORT_REASONS.includes(reason)) throw fail(400, 'Please choose a reason.');
-  return { strokeId, reason, note: cleanNote(note) };
+  if (!SIZES.includes(size)) throw fail(400, 'Invalid size');
+  return { strokeId, reason, size, note: cleanNote(note) };
 }
 
 // Strokes painted in the air lie on many planes; the plane that holds most of them stands for the drawing.
@@ -41,20 +43,28 @@ function mainPart(dbCtx, sheet, rows) {
   return part.map((r) => ({ ...r, view }));
 }
 
-export function createDrawingReports(dbCtx, safety, findDrawing, limits) {
+export function createDrawingReports(dbCtx, safety, drawings, limits, onNew = () => {}) {
   const { stmts } = dbCtx;
 
-  // Where the whole drawing of one mark is, for the frame around it. Says nothing else about it.
+  // Where the drawing of one mark is, for the frame around it: the whole of it, and in `sizes` each smaller one
+  // that is not the same. Says nothing else about it.
   function outline(strokeId) {
-    const { ids, canvasId } = findDrawing(strokeId);
+    const { ids, canvasId } = drawings.find(strokeId);
     const sheet = stmts.getCanvasById.get(canvasId);
-    const d = describeGroup(sheet, mainPart(dbCtx, sheet, ids.map((id) => stmts.getStrokeWithBbox.get(id))), limits);
-    return { canvasId, solid: d.solid || 'flat', face: d.faceIndex, x: d.x, y: d.y, z: d.z, bbox: d.bbox, ...(d.view ? { view: d.view } : {}) };
+    const frameOf = (marks) => {
+      const d = describeGroup(sheet, mainPart(dbCtx, sheet, marks.map((id) => stmts.getStrokeWithBbox.get(id))), limits);
+      return { x: d.x, y: d.y, z: d.z, bbox: d.bbox, solid: d.solid || 'flat', face: d.faceIndex, ...(d.view ? { view: d.view } : {}) };
+    };
+    const sizes = SIZES.filter((size, i) => i === 0 || ids[size].length > ids[SIZES[i - 1]].length)
+      .map((size) => ({ size, ...frameOf(ids[size]) }));
+    const { size, ...whole } = sizes.at(-1);
+    return { canvasId, ...whole, sizes };
   }
 
   // `report` comes from cleanReport. The answer is the same whether or not it made a new entry.
-  function submit({ strokeId, reason, note }, personKey, nowMs) {
-    const { ids, canvasId, rootId } = findDrawing(strokeId);
+  function submit({ strokeId, reason, note, size = 'drawing' }, personKey, nowMs) {
+    const { ids: { [size]: ids }, canvasId, rootId } = drawings.find(strokeId);
+    let isNew = false;
     dbCtx.tx(() => {
       const open = new Set();
       let news = false;
@@ -79,7 +89,9 @@ export function createDrawingReports(dbCtx, safety, findDrawing, limits) {
       }
       for (const id of ids) stmts.addReportMark.run(id, target);
       stmts.addReporter.run(target, personKey, reason, note, nowMs);
+      isNew = open.size === 0;
     });
+    if (isNew) onNew();
     return { ok: true };
   }
 

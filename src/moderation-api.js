@@ -4,7 +4,7 @@
 import { spacesFor } from './spaces.js';
 import { readJsonBody, sendJson } from './http-utils.js';
 
-export function createModerationApi({ dbCtx, safety, reviews, drawingReports, flagEvents, events, spaceNews, nowFn, limits }) {
+export function createModerationApi({ dbCtx, safety, reviews, drawings, drawingReports, flagEvents, events, spaceNews, nowFn, limits }) {
   const spaces = spacesFor(dbCtx);
   // `path` starts at /api/…; returns true when the request was answered here.
   return async function handle(req, res, path, who) {
@@ -43,7 +43,8 @@ export function createModerationApi({ dbCtx, safety, reviews, drawingReports, fl
 
     m = path.match(/^\/api\/strokes\/(\d+)\/drawing$/);
     if (m && method === 'GET') {
-      sendJson(req, res, 200, { ids: reviews.findDrawing(Number(m[1])).ids });
+      const { ids } = drawings.find(Number(m[1]));
+      sendJson(req, res, 200, { ids: ids.drawing, part: ids.part });
       return true;
     }
 

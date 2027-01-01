@@ -347,7 +347,10 @@ export function createAuth(config, nowFn, dbCtx) {
   }
 
   function getModerator(req) {
-    const id = signIns.who(req, 'mod');
+    return moderatorById(signIns.who(req, 'mod'));
+  }
+
+  function moderatorById(id) {
     const row = id && dbCtx.stmts.getModeratorById.get(Number(id));
     return row && row.revoked_at == null ? { id: row.id, username: row.username } : null;
   }
@@ -373,6 +376,18 @@ export function createAuth(config, nowFn, dbCtx) {
     if (isMaster(req)) return { name: chosenMasterName(dbCtx) || 'Master', home: '/master' };
     const mod = masterEnabled ? getModerator(req) : null;
     return mod ? { name: mod.username, home: '/mod' } : null;
+  }
+
+  // The sign-in behind getStaff, for notifications that end with it, and the dashboard it leads to
+  function staffSignIn(req) {
+    if (isMaster(req)) return signIns.idOf(req, 'master');
+    return masterEnabled && getModerator(req) ? signIns.idOf(req, 'mod') : null;
+  }
+  function homeOfSignIn(id) {
+    const found = masterEnabled && signIns.byId(id);
+    if (!found) return null;
+    if (found.kind === 'master') return found.who === ownerMark ? '/master' : null;
+    return found.kind === 'mod' && moderatorById(found.who) ? '/mod' : null;
   }
 
   // The account things on the canvas belong to. The owner and the moderators sign in without an artist account,
@@ -412,6 +427,8 @@ export function createAuth(config, nowFn, dbCtx) {
     attemptAccountLogin,
     signIn,
     getStaff,
+    staffSignIn,
+    homeOfSignIn,
     formatPublicUser,
     logoutMaster: (req, res) => signIns.stop(req, res, 'master'),
     createModSession: (req, res, row) => signIns.start(req, res, 'mod', row.id),
