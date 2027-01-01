@@ -249,6 +249,8 @@ test('the master has as many spaces as they like, everybody else one', () => sit
   for (const name of ['bob', 'cem']) assert.equal((await (await visitor(name)).place(spot(name === 'bob' ? -5000 : -9000))).status, 201);
   await ann.place(spot(-13000));
   await master.call('POST', '/api/auth/login', { username: 'master', password: 'pw' });
+  const empty = await master.mine();
+  assert.deepEqual([empty.status, empty.spaces, empty.unlimited], [200, [], true], 'the list opens before there is a first space');
   // Faster than others may, and although three people of this network have one
   const made = [];
   for (let i = 0; i < 25; i++) {

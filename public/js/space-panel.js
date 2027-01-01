@@ -27,8 +27,9 @@ export async function api(method, path, body) {
   return { ok: Boolean(res && res.ok), status: res ? res.status : 0, data: res ? await res.json().catch(() => null) : null };
 }
 
-// `onPlace(space or null)` starts placing, `onGo(space)` goes into one, `onEdit(space)` shows changes before they are saved
-export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast }) {
+// `onPlace(space or null)` starts placing, `onGo(space)` goes into one, `onEdit(space)` shows changes before they are saved,
+// `onSignIn()` leads to the sign-in page and back
+export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast, onSignIn }) {
   if (open) { open.close(); return null; }
   const panel = el('section', 'space-panel ui-adaptive');
   panel.setAttribute('role', 'dialog');
@@ -63,7 +64,7 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast 
   async function load(id = mine?.id ?? spaces.here?.id) {
     const res = await api('GET', `/api/canvases/${rootId}/my-spaces`);
     if (open !== self) return;
-    if (!res.ok) { main.textContent = ''; main.append(el('p', 'account-empty', res.data?.error || 'No connection. Please try again.')); return; }
+    if (!res.ok) { main.textContent = ''; main.append(el('p', 'account-empty', res.status === 401 ? 'You are not signed in anymore.' : res.data?.error || 'No connection. Please try again.')); if (res.status === 401) main.append(wide('Sign In', onSignIn, 'primary')); return; }
     all = res.data.spaces;
     unlimited = Boolean(res.data.unlimited);
     mine = all.find((s) => s.id === id) ?? (hasList() ? null : all[0] ?? null);

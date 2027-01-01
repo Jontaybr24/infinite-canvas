@@ -71,7 +71,7 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
       if (!root) return answer(404, { error: 'Canvas not found' });
       const ask = m[3];
       const isList = !ask && method === 'GET';
-      const user = auth.getAccount(req, dbCtx, !isList);
+      const user = auth.getAccount(req, dbCtx, !isList || m[2] === 'my-spaces');
       if (m[2] === 'my-spaces') {
         if (!isList) return false;
         if (!user) return answer(401, { error: 'Sign in to have a space of your own.' });

@@ -625,16 +625,16 @@ if (wantsSpace) {
 // "My Spaces": the space the person has on this canvas, or the way to one
 async function openSpaces() {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
-  if (!accountHud.isSignedIn()) {
+  const signIn = () => {
     const url = new URL(window.location.href);
     url.searchParams.set('my-space', '1');
     window.location.href = `/login?next=${encodeURIComponent(url.pathname + url.search)}`;
-    return;
-  }
+  };
+  if (!accountHud.isSignedIn()) { signIn(); return; }
   try {
     const { openSpacePanel } = await import('./space-panel.js');
     spacePanel = openSpacePanel({
-      rootId: currentCanvas.id, spaces, onToast: showToast, onPlace: placeSpace,
+      rootId: currentCanvas.id, spaces, onSignIn: signIn, onToast: showToast, onPlace: placeSpace,
       onGo: (space) => travel.goTo(space.home),
       onEdit: (space) => { if (spaces.here?.id === space.id) spaces.editHere({ bg: space.bg, isPublic: space.isPublic }); else if (spaces.list.some((s) => s.id === space.id)) spaces.put(space); },
     });

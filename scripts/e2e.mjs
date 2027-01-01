@@ -634,6 +634,8 @@ const parts = {
     check((await ask(ann, 'POST', `/api/spaces/${outer.id}/restore`)).status >= 400, 'its owner cannot bring it back');
 
     // Who runs the site may have many: a list, one tap to remove, and Undo for each
+    await m.goto(`${base}/?my-space=1`);
+    check(await m.waitForSelector('.space-panel input[value="Place a New Space"]', { timeout: 15000 }).then(() => true, () => false), 'My Spaces opens before there is a first one');
     for (const x of [0, 9000]) await settle(m, main, { x, y: 0, z: 1 });
     await m.goto(`${base}/?my-space=1`);
     const count = (n) => m.waitForFunction((k) => document.querySelectorAll('.space-mine').length === k, n, { timeout: 15000 });
@@ -655,6 +657,14 @@ const parts = {
     await m.look('guests-12-all-removed');
     for (const left of [1, 2]) { await m.click('.space-gone input[value="Undo"]'); await count(left); }
     check(await m.locator('.space-gone').count() === 1, 'many spaces are placed, removed and brought back from a list');
+    // Signed out somewhere else: the panel leads to the sign-in page
+    await m.context().clearCookies();
+    await m.click('.space-x');
+    await m.click('.account-corner-btn');
+    await m.click('.account-pop >> text=My Spaces');
+    await m.click('.space-panel input[value="Sign In"]');
+    await m.waitForURL(/\/login\?next=/);
+    check(true, 'whose sign-in has ended is led to the sign-in page');
     for (const p of [ann, guest, cleo, m]) await p.done();
   },
 
