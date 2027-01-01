@@ -1,7 +1,7 @@
 // Which 3D brush strokes of a shape are seen on one of its faces: everything around the shape, looked at
 // straight through that face.
 
-import { castOffset } from '../public/shared/claims.js';
+import { castOffset } from '../public/shared/volume-math.js';
 import { getShape } from '../public/shared/space-layout.js';
 import { SPACE_MAX_STROKES, spacePoints, viewOf } from './space-strokes.js';
 

@@ -42,6 +42,12 @@ export function createNavBar({ onMove = null, onZoom, onShapes, onGuides, guides
       move.setAttribute('aria-pressed', String(on));
     },
     setMoveVisible(on) { if (move) move.classList.toggle('hidden', !on); },
+    // Inside a space there are no other shapes; the same button leads out of it
+    setInside(on) {
+      shapes.querySelector('.nav-tool-label').textContent = on ? 'Out' : 'Shapes';
+      shapes.setAttribute('aria-label', on ? 'Out' : 'Shapes');
+      shapes.title = on ? 'Out of this space (O)' : 'Fly out to all shapes (O)';
+    },
     setVisible(on) { bar.classList.toggle('hidden', !on); },
     updateContrast(dark) { bar.classList.toggle('on-dark', dark); },
   };

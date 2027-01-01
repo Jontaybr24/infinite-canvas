@@ -8,10 +8,9 @@ import { encodePoints, encodeSteps, toBase64 } from '../shared/codec.js';
 import { keepTurns } from '../shared/keep-turns.js';
 import { spaceKey } from '../shared/solids.js';
 import { axesOf, depthUnder, normalOf, planeFor, slideOn } from '../shared/brush-planes.js';
-import { FACE_UNIT, bodyOf } from '../shared/space-layout.js';
+import { FACE_UNIT } from '../shared/space-layout.js';
 import { SPACE_UNIT, planeToSpace, spaceToPlane, viewBasis } from '../shared/space-math.js';
 import { shiftOf, toScreen } from '../shared/volume-look.js';
-import { middleOf } from '../shared/volume-math.js';
 import { fitPointsToByteBudget } from './input.js';
 import { createPenPressure } from './pen-pressure.js';
 import { makeSpaceMark } from './space-layer.js';
@@ -98,7 +97,7 @@ export function packStroke(meta, pts, solid) {
 // canvas in the middle, `mid` is the point of space there, and `look` says how it is seen (volume-look.js).
 // The tip counts from the middle of the view in canvas units: right, down, and `d` away from the eye. In Fly the volume is
 // somewhere else: `middle` is where.
-export function createSpaceBrush({ getFrame, getMarks, getClaims = () => [], host, onChange }) {
+export function createSpaceBrush({ getFrame, getMarks, host, onChange }) {
   const pressure = createPenPressure();
   let plane = 'free'; // chosen with a button,
   let way = 'free'; // and with the keys that are held now
@@ -177,19 +176,13 @@ export function createSpaceBrush({ getFrame, getMarks, getClaims = () => [], hos
   }
 
   // The X, Y a new mark belongs to: every face shows it there. A drawing has to stay together on all of them, so
-  // a mark next to others takes over theirs, and one in a claimed space belongs to that.
+  // a mark next to others takes over theirs.
   function placeOf(f) {
     const l = f.look;
     const here = planeToSpace(f.M, tip.x, tip.y, tip.d);
     const from = (at, anchor) => { const s = shiftOf(l, anchor); return Math.hypot(...at.map((v, i) => v + s[i] - f.mid[i] - here[i])); };
     let best = null;
-    let least = Infinity;
-    for (const c of getClaims(f.name)) {
-      const gap = from(middleOf(f.name, c.x, c.y), [c.x, c.y]) / (c.r * bodyOf(f.name).radius);
-      if (gap < 1.5 && gap < least) { least = gap; best = [c.x, c.y]; }
-    }
-    if (best) return best;
-    least = JOIN_BODY_PX / l.k;
+    let least = JOIN_BODY_PX / l.k;
     for (const m of getMarks()) {
       if (Math.abs(m.drawZ - Math.log2(l.k)) > 2.1) continue;
       const gap = from([m.cx * SPACE_UNIT, m.cy * SPACE_UNIT, m.cz * SPACE_UNIT], m.anchor) - m.radius * SPACE_UNIT;

@@ -68,8 +68,8 @@ export function createAccountHud(navEl, opts = {}) {
   }
 
   function bookmarkHref(b) {
-    const q = formatCoordsQuery({ x: b.x, y: b.y, z: b.z, s: b.solid !== 'flat' ? b.solid : null, f: b.face });
-    return b.canvasState === 'closed' ? `/gallery/${b.canvasId}${q}` : `/${q}`;
+    const q = formatCoordsQuery({ x: b.x, y: b.y, z: b.z, s: b.solid !== 'flat' ? b.solid : null, f: b.face, space: b.mainId ? b.canvasId : null });
+    return b.canvasState === 'closed' ? `/gallery/${b.mainId ?? b.canvasId}${q}` : `/${q}`;
   }
 
   function menuLink(text, href, cls = '') {
@@ -86,7 +86,7 @@ export function createAccountHud(navEl, opts = {}) {
     const next = encodeURIComponent(window.location.pathname + window.location.search);
     const hint = document.createElement('p');
     hint.className = 'account-empty';
-    hint.textContent = 'Drawing works without an account. Sign in to claim a space of your own, keep bookmarks and put your name on your art.';
+    hint.textContent = 'Drawing works without an account. Sign in to get a space of your own, keep bookmarks and put your name on your art.';
     box.append(menuLink('Sign In', `/login?next=${next}`, 'primary'), hint);
     return box;
   }

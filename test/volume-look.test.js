@@ -15,8 +15,7 @@ import { SOLIDS, matMulVec, quatAxisAngle, quatMul, quatToMat } from '../public/
 import { FACE_UNIT, SHAPES, facing, getShape, tilted } from '../public/shared/space-layout.js';
 import { SPACE_UNIT, openViewFromQuery, viewToQuery } from '../public/shared/space-math.js';
 import { bendAt, cameraOf, facingOf, frameOfFace, onPlane, onScreen, pieceAt, planeOf, shiftOf, toScreen, underSpot } from '../public/shared/volume-look.js';
-import { middleOf, splitByLevel } from '../public/shared/volume-math.js';
-import { castOffset } from '../public/shared/claims.js';
+import { castOffset, middleOf, splitByLevel } from '../public/shared/volume-math.js';
 import { placeInSpace, readDepths } from '../public/shared/space-math.js';
 import { touchesSpace } from '../public/shared/spaces.js';
 import { site } from './helpers/space-site.js';

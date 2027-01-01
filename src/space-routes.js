@@ -9,6 +9,12 @@ import { spacesFor } from './spaces.js';
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const TOUCH_MS = 4000; // the small picture outside follows the drawings inside this often
 
+// 'closed' or 'status' of a canvas, also for the people inside its spaces
+export function tellState(dbCtx, events, name, canvas) {
+  events.emit(canvas.id, name, { canvas });
+  for (const s of spacesFor(dbCtx).all(canvas.id)) events.emit(s.homeId, 'space', { changed: true });
+}
+
 // Tells the open pages what happened to a space: those who see it from outside and those who are in it
 export function createSpaceNews(dbCtx, events) {
   const spaces = spacesFor(dbCtx);

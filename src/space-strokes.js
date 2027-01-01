@@ -2,7 +2,8 @@
 // their artist saw them (for Safe Mode and for grouping into drawings).
 
 import { decodePoints, inkCost } from '../public/shared/codec.js';
-import { middleAt, padIn3D } from '../public/shared/claims.js';
+import { padIn3D } from '../public/shared/brushes/meta.js';
+import { middleOf } from '../public/shared/volume-math.js';
 import { parseSpaceKey } from '../public/shared/solids.js';
 import { getShape } from '../public/shared/space-layout.js';
 import {
@@ -60,7 +61,7 @@ export function readSpacePart(rawView, parsed, limits) {
   };
 }
 
-// Which X, Y of the canvases a new 3D mark belongs to: every face shows it there (see castOffset in claims.js).
+// Which X, Y of the canvases a new 3D mark belongs to: every face shows it there (see castOffset in volume-math.js).
 // Marks of one drawing have to share it, so one next to another mark takes over that one's.
 // Only marks with a smaller id count. Where many lie close together, any of the closest will do.
 export function anchorFor(dbCtx, id, sheetId, solid, { center, radius }, q) {
@@ -82,7 +83,7 @@ const withAnchor = (view, { ax, ay }) => (ax || ay ? { ...view, a: [ax, ay] } : 
 export const viewOf = (row) => withAnchor(JSON.parse(row.view), row);
 
 function wishOf({ wish }, solid) {
-  return wish && Math.hypot(...middleAt(solid, ...wish.at).map((v, i) => v - wish.center[i])) <= wish.within ? wish.at : null;
+  return wish && Math.hypot(...middleOf(solid, ...wish.at).map((v, i) => v - wish.center[i])) <= wish.within ? wish.at : null;
 }
 
 export function saveSpacePart(dbCtx, strokeId, sheetId, space, q) {

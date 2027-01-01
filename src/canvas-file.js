@@ -16,7 +16,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { validateAndDecodeStroke } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
-import { cleanBackground } from '../public/shared/claims.js';
+import { cleanBackground } from '../public/shared/backgrounds.js';
 import { cleanSpot } from '../public/shared/spaces.js';
 import { clearCanvas } from './clear-canvas.js';
 import { spacesFor } from './spaces.js';

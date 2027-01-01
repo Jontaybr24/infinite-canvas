@@ -1,0 +1,248 @@
+// "My Spaces": where the person's space lies, its background, who may draw in it, the guests in it, and giving it
+// back. Loaded on first use. Everything is saved at once; inside the space the canvas shows it while a color is picked.
+
+import { ANGLES, MAX_COLORS } from '../shared/backgrounds.js';
+import { button } from './space-place.js';
+
+const SAVE_MS = 700;
+const START_COLORS = ['#fde68a', '#fca5a5', '#a5b4fc', '#99f6e4'];
+const TYPES = [['none', 'None'], ['color', 'Color'], ['linear', 'Gradient'], ['radial', 'Circle']];
+const ARROWS = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
+
+let open = null;
+
+function el(tag, className, words = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (words) node.textContent = words;
+  return node;
+}
+const title = (words) => el('span', 'family-title', words);
+const size = (bytes) => (bytes < 100_000 ? 'less than 0.1 MB' : `${(bytes / 1_000_000).toFixed(1)} MB`);
+
+export async function api(method, path, body) {
+  const res = await fetch(path, {
+    method, credentials: 'same-origin', ...(method === 'POST' || body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) } : {}),
+  }).catch(() => null);
+  return { ok: Boolean(res && res.ok), status: res ? res.status : 0, data: res ? await res.json().catch(() => null) : null };
+}
+
+// `onPlace(space or null)` starts placing, `onGo(space)` goes into one, `onEdit(space)` shows changes before they are saved
+export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast }) {
+  if (open) { open.close(); return null; }
+  const panel = el('section', 'space-panel ui-adaptive');
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'My Spaces');
+  const head = el('div', 'space-head');
+  const x = button('×', 'space-x');
+  x.setAttribute('aria-label', 'Close');
+  const main = el('div', 'space-main');
+  head.append(el('strong', '', 'My Spaces'), x);
+  panel.append(head, main);
+  document.body.append(panel);
+
+  let mine = null;
+  let invited = [];
+  let guests = [];
+  let inside = null; // { used, room }
+  let gone = null; // given back a moment ago
+  let timer = 0;
+  let colors = [];
+  let type = 'none';
+  let angle = 90;
+
+  const call = async (method, path, body) => {
+    const res = await api(method, `/api/spaces/${mine?.id ?? gone?.id}${path}`, body);
+    if (!res.ok) onToast(res.data?.error || 'No connection. Please try again.', 3000);
+    return res.ok ? res.data : null;
+  };
+
+  async function load() {
+    const res = await api('GET', `/api/canvases/${rootId}/my-spaces`);
+    if (open !== self) return;
+    if (!res.ok) { main.textContent = ''; main.append(el('p', 'account-empty', res.data?.error || 'No connection. Please try again.')); return; }
+    [mine = null] = res.data.spaces;
+    invited = res.data.invited;
+    guests = [];
+    inside = null;
+    if (mine) {
+      const [all, home] = await Promise.all([api('GET', `/api/canvases/${mine.home}/spaces`), api('GET', `/api/canvases/${mine.home}`)]);
+      if (open !== self) return;
+      guests = all.ok ? all.data.spaces.filter((s) => s.role !== 'owner') : [];
+      inside = home.ok ? home.data.canvas.space : null;
+      const { bg } = mine;
+      type = bg ? bg.type : 'none';
+      colors = bg ? bg.colors.slice() : [];
+      angle = bg?.angle ?? 90;
+    }
+    render();
+  }
+
+  // ---- background ----
+  const needed = () => (type === 'none' ? 0 : type === 'color' ? 1 : Math.max(2, colors.length));
+  const background = () => (type === 'none' ? null : { type, colors: colors.slice(0, needed()), ...(type === 'linear' ? { angle } : {}) });
+  function changed() {
+    while (colors.length < needed()) colors.push(START_COLORS[colors.length % START_COLORS.length]);
+    mine = { ...mine, bg: background() };
+    onEdit(mine);
+    clearTimeout(timer);
+    timer = setTimeout(save, SAVE_MS);
+  }
+  async function save() {
+    timer = 0;
+    if (!await call('PATCH', '', { bg: background() })) load();
+  }
+  const look = el('div', 'space-look');
+  function renderLook() {
+    look.textContent = '';
+    const kinds = el('div', 'space-kinds');
+    kinds.setAttribute('role', 'group');
+    kinds.setAttribute('aria-label', 'Background');
+    for (const [value, label] of TYPES) {
+      const b = button(label, type === value ? 'primary' : '');
+      b.setAttribute('aria-pressed', String(type === value));
+      b.addEventListener('click', () => { type = value; changed(); renderLook(); });
+      kinds.append(b);
+    }
+    look.append(kinds);
+    if (type === 'none') return;
+    const row = el('div', 'space-colors');
+    colors.slice(0, needed()).forEach((c, i) => {
+      const inp = document.createElement('input');
+      inp.type = 'color';
+      inp.className = 'space-color';
+      inp.value = c;
+      inp.setAttribute('aria-label', `Color ${i + 1}`);
+      inp.addEventListener('input', () => { colors[i] = inp.value; changed(); });
+      row.append(inp);
+    });
+    const small = (words, label, act) => { const b = button(words); b.title = label; b.setAttribute('aria-label', label); b.addEventListener('click', () => { act(); changed(); renderLook(); }); row.append(b); };
+    if (type !== 'color') {
+      if (colors.length < MAX_COLORS) small('+', 'Add a color', () => colors.push(START_COLORS[colors.length % START_COLORS.length]));
+      if (colors.length > 2) small('−', 'Remove the last color', () => colors.pop());
+    }
+    if (type === 'linear') small(ARROWS[ANGLES.indexOf(angle)], 'Turn the gradient', () => { angle = ANGLES[(ANGLES.indexOf(angle) + 1) % ANGLES.length]; });
+    look.append(row);
+  }
+
+  // ---- people ----
+  const people = el('div', 'space-people');
+  function personRow(words, label, act) {
+    const row = el('div', 'space-person');
+    row.append(el('span', '', words));
+    const b = button(label.length > 2 ? label : '×');
+    b.addEventListener('click', act);
+    row.append(b);
+    return { row, b };
+  }
+  function renderPeople() {
+    people.textContent = '';
+    const list = mine.members || [];
+    if (list.length === 0) people.append(el('p', 'account-empty', mine.isPublic ? 'People you invite can also erase everything here.' : 'Only you can draw here. Invite people by their username.'));
+    for (const m of list) {
+      const { row, b } = personRow(m.displayName === m.username ? `@${m.username}` : `${m.displayName} (@${m.username})`, '×', async () => {
+        const data = await call('DELETE', `/members/${encodeURIComponent(m.username)}`);
+        if (data) { mine.members = data.space.members; renderPeople(); }
+      });
+      b.setAttribute('aria-label', `Remove ${m.username}`);
+      people.append(row);
+    }
+  }
+  const invite = el('form', 'account-inline-form');
+  const name = Object.assign(document.createElement('input'), { type: 'text', className: 'account-inp', maxLength: 25, placeholder: 'Username', autocomplete: 'off', autocapitalize: 'none', spellcheck: false });
+  name.setAttribute('aria-label', 'Username to invite');
+  const add = button('Invite', 'primary', 'submit');
+  invite.append(name, add);
+  invite.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!name.value.trim()) return;
+    add.disabled = true;
+    const data = await call('POST', '/members', { username: name.value.trim() });
+    add.disabled = false;
+    if (data) { mine.members = data.space.members; name.value = ''; renderPeople(); }
+  });
+
+  // ---- all of it ----
+  function wide(label, act, className = '') { const b = button(label, className); b.addEventListener('click', act); return b; }
+
+  function render() {
+    main.textContent = '';
+    if (gone) {
+      const box = el('div', 'space-gone');
+      box.append(el('p', 'account-empty', 'You gave your space back. It will be deleted in 10 minutes.'), wide('Undo', async () => {
+        const data = await call('POST', '/restore');
+        if (data) { gone = null; onToast(data.space.outer === null ? 'Your space is back. Something else lies at its old place, so please place it again.' : 'Your space is back.', 4000); load(); }
+      }, 'primary'));
+      main.append(box);
+    }
+    if (!mine) {
+      main.append(el('p', 'account-empty', 'A space is a small canvas of your own inside this one. Everybody can look into it, but only you and the people you invite can draw there, and it needs no ink.'));
+      main.append(wide(gone ? 'Place a New Space' : 'Place My Space', () => { close(); onPlace(null); }, gone ? '' : 'primary'));
+    } else {
+      const isHere = spaces.here?.id === mine.id;
+      const row = el('div', 'space-kinds two');
+      if (!isHere) row.append(wide('Go There', () => onGo(mine), 'primary'));
+      if (!isHere) row.append(wide(mine.outer === null ? 'Place It Here' : 'Move It', () => { close(); onPlace(mine); }));
+      if (mine.outer === null) main.append(el('p', 'account-empty', 'Your space is not on the canvas right now. Everything in it is still there.'));
+      if (row.childElementCount > 0) main.append(row);
+      main.append(title('Background'), look);
+      renderLook();
+      main.append(title('Who Can Draw Here'));
+      const label = el('label', 'account-check');
+      const check = Object.assign(document.createElement('input'), { type: 'checkbox', checked: mine.isPublic });
+      label.append(check, el('span', '', 'Public: anyone can draw here and place their space in it'));
+      check.addEventListener('change', async () => {
+        const data = await call('PATCH', '', { isPublic: check.checked });
+        if (data) { mine.isPublic = data.space.isPublic; onEdit(mine); } else check.checked = mine.isPublic;
+        renderPeople();
+      });
+      main.append(label, people, invite);
+      renderPeople();
+      if (guests.length > 0) {
+        main.append(title('Spaces Inside'));
+        for (const s of guests) {
+          const { row: line } = personRow(s.name, 'Send Out', async () => {
+            const res = await api('POST', `/api/spaces/${s.id}/out`);
+            if (!res.ok) { onToast(res.data?.error || 'No connection. Please try again.', 3000); return; }
+            guests = guests.filter((g) => g !== s);
+            onToast('It is back on the list of its owner, with everything in it.', 3000);
+            render();
+          });
+          main.append(line);
+        }
+      }
+      if (inside) main.append(el('p', 'account-empty', `${size(inside.used)} of ${size(inside.room)} used.`));
+      const give = button('Give Back This Space', 'space-give');
+      let sure = 0;
+      give.addEventListener('click', async () => {
+        if (!sure) { give.value = 'Really? This deletes everything in it'; sure = setTimeout(() => { sure = 0; give.value = 'Give Back This Space'; }, 4000); return; }
+        clearTimeout(sure);
+        clearTimeout(timer);
+        timer = 0;
+        const old = mine;
+        if (await call('DELETE', '')) { gone = old; load(); }
+      });
+      main.append(give);
+    }
+    if (invited.length > 0) {
+      main.append(title('You Are Invited'));
+      for (const s of invited) { const { row } = personRow(s.name, 'Go There', () => onGo(s)); main.append(row); }
+    }
+  }
+
+  function onKey(e) { if (e.key === 'Escape') { e.stopImmediatePropagation(); close(); } }
+  function close() {
+    if (open !== self) return;
+    open = null;
+    if (timer) { clearTimeout(timer); save(); }
+    window.removeEventListener('keydown', onKey, true);
+    panel.remove();
+  }
+  x.addEventListener('click', close);
+  window.addEventListener('keydown', onKey, true);
+  const self = { close, load, setDark: (dark) => panel.classList.toggle('on-dark', dark) };
+  open = self;
+  main.append(el('p', 'account-empty', 'Loading…'));
+  load();
+  return self;
+}

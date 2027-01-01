@@ -13,9 +13,10 @@ import { brushCursorDiameter, createBrushCursor } from './brush-cursor.js';
 import { createNavBar } from './nav-bar.js';
 import { createFaceShapes } from './zoom-shapes.js';
 import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
-import { connectEvents, deleteStroke, fetchClaims, fetchState, postStroke } from './net.js';
-import { createClaims } from './claims.js';
-import { SPACE_UNIT } from '../shared/space-math.js';
+import { connectEvents, deleteStroke, fetchCanvas, fetchSpaces, fetchState, postStroke } from './net.js';
+import { createSpaces } from './spaces.js';
+import { createSpaceCrumb } from './space-crumb.js';
+import { createSpaceTravel } from './space-travel.js';
 import { createStrokeOutbox } from './stroke-outbox.js';
 
 let findEraserHitsFn = null;
@@ -46,11 +47,9 @@ const spaceHost = {
   getToolState: () => toolbar.getState(),
   tool: () => (input.handMode ? 'hand' : input.eraserMode ? 'erase' : input.pickerMode ? 'pick' : 'draw'),
   zAxis: () => input.zAxisMode,
-  canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
+  canDraw: () => mayDraw(),
   onStroke: (payload, line) => handleStrokeComplete(payload, line),
-  erase(id, mark) {
-    if (ownStrokeIds.has(id) || claims.mayEraseInAir(faceInFront().solid, mark.p3.map((v) => v * SPACE_UNIT), { brush: mark.brush, width: mark.width3D * SPACE_UNIT, anchor: mark.anchor })) eraseOwnStrokeById(id);
-  },
+  erase(id) { if (ownStrokeIds.has(id) || spaces.here?.role) eraseOwnStrokeById(id); },
   hover(sx, sy) {
     const s = toolbar.getState();
     if (sx == null || spaceHost.tool() !== 'draw') brushCursor.hide();
@@ -116,7 +115,8 @@ function ensureSolidController() {
         onLandFace(_faceIdx, announce) {
           syncActiveSheet(announce);
         },
-        claims,
+        spaces,
+        goOut() { if (!spaces.here) return false; travel.leave(); return true; },
         spaceHost,
       });
       solidCtrl.setNsfwFilterEnabled(nsfwCtl.isEnabled());
@@ -138,9 +138,10 @@ const topNav = document.querySelector('.top-nav');
 const whatsNewLink = document.getElementById('whats-new-link');
 const nsfwToggle = document.getElementById('nsfw-toggle');
 
+let currentCanvas = null; // the big one, or the inside of a space
 const camera = createCamera();
 const LAST_SHAPE_KEY = 'ic-last-shape';
-const bareVisit = !/[?&](s|x|y|z|v|r)=/.test(window.location.search);
+const bareVisit = !/[?&](s|x|y|z|v|r|space)=/.test(window.location.search);
 // Without a link to a place, a visitor starts on the shape they drew on last, at its origin.
 function lastShape() {
   try { return parseSolidFromSearch(`?s=${localStorage.getItem(LAST_SHAPE_KEY) || ''}`); } catch { return { solid: 'flat', face: 0 }; }
@@ -150,24 +151,27 @@ const solidState = createSolidState(initialSolid);
 const initialCoords = parseCoordsFromSearch(window.location.search);
 if (initialCoords) camera.setView(initialCoords.x, initialCoords.y, initialCoords.z);
 const renderer = createRenderer(stageEl, camera);
-const claims = createClaims({
+const spaces = createSpaces({
   solidState,
-  fetchClaims,
-  onChange(moved) {
+  fetchSpaces,
+  getFilter: () => ({ hideFlagged: renderer.isNsfwFilterEnabled(), maxTimeMs: null }),
+  redraw: () => renderer.scheduleDraw(),
+  onChange() {
     renderer.scheduleDraw();
-    if (solidCtrl) solidCtrl.claimsChanged(moved);
-    if (claimPanel) claimPanel.sync();
+    if (currentCanvas) crumb.show(spaces.here, currentCanvas.state === 'open');
     updateAdaptiveContrast();
   },
 });
-renderer.setClaims(claims);
-let claimPanel = null;
-let lastClaimToastAt = 0;
-function tellClaimed(claim) {
-  if (Date.now() - lastClaimToastAt < 2500) return;
-  lastClaimToastAt = Date.now();
-  showToast(claim.owner ? `This is ${claim.owner}'s space. Only people they invite can draw here.` : 'Nobody can draw in this space.', 3200);
-}
+let spacePanel = null;
+const travel = createSpaceTravel({
+  camera, renderer, spaces, fetchCanvas, open: openCanvas, toast: (msg) => showToast(msg),
+  isBusy: () => Boolean(solidCtrl && solidCtrl.isLifted),
+  onMove() { toolbar.syncZoom(camera.zoom); if (coordsHud) coordsHud.sync(); },
+});
+const crumb = createSpaceCrumb({ onOut: () => travel.leave(), onSettings: () => openSpaces() });
+renderer.setSpaces(spaces);
+// In a space only its owner and the people on the list may draw, unless it is public
+const mayDraw = () => Boolean(currentCanvas && currentCanvas.state === 'open' && (!spaces.here || spaces.here.draw));
 
 initHudLayout();
 let nsfwCtl = null;
@@ -180,6 +184,7 @@ let spotlight = null; // { bbox, sheetId, until }: where "Show Me" points
 
 nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
   renderer.setNsfwFilterEnabled(enabled);
+  spaces.filterChanged();
   if (solidCtrl) solidCtrl.setNsfwFilterEnabled(enabled);
   if (hiddenNotice) hiddenNotice.setSafe(enabled);
 }, {
@@ -191,13 +196,13 @@ nsfwCtl = bindNsfwToggle(nsfwToggle, (enabled) => {
 });
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
-let currentCanvas = null;
 let eventStream = null;
 let localSeq = 1;
 const outbox = createStrokeOutbox({ post: postStroke, remove: deleteStroke });
 const ownStrokes = []; // { id (null until saved), at, sheetId, face, dive, localId, sending }; one `dive` is undone in one go
 const ownStrokeIds = new Set();
 const erasingInFlight = new Set();
+const strokesElsewhere = new Map(); // canvas id -> ownStrokes there, for somebody who goes into a space and comes back
 let eraserCursor = null; // { sx, sy, r } | null
 const brushCursor = createBrushCursor();
 let lastPickedColor = null;
@@ -250,7 +255,7 @@ const toolbar = createToolbar(toolbarWrap, {
 
 function syncActiveSheet(announce = false) {
   renderer.setCanvasId(solidState.activeSheetId());
-  try { localStorage.setItem(LAST_SHAPE_KEY, solidState.solid); } catch { /* private window */ }
+  if (!spaces.here) try { localStorage.setItem(LAST_SHAPE_KEY, solidState.solid); } catch { /* private window */ }
   toolbar.syncZoom(camera.zoom);
   updateZoomHint();
   updateAdaptiveContrast();
@@ -286,7 +291,7 @@ const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
     getFaceInfo() {
       const { solid, face } = faceInFront();
-      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face, open: solidCtrl && solidCtrl.freePlace };
+      return { solid, face, label: placeLabel(), space: spaces.here?.home, shareSolid: solid === 'flat' ? null : solid, shareFace: face, open: solidCtrl && solidCtrl.freePlace };
     },
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
@@ -329,7 +334,8 @@ function currentInk() {
 }
 
 function tickInkMeter() {
-  toolbar.setInkRatio(currentInk() / meState.inkMax);
+  const own = spaces.here?.role; // no ink in there, only room
+  toolbar.setInkRatio(own ? 1 - Math.min(1, (spaces.here.used || 0) / spaces.here.room) : currentInk() / meState.inkMax, Boolean(own));
   pruneOwnStrokes();
 }
 
@@ -345,7 +351,8 @@ function pruneOwnStrokes() {
 
 function formatRefusal(res) {
   const data = res.data || {};
-  if (res.status === 409) return 'This canvas is complete.';
+  if (data.reason === 'space_full' || data.reason === 'space' || data.reason === 'private') return data.error;
+  if (res.status === 409) return spaces.here ? data.error : 'This canvas is complete.';
   if (data.reason === 'ink') {
     const mins = Math.max(1, Math.ceil((data.retryAfter || 60) / 60));
     return `Out of ink. More in ${mins} min.`;
@@ -391,23 +398,33 @@ function updateAdaptiveContrast() {
   if (depthHud) depthHud.updateContrast(darkTopLeft);
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
   if (accountHud) accountHud.updateContrast(darkTopRight);
-  if (claimPanel) claimPanel.setDark(darkTopRight);
+  if (spacePanel) spacePanel.setDark(darkTopRight);
+  crumb.updateContrast(darkTopLeft);
 }
 
 renderer.setContrastHandler(updateAdaptiveContrast);
 
 function applyCanvas(canvas) {
   const switched = !currentCanvas || !canvas || currentCanvas.id !== canvas.id;
+  if (switched && currentCanvas && ownStrokes.length > 0) {
+    strokesElsewhere.set(currentCanvas.id, [...ownStrokes]);
+    if (strokesElsewhere.size > 20) strokesElsewhere.delete(strokesElsewhere.keys().next().value);
+  }
   currentCanvas = canvas;
-  claims.load(canvas ? canvas.id : null);
   solidState.setRootCanvas(canvas);
+  spaces.setRoot(canvas);
   if (solidCtrl) solidCtrl.syncRootCanvas();
   if (switched) {
     ownStrokes.length = 0;
     ownStrokeIds.clear();
     erasingInFlight.clear();
+    for (const own of (canvas && strokesElsewhere.get(canvas.id)) || []) { ownStrokes.push(own); if (own.id !== null) ownStrokeIds.add(own.id); }
+    if (canvas) strokesElsewhere.delete(canvas.id);
+    if (spacePanel) spacePanel.close();
   }
-  const isOpen = Boolean(canvas && canvas.state === 'open');
+  const isOpen = mayDraw();
+  document.body.classList.toggle('inside-space', Boolean(spaces.here));
+  navBar.setInside(Boolean(spaces.here));
   emptyEl.classList.toggle('hidden', Boolean(canvas));
   toolbar.setVisible(isOpen);
   navBar.setVisible(Boolean(canvas) && !(solidCtrl && solidCtrl.isLifted));
@@ -421,19 +438,34 @@ function applyCanvas(canvas) {
   if (coordsHud) coordsHud.sync();
 }
 
+// Another canvas on the same page: the inside of a space, or what lies around it
+function openCanvas(canvas, { solid, face, view }) {
+  if (solidCtrl) solidCtrl.dropViews();
+  input.finishBeforeLift();
+  brushCursor.hide();
+  solidState.setSolid(solid, null, face);
+  camera.setView(view.x, view.y, view.z);
+  applyCanvas(canvas);
+  solidState.saveCamera(camera);
+  renderer.scheduleDraw(true);
+  attachEvents(canvas.id);
+  toolbar.syncZoom(camera.zoom);
+  if (coordsHud) { coordsHud.sync(); coordsHud.announceFace(); }
+}
+
 async function handleStrokeComplete(payload, line = 0) {
-  if (!currentCanvas || currentCanvas.state !== 'open') return;
+  if (!mayDraw()) return;
   const rootId = currentCanvas.id;
   const inSpace = Boolean(payload.view); // painted in the air by the 3D brush
   const face = inSpace ? payload.face : solidState.activeFaceKey();
   const marks = inSpace ? solidCtrl.spaceMarks : renderer;
-  const claim = claims.refuses(payload);
+  const crossed = spaces.crossedBy(payload);
   const body = face ? { ...payload, face } : payload;
   const localId = `local-${localSeq++}`;
   marks.addOptimistic(localId, { id: -localSeq, ...payload });
-  if (claim) { // it fades away again
+  if (crossed) { // it fades away again
     marks.rejectOptimistic(localId);
-    tellClaimed(claim);
+    showToast(`${crossed.name} is here. Tap it to go inside.`, 3200);
     return;
   }
   if (hiddenNotice) hiddenNotice.postpone();
@@ -448,6 +480,14 @@ async function handleStrokeComplete(payload, line = 0) {
   own.sending = null;
   if (res && res.data && res.data.me) updateMe(res.data.me);
   if (status === 'cancelled') return;
+  if (!currentCanvas || currentCanvas.id !== rootId) { // gone into a space or out of one meanwhile
+    own.id = status === 'saved' ? res.data.stroke.id : null;
+    own.sheetId = status === 'saved' ? res.data.canvasId || rootId : null;
+    const list = strokesElsewhere.get(rootId);
+    if (status !== 'saved' && list) strokesElsewhere.set(rootId, list.filter((o) => o !== own));
+    if (status !== 'saved') showToast('A mark could not be saved.');
+    return;
+  }
   if (status === 'saved') {
     const sheetId = res.data.canvasId || rootId;
     if (face && sheetId) {
@@ -475,9 +515,10 @@ async function handleStrokeComplete(payload, line = 0) {
     pruneOwnStrokes();
     marks.rejectOptimistic(localId);
     showToast(res ? formatRefusal(res) : 'No connection. That mark could not be saved.');
-    if (res && res.status === 409 && currentCanvas && currentCanvas.id === rootId) {
+    if (res && res.status === 403 && spaces.here) refreshCanvas(); // no longer on the list
+    if (res && res.status === 409 && !['space', 'space_full'].includes(res.data?.reason)) {
       toolbar.syncZoom(camera.zoom);
-      loadInitialState();
+      if (spaces.here) refreshCanvas(); else loadInitialState();
     }
   }
 }
@@ -573,49 +614,53 @@ async function jumpToSpot({ solid, face, x, y, z }) {
   if (coordsHud) coordsHud.sync();
 }
 
-// Somebody who had to sign in first comes back with ?claim=1
-let wantsSpace = new URLSearchParams(window.location.search).has('claim');
+// Somebody who had to sign in first comes back with ?my-space=1
+let wantsSpace = new URLSearchParams(window.location.search).has('my-space');
 if (wantsSpace) {
   const url = new URL(window.location.href);
-  url.searchParams.delete('claim');
+  url.searchParams.delete('my-space');
   window.history.replaceState(null, '', url.pathname + url.search);
 }
 
-// "Claim a Space", or the settings of the one the person has
-async function openSpace() {
+// "My Spaces": the space the person has on this canvas, or the way to one
+async function openSpaces() {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
   if (!accountHud.isSignedIn()) {
     const url = new URL(window.location.href);
-    url.searchParams.set('claim', '1');
+    url.searchParams.set('my-space', '1');
     window.location.href = `/login?next=${encodeURIComponent(url.pathname + url.search)}`;
     return;
   }
   try {
-    if (claims.own) {
-      claimPanel = (await import('./claim-panel.js')).openClaimPanel({ claims, onGo: goToClaim, onToast: showToast });
-      updateAdaptiveContrast();
-      return;
-    }
-    const { startClaimMode } = await import('./claim-mode.js');
-    const lifted = solidCtrl && solidCtrl.isLifted;
-    startClaimMode({
-      stageEl, camera, renderer, solidState, claims, rootId: currentCanvas.id, onToast: showToast, jumpTo: jumpToSpot, hold: (on) => input.setHandMode(on),
-      place: lifted ? (solidCtrl.place.solid ? solidCtrl.place : { solid: solidState.solid, face: solidState.faceIndex }) : null,
-      isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
-      onMove() {
-        toolbar.syncZoom(camera.zoom);
-        if (coordsHud) coordsHud.sync();
-      },
-      onClaimed() {
-        showToast('This space is yours. Pick a background and invite people.', 4000);
-        openSpace();
-      },
+    const { openSpacePanel } = await import('./space-panel.js');
+    spacePanel = openSpacePanel({
+      rootId: currentCanvas.id, spaces, onToast: showToast, onPlace: placeSpace,
+      onGo: (space) => travel.goTo(space.home),
+      onEdit: (space) => { if (spaces.here?.id === space.id) spaces.editHere({ bg: space.bg, isPublic: space.isPublic }); else if (spaces.list.some((s) => s.id === space.id)) spaces.put(space); },
     });
+    updateAdaptiveContrast();
   } catch { showToast('No connection. Please try again.'); }
 }
-function goToClaim(claim) {
-  const { vw, vh } = renderer.size;
-  jumpToSpot({ solid: claim.solid, face: claim.solid === solidState.solid ? solidState.faceIndex : 0, x: claim.x, y: claim.y, z: Math.log2((Math.min(vw, vh) * 0.62) / (2 * claim.r)) });
+async function placeSpace(moving) {
+  const [{ startPlacing }, { api }] = await Promise.all([import('./space-place.js'), import('./space-panel.js')]);
+  if (spaces.here && !spaces.here.place) { showToast('You cannot place a space in here.'); return; }
+  if (solidCtrl && solidCtrl.isLifted) await solidCtrl.openFace(...Object.values(faceInFront()).slice(0, 2));
+  const rootId = currentCanvas.id;
+  travel.setPaused(true);
+  startPlacing({
+    stageEl, camera, renderer, solidState, spaces, rootId, moving, solid: moving?.solid ?? 'flat', hold: (on) => input.setHandMode(on),
+    save: (spot) => (moving ? api('POST', `/api/spaces/${moving.id}/place`, { root: rootId, ...spot }) : api('POST', `/api/canvases/${rootId}/spaces`, spot)),
+    isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
+    onMove() {
+      toolbar.syncZoom(camera.zoom);
+      if (coordsHud) coordsHud.sync();
+    },
+    onStop: () => travel.setPaused(false),
+    onPlaced(space) {
+      spaces.put(space);
+      showToast(moving ? 'Your space lies here now.' : 'This space is yours. Zoom in or tap it to go inside and draw.', 5000);
+    },
+  });
 }
 
 async function showOwnDrawing(d) {
@@ -665,7 +710,7 @@ function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
     wy,
     camera.zoom,
     radiusPx,
-    (s) => !erasingInFlight.has(s.id) && (ownStrokeIds.has(s.id) || claims.mayErase(s)),
+    (s) => !erasingInFlight.has(s.id) && (ownStrokeIds.has(s.id) || Boolean(spaces.here?.role)),
   );
   if (ownHits.length > 0) {
     for (const h of ownHits) eraseOwnStrokeById(h.id);
@@ -700,6 +745,12 @@ function pickCommit(sx, sy) {
   if (input) input.setPickerMode(false);
 }
 
+// A tap on a space leads into it
+function tapSpace(x, y) {
+  const space = spaces.at(x, y);
+  if (space && !document.body.classList.contains('reporting')) travel.enter(space);
+}
+
 input = createInput(stageEl, camera, renderer, {
   readOnly: true,
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
@@ -710,12 +761,10 @@ input = createInput(stageEl, camera, renderer, {
     const s = toolbar.getState();
     return brushCursorDiameter(s.size, s.brush) < 24 ? 'none' : 'crosshair';
   },
-  canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
-  mayStartAt: (x, y) => !claims.refusesAt(x, y),
-  onRefused(x, y) {
-    const claim = claims.refusesAt(x, y);
-    if (claim) tellClaimed(claim);
-  },
+  canDraw: mayDraw,
+  mayStartAt: (x, y) => !spaces.at(x, y, camera.zoom),
+  onRefused: tapSpace,
+  onTap: tapSpace,
   getToolState: () => toolbar.getState(),
   onStrokeComplete: (payload) => handleStrokeComplete(payload),
   onUndo: handleUndo,
@@ -781,8 +830,14 @@ input = createInput(stageEl, camera, renderer, {
     updateZoomHint();
     if (!camera.canDraw()) brushCursor.hide();
     if (coordsHud) coordsHud.sync();
+    travel.look();
   },
 });
+
+// How full the space is that the person is in
+function noteRoom(data) {
+  if (spaces.here && data && data.bytes != null) { spaces.here.used = Math.max(0, data.bytes - (spaces.here.guestBytes || 0)); tickInkMeter(); }
+}
 
 function attachEvents(canvasId) {
   if (eventStream) eventStream.close();
@@ -808,6 +863,7 @@ function attachEvents(canvasId) {
       }
       if (solidCtrl && data && data.stroke && data.canvasId) solidCtrl.onLiveEvent('stroke', data.canvasId, data);
       if (data) notices.updateProgress(data);
+      noteRoom(data);
     },
     remove(data) {
       if (data && Array.isArray(data.ids) && solidState.isForActiveSheet(data.canvasId)) {
@@ -835,9 +891,10 @@ function attachEvents(canvasId) {
       }
       if (solidCtrl && data && Array.isArray(data.updates) && data.canvasId) solidCtrl.onLiveEvent('flags', data.canvasId, data);
     },
-    claims(news) {
-      if (claimPanel && news?.claim && news.claim.id === claims.own?.id) return; // the panel knows better: it is changing it
-      claims.onNews(news, Boolean(accountHud && accountHud.isSignedIn()));
+    spaces: (news) => spaces.onNews(news),
+    // About the space the person is in
+    space(news) {
+      if (news?.gone) { travel.forget(); travel.leave('The space you were in was given back.'); } else refreshCanvas();
     },
     'my-flags': () => { if (hiddenNotice) hiddenNotice.refreshSoon(); },
     status(data) {
@@ -865,9 +922,13 @@ function attachEvents(canvasId) {
 
 // The canvas may have closed or gained faces while the connection was down.
 async function refreshCanvas() {
-  const res = await fetchState().catch(() => null);
+  if (!currentCanvas) return;
+  const { id } = currentCanvas;
+  const res = await (spaces.here ? fetchCanvas(id) : fetchState()).catch(() => null);
   const canvas = res && res.ok && res.data ? res.data.canvas : null;
-  if (!canvas || !currentCanvas) return;
+  if (!currentCanvas || currentCanvas.id !== id) return;
+  if (spaces.here && res && res.status === 404) { travel.leave('The space you were in was given back.'); return; }
+  if (!canvas) return;
   if (canvas.id === currentCanvas.id) applyCanvas(canvas);
   else notices.showNewStarted(canvas);
 }
@@ -876,15 +937,26 @@ async function loadInitialState() {
   const res = await fetchState();
   if (!res.ok || !res.data) return;
   if (res.data.me) updateMe(res.data.me);
-  applyCanvas(res.data.canvas);
-  attachEvents(res.data.canvas ? res.data.canvas.id : null);
-  openLinkedSpace();
+  const { canvas } = res.data;
+  const linked = !linkOpened && canvas && Number(new URLSearchParams(window.location.search).get('space'));
+  const inside = linked ? await fetchCanvas(linked).catch(() => null) : null;
+  const there = inside?.data?.canvas;
+  if (there?.space?.main === canvas?.id && there) {
+    openCanvas(there, { solid: there.space.solid, face: initialSolid.solid === there.space.solid ? initialSolid.face : 0, view: camera.getCoords() });
+  } else {
+    applyCanvas(canvas);
+    attachEvents(canvas ? canvas.id : null);
+    if (linked) { camera.home(); showToast('This space is not here anymore.'); }
+  }
+  openLinkedVolume();
 }
 
 // A link to the open volume shows it turned the same way, one to a drawing in the air as its artist saw it.
 let linkOpened = false;
-async function openLinkedSpace() {
-  if (linkOpened || !currentCanvas || !initialCoords || !/[?&][vr]=/.test(window.location.search)) return;
+async function openLinkedVolume() {
+  if (linkOpened) return;
+  if (currentCanvas && !(initialCoords && /[?&][vr]=/.test(window.location.search))) linkOpened = true;
+  if (!currentCanvas || !initialCoords || !/[?&][vr]=/.test(window.location.search)) return;
   linkOpened = true;
   const { openViewFromQuery } = await import('../shared/space-math.js');
   const place = openViewFromQuery(window.location.search, solidState.solid, initialCoords);
@@ -930,13 +1002,16 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
       },
       onJumpBookmark: jumpToSpot,
       onUserChange(who) {
-        if (!who && claimPanel) claimPanel.close();
-        claims.load();
-        if (who && wantsSpace) /* the list tells whether there is one already */ currentReady.then(() => claims.load()).then(openSpace);
-        wantsSpace = false;
+        if (!who && spacePanel) spacePanel.close();
+        currentReady.then(() => {
+          travel.forget();
+          if (spaces.here) refreshCanvas(); else spaces.load();
+          if (who && wantsSpace) openSpaces();
+          wantsSpace = false;
+        });
       },
-      spaceLabel: () => (!currentCanvas || currentCanvas.state !== 'open' ? '' : claims.own ? 'My Space' : 'Claim a Space'),
-      onSpace: openSpace,
+      spaceLabel: () => (currentCanvas && currentCanvas.state === 'open' ? 'My Spaces' : ''),
+      onSpace: openSpaces,
       onReport: () => import('./report-mode.js').then((m) => m.startReportMode({
         stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo: jumpToSpot, hold: (on) => input.setHandMode(on),
       })).catch(() => showToast('No connection. Please try again.')),

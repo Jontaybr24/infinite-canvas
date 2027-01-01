@@ -15,6 +15,7 @@ function formatBookmark(r) {
     id: r.id,
     canvasId: r.canvas_id,
     canvasTitle: r.canvas_title,
+    ...(r.main_id === null ? {} : { mainId: r.main_id }), // it is in a space of that canvas
     canvasState: r.canvas_state,
     solid: r.solid || 'flat',
     face: r.face || 0,

@@ -936,10 +936,11 @@ export function openDb(dataDir) {
     `),
     listUserBookmarks: db.prepare(`
       SELECT b.id, b.canvas_id, c.title AS canvas_title, c.state AS canvas_state,
-             b.solid, b.face, b.x, b.y, b.z, b.label, b.created_at
+             b.solid, b.face, b.x, b.y, b.z, b.label, b.created_at, s.main_id
       FROM user_bookmarks b
       JOIN canvases c ON c.id = b.canvas_id
-      WHERE b.user_id = ?
+      LEFT JOIN spaces s ON s.home_id = c.id
+      WHERE b.user_id = ? AND s.removed_at IS NULL
       ORDER BY b.created_at DESC, b.id DESC
       LIMIT 100
     `),

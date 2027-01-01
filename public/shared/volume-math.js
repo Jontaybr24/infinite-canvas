@@ -189,6 +189,16 @@ export function middleOf(name, x, y) {
   return [0, 1, 2].map((k) => U[k] * x + V[k] * y);
 }
 
+// Where a point of space is seen on a face. `anchor` = [x, y] is the place its drawing belongs to: there every face
+// shows it exactly as the volume does, and the same X and Y on all of them.
+export function castOffset(solid, face, anchor) {
+  if (!anchor || (anchor[0] === 0 && anchor[1] === 0)) return [0, 0];
+  const mid = middleOf(solid, ...anchor);
+  const { U, V } = getShape(solid).faces[face];
+  const dot = (a) => a[0] * mid[0] + a[1] * mid[1] + a[2] * mid[2];
+  return [anchor[0] - dot(U), anchor[1] - dot(V)];
+}
+
 // The same place on the way from one view of the canvas to another: everything moves at an even pace.
 export function glideView(a, b, t) {
   const z = lerp(a.z, b.z, t);

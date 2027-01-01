@@ -46,7 +46,7 @@ async function api(url, method = 'GET', body) {
 }
 
 function attachModeration(viewer) {
-  const { canvas, camera, renderer, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled } = viewer;
+  const { mainCanvas: canvas, camera, renderer, onFaceChange, setGlintClickEnabled, setNsfwFilterEnabled } = viewer;
   if (setGlintClickEnabled) setGlintClickEnabled(false);
   // Off at first, so a moderator sees what may need work; the button shows what Safe Mode visitors see.
   let safeView = false;
@@ -480,9 +480,9 @@ function attachModeration(viewer) {
     nsfwBtn.blur();
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
-    const res = await api(`${PORTAL_BASE}/api/strokes/mark-nsfw`, 'POST', { canvasId: canvas.id, ids });
+    const res = await api(`${PORTAL_BASE}/api/strokes/mark-nsfw`, 'POST', { canvasId: viewer.canvas.id, ids });
     if (!res.ok || !res.data || res.data.ids.length === 0) return;
-    undoStack.push({ nsfw: res.data.ids });
+    undoStack.push({ nsfw: res.data.ids, canvasId: viewer.canvas.id });
     selectedIds.clear();
     lastTap = null;
     if (flaggedPanel) flaggedPanel.refresh();
@@ -497,7 +497,7 @@ function attachModeration(viewer) {
     if (pendingSession && pendingSession.strokeId === strokeId) {
       clearSessionConfirm();
       const res = await api(`${PORTAL_BASE}/api/strokes/remove`, 'POST', {
-        canvasId: canvas.id,
+        canvasId: viewer.canvas.id,
         bySessionOf: strokeId,
       });
       if (res.ok && res.data && res.data.removed.length > 0) {
@@ -510,7 +510,7 @@ function attachModeration(viewer) {
       return;
     }
 
-    const cntRes = await api(`${PORTAL_BASE}/api/canvases/${canvas.id}/session-count/${strokeId}`);
+    const cntRes = await api(`${PORTAL_BASE}/api/canvases/${viewer.canvas.id}/session-count/${strokeId}`);
     if (!cntRes.ok || !cntRes.data) return;
     const count = cntRes.data.count;
     clearSessionConfirm();
@@ -526,7 +526,7 @@ function attachModeration(viewer) {
   async function doUndo() {
     const batch = undoStack.pop();
     if (!batch) return;
-    if (batch.nsfw) await api(`${PORTAL_BASE}/api/strokes/mark-safe`, 'POST', { canvasId: canvas.id, ids: batch.nsfw });
+    if (batch.nsfw) await api(`${PORTAL_BASE}/api/strokes/mark-safe`, 'POST', { canvasId: batch.canvasId, ids: batch.nsfw });
     else await api(`${PORTAL_BASE}/api/strokes/restore`, 'POST', { ids: batch });
     if (inspectBar && !batch.nsfw) inspectBar.restored(batch);
     if (flaggedPanel) flaggedPanel.refresh();
@@ -579,7 +579,7 @@ function attachModeration(viewer) {
     const spaces = createSpacesPanel({
       btn: document.getElementById('mod-spaces-btn'), drawer: document.getElementById('mod-spaces-drawer'),
       body: document.getElementById('mod-spaces-body'), closeBtn: document.getElementById('mod-spaces-close'),
-      canvasId: canvas.id, base: PORTAL_BASE, api, onOpen: () => toggleDrawer(false),
+      canvasId: canvas.id, viewer, base: PORTAL_BASE, api, onOpen: () => toggleDrawer(false),
     });
     inspectBar = createInspectBar({ store: flaggedPanel.store, viewer, canDelete: IS_MASTER_PORTAL, bottomEl: modBar });
     flaggedPanel.setCanvas(canvas.id, canvas.title);
@@ -604,7 +604,7 @@ function attachModeration(viewer) {
 
   viewer.onLiftedChange(() => { paintContrast(); syncUi(); });
   if (onFaceChange) {
-    onFaceChange(() => {
+    onFaceChange(() => { // also after going into a space or out of one
       selectedIds.clear();
       previewIds.clear();
       lastTap = null;

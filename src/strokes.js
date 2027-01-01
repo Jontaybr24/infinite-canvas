@@ -4,7 +4,7 @@ import { toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
 import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
 import { checkScheduledClose, formatRootCanvas, resolveRootId } from './canvases.js';
-import { padOf } from '../public/shared/claims.js';
+import { padOf } from '../public/shared/brushes/meta.js';
 import { spacesFor } from './spaces.js';
 import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';

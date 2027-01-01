@@ -7,9 +7,10 @@ import { pointInPoly } from '../shared/solids.js';
 import { bodyOf, FACE_UNIT, getShape } from '../shared/space-layout.js';
 import { edgesOf, reachOf } from '../shared/volume-math.js';
 import { facingOf, onPlane, onScreen, pieceAt, planeOf, shiftOf, toScreen, underSpot } from '../shared/volume-look.js';
-import { cornerDist } from '../shared/claims.js';
+import { cornerDist } from '../shared/backgrounds.js';
+import { radiusAt } from '../shared/spaces.js';
 import { drawStrokeToCtx } from '../shared/brushes/index.js';
-import { fillClaim } from './claims.js';
+import { paintPaper } from './space-paper.js';
 import { linesFrom } from './dive-layer.js';
 import { cornerSpot, paintFaceNumber } from './face-number.js';
 import { faceNumber } from './solid-state.js';
@@ -17,10 +18,9 @@ import { paintZoomShapes } from './zoom-shapes.js';
 
 const NUMBER = 0.3; // height of the numbers on the walls, in face units,
 const NUMBER_PX = 36; // and at most this on the screen
-const MAX_CLAIMS = 60; // backgrounds of claimed spaces on one wall
 const PAST_EDGE = 0.62; // strength of what lies beyond the edges
 const FAR_WALLS = 0.9;
-const BG_PX = 64;
+const PAPER_PX = 64;
 const smooth = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -59,8 +59,8 @@ function sidesOf(face) {
   return sides.get(face);
 }
 
-export function createVolumeScene({ dives, isHidden, claims = null, painter = () => null }) {
-  const backgrounds = new Map(); // of claimed spaces, on the graphics card
+export function createVolumeScene({ dives, isHidden, spaces = null, painter = () => null }) {
+  const papers = new Map(); // of spaces, on the graphics card
 
   // One bitmap on its plane. A drawing lies as deep in the volume as it reaches out from the middle.
   function paintSheet(ctx, gl, l, face, set, sheet, alpha, dpr) {
@@ -91,42 +91,54 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
     }
   }
 
-  function backgroundOf(gl, c) {
-    const key = `${c.solid}|${JSON.stringify(c.bg)}`;
-    if (!backgrounds.has(key)) {
-      const canvas = Object.assign(document.createElement('canvas'), { width: BG_PX, height: BG_PX });
+  function paperTexture(gl, space) {
+    const key = `${space.solid}|${JSON.stringify(space.bg)}`;
+    if (!papers.has(key)) {
+      const canvas = Object.assign(document.createElement('canvas'), { width: PAPER_PX, height: PAPER_PX });
       const to = canvas.getContext('2d');
-      const corner = cornerDist(c.solid);
-      to.translate(BG_PX / 2, BG_PX / 2);
-      fillClaim(to, { ...c, x: 0, y: 0, r: 1 }, -1, { ox: 0, oy: 0, scale: BG_PX / 2 / corner, half: BG_PX });
-      if (backgrounds.size > 200) { for (const tex of backgrounds.values()) gl.drop(tex); backgrounds.clear(); }
-      backgrounds.set(key, gl.upload(canvas));
+      to.translate(PAPER_PX / 2, PAPER_PX / 2);
+      paintPaper(to, space, -1, { cx: 0, cy: 0, r: PAPER_PX / 2 / cornerDist(space.solid), half: PAPER_PX });
+      if (papers.size > 20) { for (const tex of papers.values()) gl.drop(tex); papers.clear(); }
+      papers.set(key, gl.upload(canvas));
     }
-    return backgrounds.get(key);
+    return papers.get(key);
   }
 
-  // Backgrounds of claimed spaces. Like a drawing they lie as deep as they reach out from the middle.
-  function paintClaims(ctx, gl, l, face, list, alpha, dpr) {
+  // The plane for something `r` canvas units around (x, y). Like a drawing it lies as deep as it reaches out from the middle.
+  function spotOn(l, face, { x, y, r }) {
     const { k, wall, pivot } = l;
-    const corner = cornerDist(l.name);
-    const near = (wall / k) * lerp(1, 2, l.open) * corner;
-    const seen = list.filter((c) => c.bg && c.r * k > 1.5 && Math.hypot(c.x - pivot.x, c.y - pivot.y) < near + c.r * corner);
-    if (seen.length > MAX_CLAIMS) { seen.sort((a, b) => b.r - a.r || Math.hypot(a.x - pivot.x, a.y - pivot.y) - Math.hypot(b.x - pivot.x, b.y - pivot.y)); seen.length = MAX_CLAIMS; }
-    for (const c of seen) {
-      const d = Math.min(1, ((c.r + reachOf(face, c.x - pivot.x, c.y - pivot.y)) * k) / wall);
-      const plane = planeOf(l, face, d);
-      if (gl) {
-        const x = (c.x - pivot.x) * k, y = (c.y - pivot.y) * k, r = c.r * k;
-        const tex = backgroundOf(gl, c);
-        if (tex) gl.draw(tex, { plane, size: wall * d, sides: sidesOf(face), box: [x - corner * r, y - corner * r, 2 * corner * r, 2 * corner * r], alpha, out: PAST_EDGE, end: 2.6, self: { x, y, r } });
-        continue;
-      }
-      const { x, y, ux, uy, vx, vy } = pieceAt(l, plane, 0, 0);
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.setTransform(dpr * ux, dpr * uy, dpr * vx, dpr * vy, dpr * x, dpr * y);
-      fillClaim(ctx, c, face.index, { ox: pivot.x, oy: pivot.y, scale: k, half: wall * 4 });
-      ctx.restore();
+    const d = Math.min(1, ((r + reachOf(face, x - pivot.x, y - pivot.y)) * k) / wall);
+    return { plane: planeOf(l, face, d), size: wall * d, x: (x - pivot.x) * k, y: (y - pivot.y) * k, r: r * k };
+  }
+  function onPlaneOf(ctx, l, plane, alpha, dpr, fn) { // without the graphics card: seen straight on
+    const { x, y, ux, uy, vx, vy } = pieceAt(l, plane, 0, 0);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.setTransform(dpr * ux, dpr * uy, dpr * vx, dpr * vy, dpr * x, dpr * y);
+    fn();
+    ctx.restore();
+  }
+
+  // Inside a space: its paper
+  function paintOwnPaper(ctx, gl, l, face, space, alpha, dpr) {
+    const at = spotOn(l, face, { x: 0, y: 0, r: FACE_UNIT });
+    const { x, y, r, plane, size } = at;
+    if (!gl) { onPlaneOf(ctx, l, plane, alpha, dpr, () => paintPaper(ctx, space, face.index, { cx: x, cy: y, r, half: l.wall * 4 })); return; }
+    const tex = paperTexture(gl, space);
+    const c = cornerDist(l.name) * r;
+    if (tex) gl.draw(tex, { plane, size, sides: sidesOf(face), box: [x - c, y - c, 2 * c, 2 * c], alpha, out: PAST_EDGE, end: 2.6, self: { x, y, r } });
+  }
+
+  // Spaces that lie on this wall, each as a picture of its front face
+  function paintSpaces(ctx, gl, l, face, alpha, dpr) {
+    const reach = (l.wall / l.k) * lerp(1, 2, l.open) * 1.5;
+    for (const { space, card } of spaces.onWall(l.name, face.index, (s) => (Math.hypot(s.x - l.pivot.x, s.y - l.pivot.y) < reach + radiusAt(s.z) * 2 ? radiusAt(s.z) * 2 * l.k : 0), dpr)) {
+      const { x, y, r, plane, size } = spotOn(l, face, { x: space.x, y: space.y, r: radiusAt(space.z) });
+      const shown = card(gl);
+      if (!shown) continue;
+      const c = r * shown.reach;
+      if (!gl) onPlaneOf(ctx, l, plane, alpha, dpr, () => ctx.drawImage(shown.canvas, x - c, y - c, 2 * c, 2 * c));
+      else if (shown.tex) gl.draw(shown.tex, { plane, size, sides: sidesOf(face), box: [x - c, y - c, 2 * c, 2 * c], alpha, out: PAST_EDGE, end: 2.6 });
     }
   }
 
@@ -210,7 +222,7 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
       const frame = Math.max(open, smooth((1 - front) / 0.12) * 0.55); // edges show while it turns
       const edge = dark ? '165, 192, 255' : '79, 114, 214';
       const lines = dives.lines(name);
-      const claimed = claims ? claims.on(name) : [];
+      const paper = spaces ? spaces.paperFor(name) : null;
       const gl = painter();
       let more = false;
 
@@ -230,9 +242,9 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
           const strength = strengthOf(facing, open, flat);
           if (strength < 0.01) continue;
           const covers = inks(face.index);
-          if (claimed.length > 0) paintClaims(ctx, gl, l, face, claimed, strength * (near ? 1 - 0.72 * open : 1), dpr); // must not hide what is inside
-          if (covers.some((ink) => ink.alpha > 0.995)) continue;
-          for (const { set, alpha } of sets(face.index)) {
+          const thin = strength * (near ? 1 - 0.72 * open : 1); // must not hide what is inside
+          if (paper) paintOwnPaper(ctx, gl, l, face, paper, thin, dpr);
+          for (const { set, alpha } of covers.some((ink) => ink.alpha > 0.995) ? [] : sets(face.index)) {
             const age = set.since ? Math.min(1, (now - set.since) / 140) : 1;
             if (age < 1) more = true;
             for (const sheet of set.sheets) {
@@ -241,6 +253,7 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
               if (a > 0.01) paintSheet(ctx, gl, l, face, set, sheet, a, dpr);
             }
           }
+          if (spaces) paintSpaces(ctx, gl, l, face, strength * (near ? 1 - 0.35 * open : 1), dpr);
         }
         ctx.restore();
         if (gl) gl.end(ctx, vw, vh);
@@ -284,6 +297,6 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
       }
       return best;
     },
-    forget() { backgrounds.clear(); }, // the graphics card has lost them
+    forget() { papers.clear(); if (spaces) spaces.forgetCard(); }, // the graphics card has lost them
   };
 }

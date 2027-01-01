@@ -20,6 +20,7 @@ import {
   removeStrokes,
   restoreStrokes,
 } from './strokes.js';
+import { tellState } from './space-routes.js';
 import { canvasFileName, exportCanvas } from './canvas-file.js';
 import { createMasterInit } from './master-init.js';
 import { archivePost, createPost, listPublicPosts } from './posts.js';
@@ -248,7 +249,7 @@ export function createAdminHandler({
     if (sub === '/api/canvases' && method === 'POST') {
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const { canvas, closedCanvas } = startCanvas(dbCtx, body, nowFn(), config);
-      if (closedCanvas) events.emit(closedCanvas.id, 'closed', { canvas: closedCanvas });
+      if (closedCanvas) tellState(dbCtx, events, 'closed', closedCanvas);
       events.broadcast('started', { canvas });
       sendJson(req, res, 201, { canvas, closedCanvas });
       return;
@@ -258,7 +259,7 @@ export function createAdminHandler({
     if (m && method === 'PATCH') {
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const canvas = updateCanvas(dbCtx, Number(m[1]), body, nowFn(), limits);
-      events.emit(canvas.id, 'status', { canvas });
+      tellState(dbCtx, events, 'status', canvas);
       sendJson(req, res, 200, { canvas });
       return;
     }
@@ -268,7 +269,7 @@ export function createAdminHandler({
       await readJsonBody(req, limits.BODY_MAX_BYTES);
       const resClose = closeCanvas(dbCtx, Number(m[1]), 'master', nowFn(), limits);
       if (!resClose.alreadyClosed) {
-        events.emit(resClose.canvas.id, 'closed', { canvas: resClose.canvas });
+        tellState(dbCtx, events, 'closed', resClose.canvas);
       }
       sendJson(req, res, 200, { canvas: resClose.canvas });
       return;

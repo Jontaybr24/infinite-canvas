@@ -1,7 +1,8 @@
 // Spaces: small shapes with canvases of their own, on a face of the big canvas or inside each other. Who may do
 // what there, where one fits, and who pays for the marks. What is in the way is worked out in public/shared/spaces.js.
 
-import { cleanBackground, padOf } from '../public/shared/claims.js';
+import { cleanBackground } from '../public/shared/backgrounds.js';
+import { padOf } from '../public/shared/brushes/meta.js';
 import { decodePoints } from '../public/shared/codec.js';
 import { sheetKey, spaceKey } from '../public/shared/solids.js';
 import { MAX_DEPTH, MOST_FOOT, boxAround, footOf, isBehind, reachesMiddle, spacesOverlap, touchesSpace } from '../public/shared/spaces.js';
@@ -310,7 +311,7 @@ function createSpaces(dbCtx) {
     const way = chain(space);
     const home = stmts.getCanvasById.get(space.homeId);
     return {
-      ...publicSpace(space, userId), main: space.mainId, used: Math.max(0, home.total_bytes - space.guestBytes), room: home.max_bytes,
+      ...publicSpace(space, userId), main: space.mainId, used: Math.max(0, home.total_bytes - space.guestBytes), room: home.max_bytes, guestBytes: space.guestBytes,
       trail: way.slice(0, -1).map((s) => ({ home: s.homeId, name: nameOf(s) })),
     };
   }

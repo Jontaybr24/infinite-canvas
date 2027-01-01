@@ -211,7 +211,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
     if (open && open.view) { // a look at a drawing in the air
       const { viewToQuery } = await import('../shared/space-math.js');
       const url = new URL(window.location.href);
-      url.search = viewToQuery(open.solid, open.view, open);
+      url.search = viewToQuery(open.solid, open.view, open) + (info.space ? `&space=${info.space}` : '');
       url.hash = '';
       share(url.toString());
       return;
@@ -219,7 +219,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
     const coords = open ? { ...open, s: open.solid, f: open.face } : info && info.shareSolid
       ? { ...baseCoords, s: info.shareSolid, f: info.shareFace }
       : baseCoords;
-    share(buildShareUrl(window.location.href, coords));
+    share(buildShareUrl(window.location.href, { ...coords, space: info && info.space }));
   }
   async function share(link) {
     const ok = await copyText(link);

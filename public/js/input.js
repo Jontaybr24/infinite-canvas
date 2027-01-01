@@ -77,6 +77,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let panLast = null;
   let pinchState = null;
   let refused = null; // a finger that came down where the person may not draw; it may still become a pinch
+  let tap = null; // a short press that has not moved the canvas
 
   let activePoints = null;
   let activeMeta = null;
@@ -265,7 +266,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     // Second touch finger cancels started stroke, erase, or pick and enters pinch/pan
     if (pointers.size >= 2) {
-      refused = null;
+      refused = tap = null;
       if (mode === 'draw') cancelActiveStroke();
       if (mode === 'erase') {
         erasePointerId = null;
@@ -285,6 +286,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (wantPan) {
       mode = 'pan';
       panLast = { x: sx, y: sy };
+      tap = e.button === 0 ? { x: sx, y: sy, at: performance.now() } : null;
       if (opts.onDrawHover) opts.onDrawHover(null, null);
       updateCursor();
       return;
@@ -372,6 +374,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     }
 
     if (mode === 'pan' && panLast) {
+      if (tap && Math.hypot(sx - tap.x, sy - tap.y) > (e.pointerType === 'touch' ? 9 : 4)) tap = null;
       camera.panByScreen(sx - panLast.x, sy - panLast.y);
       panLast = { x: sx, y: sy };
       renderer.scheduleDraw(true);
@@ -467,6 +470,12 @@ export function createInput(canvasEl, camera, renderer, opts) {
     } else if (mode === 'pan' && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
+      if (tap && opts.onTap && performance.now() - tap.at < 500 && !isLiftedNow()) {
+        const { vw, vh } = renderer.size;
+        const w = camera.screenToWorld(tap.x, tap.y, vw, vh);
+        opts.onTap(w.x, w.y);
+      }
+      tap = null;
     }
     updateCursor();
   }

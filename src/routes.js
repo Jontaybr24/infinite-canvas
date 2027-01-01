@@ -27,7 +27,7 @@ import { SOLIDS, faceCount, parseSpaceKey } from '../public/shared/solids.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
-import { createSpaceHandler, createSpaceNews } from './space-routes.js';
+import { createSpaceHandler, createSpaceNews, tellState } from './space-routes.js';
 import { spacesFor } from './spaces.js';
 import { createFlagEvents } from './flag-events.js';
 import { createFlagReviews } from './flag-reviews.js';
@@ -121,7 +121,7 @@ export function createRouter({
 
   function maybeCheckSchedule() {
     const closed = checkScheduledClose(dbCtx, nowFn(), limits);
-    if (closed) events.emit(closed.id, 'closed', { canvas: closed });
+    if (closed) tellState(dbCtx, events, 'closed', closed);
     return closed;
   }
 
@@ -534,10 +534,10 @@ export function createRouter({
           rateLimiter,
         });
         if (result.scheduledClosed) {
-          events.emit(result.scheduledClosed.id, 'closed', { canvas: result.scheduledClosed });
+          tellState(dbCtx, events, 'closed', result.scheduledClosed);
         }
         if (result.closedCanvas) {
-          events.emit(result.closedCanvas.id, 'closed', { canvas: result.closedCanvas });
+          tellState(dbCtx, events, 'closed', result.closedCanvas);
         }
         if (!result.ok) {
           const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
@@ -603,7 +603,7 @@ export function createRouter({
           limits,
         });
         if (result.scheduledClosed) {
-          events.emit(result.scheduledClosed.id, 'closed', { canvas: result.scheduledClosed });
+          tellState(dbCtx, events, 'closed', result.scheduledClosed);
         }
         if (!result.ok) {
           sendJson(req, res, result.status, { error: result.error, reason: result.reason });
