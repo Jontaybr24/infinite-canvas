@@ -212,6 +212,12 @@ function createStore(db) {
     sql('UPDATE canvases SET total_bytes = MAX(0, total_bytes + ?) WHERE id = (SELECT COALESCE(parent_id, id) FROM canvases WHERE id = ?)').run(bytes, canvasId);
   }
 
+  // The same for strangers' marks in a space, which its owner does not pay for (spaces.js)
+  const isGuest = (id) => sql('SELECT 1 FROM strokes_guest WHERE id = ?').get(id) !== undefined;
+  function countGuests(canvasId, bytes) {
+    if (bytes !== 0) sql('UPDATE spaces SET guest_bytes = MAX(0, guest_bytes + ?) WHERE home_id = (SELECT COALESCE(parent_id, id) FROM canvases WHERE id = ?)').run(Math.round(bytes), canvasId);
+  }
+
   // Makes marks ordinary rows again, with their old ids. For a transaction that is about to change them.
   function takeOut(ids) {
     let moved = 0;
@@ -229,6 +235,8 @@ function createStore(db) {
         moved++;
       }
       const share = Math.round(meta.bytes * found.length / meta.n);
+      const guests = found.filter((i) => isGuest(rows[i].id));
+      countGuests(meta.canvas_id, guests.reduce((sum, i) => sum + rows[i].bytes - share / found.length, 0));
       count(meta.canvas_id, found.reduce((sum, i) => sum + rows[i].bytes, -share));
       sql('UPDATE mark_blocks SET gone = ?, n = n - ?, bytes = bytes - ? WHERE id = ?').run(gone, found.length, share, meta.id);
       sql('DELETE FROM mark_blocks WHERE id = ? AND n <= 0').run(meta.id);
@@ -263,6 +271,7 @@ function createStore(db) {
     const sums = JSON.stringify(sumsOf(back));
     const bytes = data.length + who.length + sums.length + LINE_BYTES;
     count(canvasId, bytes - rows.reduce((sum, r) => sum + r.bytes, 0));
+    countGuests(canvasId, rows.filter((r) => isGuest(r.id)).reduce((sum, r) => sum + bytes / rows.length - r.bytes, 0));
     sql(`INSERT INTO mark_blocks (canvas_id, first_id, last_id, n, bytes, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, sums, data)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(canvasId, back[0].id, back[back.length - 1].id, back.length, bytes,
       low('minx'), high('maxx'), low('miny'), high('maxy'), low('q'), high('q'), low('created_at'), high('created_at'),

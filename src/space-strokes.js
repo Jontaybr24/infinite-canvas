@@ -2,9 +2,9 @@
 // their artist saw them (for Safe Mode and for grouping into drawings).
 
 import { decodePoints, inkCost } from '../public/shared/codec.js';
-import { ballInBody, middleAt, padIn3D, touchesBody } from '../public/shared/claims.js';
+import { middleAt, padIn3D } from '../public/shared/claims.js';
 import { parseSpaceKey } from '../public/shared/solids.js';
-import { bodyOf, frontFace, getShape } from '../public/shared/space-layout.js';
+import { getShape } from '../public/shared/space-layout.js';
 import {
   cleanView, placeInSpace, readDepths, spaceToPlane, viewBasis, viewDifference,
 } from '../public/shared/space-math.js';
@@ -85,17 +85,10 @@ function wishOf({ wish }, solid) {
   return wish && Math.hypot(...middleAt(solid, ...wish.at).map((v, i) => v - wish.center[i])) <= wish.within ? wish.at : null;
 }
 
-// Where a new mark is in the volume as its artist sees it, for claimsAround()
-export function seenByArtist(space, solid) {
-  const anchor = wishOf(space, solid);
-  return anchor && { anchor, faces: [frontFace(solid, viewBasis(space.view))] };
-}
-
-// `claims`: the claimed spaces it lies in; those have their own middle, when the page did not say where it belongs
-export function saveSpacePart(dbCtx, strokeId, sheetId, space, q, claims = []) {
+export function saveSpacePart(dbCtx, strokeId, sheetId, space, q) {
   const { view, center, radius } = space;
   const { solid } = parseSpaceKey(dbCtx.stmts.getCanvasById.get(sheetId).face);
-  const [ax, ay] = space.anchor ?? wishOf(space, solid) ?? (claims.length > 0 ? [claims[0].x, claims[0].y] : anchorFor(dbCtx, strokeId, sheetId, solid, space, q));
+  const [ax, ay] = space.anchor ?? wishOf(space, solid) ?? anchorFor(dbCtx, strokeId, sheetId, solid, space, q);
   dbCtx.stmts.insertSpaceStroke.run(strokeId, JSON.stringify(view), center[0], center[1], center[2], radius, ax, ay);
   space.view = withAnchor(view, { ax, ay });
   dbCtx.stmts.insertSpaceRt.run(
@@ -124,29 +117,9 @@ export function anchorOldMarks(dbCtx) {
 
 // The points of a saved 3D mark: [x, y, z, x, y, z, ...]
 export function spacePoints(row) {
-  const view = JSON.parse(row.view);
+  const view = typeof row.view === 'string' ? JSON.parse(row.view) : row.view;
   const pts = decodePoints(row.pts, row.ox, row.oy, row.q);
   return placeInSpace(pts, view, readDepths(view, row.q, pts.length)).xyz;
-}
-
-// Marks not erased yet that touch the body of a claim, one after the other. `wanted` leaves some out before the
-// slow part; `known` keeps what was decoded for the next place.
-export function* marksInBody(dbCtx, sheetId, claim, wanted = () => true, known = null) {
-  const mid = middleAt(claim.solid, claim.x, claim.y);
-  const far = claim.r * bodyOf(claim.solid).radius;
-  const rows = dbCtx.stmts.listSpaceInBox.iterate(sheetId, mid[0] - far, mid[0] + far, mid[1] - far, mid[1] + far, mid[2] - far, mid[2] + far);
-  for (const row of rows) {
-    if (!wanted(row)) continue;
-    const pad = padIn3D(row);
-    const where = ballInBody([row.cx, row.cy, row.cz], row.radius + pad - row.width, claim); // older ones have less in `radius`
-    if (where < 0) continue;
-    if (where === 0) {
-      const points = known?.get(row.id) ?? spacePoints(row);
-      if (known) known.set(row.id, points);
-      if (!touchesBody(points, pad, claim)) continue;
-    }
-    yield row;
-  }
 }
 
 // Rows of a 3D sheet get their `view`; rows of every other sheet are left alone.

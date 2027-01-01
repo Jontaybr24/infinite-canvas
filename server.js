@@ -17,6 +17,7 @@ import { scanSheets, startSafetyScan } from './src/safety-scan.js';
 import { publishReleaseNotes, seedInitialPostsIfNeeded } from './src/posts.js';
 import { createSealer } from './src/sealer.js';
 import { createReports } from './src/reports.js';
+import { spacesFor } from './src/spaces.js';
 import { createRouter } from './src/routes.js';
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -71,7 +72,16 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     backup: () => backupBefore(dbCtx.db, dbCtx.dbPath, 'pre-1.9', 'the packing of old marks'),
   });
   sealer.start();
+  // Spaces that were given back, once nobody can undo that any more
+  let purging = false;
+  const purger = setInterval(() => {
+    if (purging || closed) return;
+    purging = true;
+    spacesFor(dbCtx).purge(nowFn(), config.limits, () => closed).catch((err) => scanOptions.log(`Deleting a space failed: ${err.message}`)).finally(() => { purging = false; });
+  }, 60_000);
+  purger.unref();
 
+  let closed = false;
   const reports = createReports(dbCtx, events, config.limits);
 
   const handler = createRouter({
@@ -103,11 +113,11 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   }, 1000);
   if (typeof scheduler.unref === 'function') scheduler.unref();
 
-  let closed = false;
   function close() {
     if (closed) return Promise.resolve();
     closed = true;
     clearInterval(scheduler);
+    clearInterval(purger);
     lastScan.stop();
     sealer.stop();
     reports.stop();

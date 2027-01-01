@@ -27,7 +27,8 @@ import { SOLIDS, faceCount, parseSpaceKey } from '../public/shared/solids.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
-import { createClaimHandler } from './claim-routes.js';
+import { createSpaceHandler, createSpaceNews } from './space-routes.js';
+import { spacesFor } from './spaces.js';
 import { createFlagEvents } from './flag-events.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { cleanReport, createDrawingReports } from './drawing-reports.js';
@@ -131,7 +132,8 @@ export function createRouter({
   const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
   // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
   const outlineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 1 });
-  const moderation = createModerationApi({ dbCtx, safety: safetyMgr, reviews, drawingReports, flagEvents, events, nowFn, limits });
+  const spaceNews = createSpaceNews(dbCtx, events);
+  const moderation = createModerationApi({ dbCtx, safety: safetyMgr, reviews, drawingReports, flagEvents, events, spaceNews, nowFn, limits });
 
   const handleAdmin = createAdminHandler({
     dbCtx,
@@ -165,7 +167,7 @@ export function createRouter({
     maybeCheckSchedule,
   });
 
-  const handleClaims = createClaimHandler({ dbCtx, config, auth, events, nowFn });
+  const handleSpaces = createSpaceHandler({ dbCtx, config, auth, news: spaceNews, nowFn });
   const handleUser = createUserHandler({
     dbCtx,
     config,
@@ -200,7 +202,7 @@ export function createRouter({
         return;
       }
 
-      if (await handleClaims(req, res, pathname, url)) return;
+      if (await handleSpaces(req, res, pathname, url)) return;
       if (await handleUser(req, res, pathname)) {
         return;
       }
@@ -238,7 +240,8 @@ export function createRouter({
       if (m && method === 'GET') {
         maybeCheckSchedule();
         const row = getRootCanvasById(dbCtx, Number(m[1]));
-        if (!row) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
+        const space = row && row.space_id != null ? spacesFor(dbCtx).byHome(row.id) : null;
+        if (!row || (space && space.removedAt !== null)) { sendJson(req, res, 404, { error: space ? 'This space does not exist anymore.' : 'Canvas not found' }); return; }
         // The list of contributors takes seconds on a full canvas: start on it while people look around
         if (row.state === 'closed') contributorsAnswer(row.id, true).catch(() => {});
         const bounds = dbCtx.stmts.getCanvasTimeBounds.get(row.id, row.id);
@@ -246,6 +249,7 @@ export function createRouter({
         canvas.timeRange = bounds && bounds.minAt != null
           ? { minAt: bounds.minAt, maxAt: bounds.maxAt }
           : null;
+        if (space) canvas.space = spacesFor(dbCtx).inside(space, auth.getAccount(req, dbCtx, false)?.id ?? null);
         sendJson(req, res, 200, { canvas }, { 'Cache-Control': 'no-store' });
         return;
       }
@@ -569,6 +573,7 @@ export function createRouter({
           fillRatio: result.canvas.fillRatio,
         });
         flagEvents.emitFlags(sheetId, flagRes);
+        spaceNews.touched(result.rootId, nowFn());
         if (result.canvas.closingSoon) {
           events.emit(result.rootId, 'status', { canvas: result.canvas });
         }
@@ -611,6 +616,7 @@ export function createRouter({
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
         });
+        spaceNews.touched(result.rootId, nowFn());
         sendJson(req, res, 200, {
           ok: true,
           id: result.id,

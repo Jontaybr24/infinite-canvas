@@ -62,7 +62,6 @@ export function sendPacked(req, res, { raw, gz }) {
 }
 
 // What is on a canvas, all faces together: `state` changes when strokes are removed, restored, hidden or shown.
-export function canvasState(dbCtx, root) {
-  const sheets = [root, ...dbCtx.stmts.listChildSheets.all(root.id)];
+export function canvasState(dbCtx, root, sheets = [root, ...dbCtx.stmts.listChildSheets.all(root.id)]) {
   return { state: sheets.map((s) => `${s.id}@${s.rev}`).join(), size: sheets.reduce((n, s) => n + s.stroke_count, 0) };
 }

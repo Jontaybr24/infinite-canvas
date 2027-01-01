@@ -3,7 +3,6 @@
 import { SOLIDS, faceCount } from '../public/shared/solids.js';
 import { hashPassword } from './auth.js';
 import { getRootCanvasById } from './canvases.js';
-import { claimsFor } from './claims.js';
 import { isNameTaken } from './master-init.js';
 import { displayNameProblem, isReservedName } from './names.js';
 import { readJsonBody, resolveSafeFile, sendJson, serveStaticFile } from './http-utils.js';
@@ -127,7 +126,6 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       const nameProblem = displayNameProblem(nextName);
       if (nameProblem) { sendJson(req, res, 400, { error: nameProblem }); return true; }
       dbCtx.stmts.updateUserProfile.run(nextName, nextSign ? 1 : 0, user.id);
-      claimsFor(dbCtx).forget(); // they show the name
       const updated = auth.getUser(req, dbCtx);
       sendJson(req, res, 200, { user: updated }, { 'Cache-Control': 'no-store' });
       return true;

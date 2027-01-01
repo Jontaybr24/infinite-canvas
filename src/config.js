@@ -17,6 +17,8 @@ export const LIMITS = Object.freeze({
   TILE_MIN_EXTENT_PX: 0.5,
 
   DEFAULT_CANVAS_MAX_MB: 50,
+  SPACE_MAX_BYTES: 8 * 1024 * 1024, // one space,
+  SPACES_MAX_BYTES: 700 * 1024 * 1024, // and all spaces of a canvas
   STROKE_MAX_POINTS: 2000,
   STROKE_MAX_BYTES: 8 * 1024,
   STROKE_ROW_OVERHEAD_BYTES: 48,

@@ -5,6 +5,7 @@ import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
 import { viewToQuery } from '../public/shared/space-math.js';
 import { attachViews, splitByView } from './space-strokes.js';
 import { canvasState, createAnswers } from './answers.js';
+import { wholeCanvas } from './canvases.js';
 
 const MAX_CACHED_SHEETS = 64;
 const MAX_PREVIEW_STROKES = 36;
@@ -171,6 +172,7 @@ export function describeGroup(sheet, g, limits) {
   return {
     key: `${sheet.id}:${strokeIds[0]}:${reason}`,
     canvasId: sheet.id,
+    rootId: sheet.parent_id ?? sheet.id, // its canvas, or the home of its space
     face: faceKeyStr,
     solid: parsedFace ? parsedFace.solid : null,
     faceIndex: parsedFace ? parsedFace.face : 0,
@@ -238,7 +240,7 @@ export function createFlaggedScanner(dbCtx, limits) {
       throw err;
     }
 
-    const sheets = [root, ...dbCtx.stmts.listChildSheets.all(root.id)];
+    const sheets = wholeCanvas(dbCtx, root);
     const items = [];
     let hateCount = 0;
     let nsfwCount = 0;
@@ -274,7 +276,7 @@ export function createFlaggedScanner(dbCtx, limits) {
   async function answer(canvasId) {
     const root = dbCtx.stmts.getCanvasById.get(canvasId);
     if (!root || root.parent_id != null) return scanCanvas(canvasId); // says what is wrong
-    const { state, size } = canvasState(dbCtx, root);
+    const { state, size } = canvasState(dbCtx, root, wholeCanvas(dbCtx, root));
     return answers.get(root.id, `${state}/${size}/${root.title}`, 0, () => scanCanvas(root.id));
   }
 
