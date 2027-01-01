@@ -4,11 +4,12 @@ import { toBase64, validateAndDecodeStroke } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
 import { commitBudget, evaluateBudget, getBudgetSnapshot, refundBudgetInk } from './budget.js';
 import { checkScheduledClose, formatRootCanvas, resolveRootId } from './canvases.js';
-import { padIn3D, padOf } from '../public/shared/claims.js';
-import { claimsFor } from './claims.js';
+import { padOf } from '../public/shared/brushes/meta.js';
+import { inkLimits, noteDrawer } from './ink-pace.js';
+import { spacesFor } from './spaces.js';
 import { extractTileEchoes } from './echoes.js';
 import { flagCodeFromRow } from './safety.js';
-import { attachViews, readSpacePart, saveSpacePart, seenByArtist } from './space-strokes.js';
+import { attachViews, readSpacePart, saveSpacePart } from './space-strokes.js';
 
 export const MAX_CHILD_SHEETS_PER_ROOT = 56; // 50 faces and the 3D space of six shapes
 export const MAX_DIVE_ID = 2 ** 31 - 1;
@@ -47,7 +48,7 @@ export function formatPublicStroke(row) {
 }
 
 // Writes a checked stroke into a sheet, in the middle of a transaction. The people in `who` must be known already.
-export function saveStroke(dbCtx, sheetId, who, parsed, { space, dive, at, claims = [] }) {
+export function saveStroke(dbCtx, sheetId, who, parsed, { space, dive, at }) {
   const { stmts } = dbCtx;
   const id = Number(stmts.insertStrokeWithAuthor.run(
     sheetId, who.sessionId, who.ipKey, who.painterKey, who.userId ?? null, who.authorName ?? null,
@@ -55,7 +56,7 @@ export function saveStroke(dbCtx, sheetId, who, parsed, { space, dive, at, claim
     parsed.ox, parsed.oy, parsed.q, parsed.ptsBytes, parsed.extent, parsed.bytes, parsed.ink, at,
   ).lastInsertRowid);
   stmts.insertStrokeRt.run(id, parsed.minx, parsed.maxx, parsed.miny, parsed.maxy, sheetId);
-  if (space) saveSpacePart(dbCtx, id, sheetId, space, parsed.q, claims);
+  if (space) saveSpacePart(dbCtx, id, sheetId, space, parsed.q);
   if (dive !== null) stmts.insertDive.run(id, sheetId, dive);
   return id;
 }
@@ -70,7 +71,7 @@ export function addStroke(dbCtx, opts) {
   if (!isMaster && rateLimiter) {
     const rate = rateLimiter.consume(sessionId, ipKey, nowMs);
     if (!rate.ok) {
-      const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, limits);
+      const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, inkLimits(dbCtx, limits, nowMs));
       return { ok: false, status: 429, reason: 'rate', retryAfter: rate.retryAfter, me };
     }
   }
@@ -144,17 +145,22 @@ export function addStroke(dbCtx, opts) {
       };
     }
 
-    const claims = claimsFor(dbCtx).touchedBy(root.id, faceKeyStr, space
-      ? { xyz: space.xyz, pad: padIn3D(parsed), seen: seenByArtist(space, parseSpaceKey(faceKeyStr).solid) }
-      : { points: parsed.points, pad: padOf(parsed), box: parsed });
-    const closedClaim = claims.find((c) => !claimsFor(dbCtx).isMember(c, userId));
-    if (closedClaim) {
-      const error = closedClaim.owner ? `This is ${closedClaim.owner}'s space. Only people they invite can draw here.` : 'Nobody can draw in this space.';
-      return { ok: false, status: 403, reason: 'claimed', error, scheduledClosed };
+    const spaces = spacesFor(dbCtx);
+    const within = root.space_id != null ? spaces.byHome(root.id) : null;
+    const may = spaces.access(within, userId);
+    if (!may.draw && !isMaster) {
+      if (within.removedAt !== null) return { ok: false, status: 409, reason: 'closed', error: 'This space does not exist anymore.', scheduledClosed };
+      const error = within.owner ? `This is ${within.owner}'s space. Only people they invite can draw here.` : 'Nobody can draw in this space.';
+      return { ok: false, status: 403, reason: 'private', error, scheduledClosed };
+    }
+    if (!space) {
+      const at = faceKeyStr ? parseFaceKey(faceKeyStr) : { solid: 'flat', face: 0 };
+      const crossed = spaces.crossedBy(root.id, at.solid, at.face, { points: parsed.points, pad: padOf(parsed), q: parsed.q, box: parsed });
+      if (crossed) return { ok: false, status: 403, reason: 'space', error: `${spaces.nameOf(crossed)} is here. Go into it to draw there.`, scheduledClosed };
     }
 
     let budgetPlan = null;
-    if (!isMaster) {
+    if (!isMaster && may.pays === 'shared') {
       const evalRes = evaluateBudget(
         dbCtx,
         sessionId,
@@ -162,10 +168,10 @@ export function addStroke(dbCtx, opts) {
         parsed.ink,
         parsed.bytes,
         nowMs,
-        limits,
+        inkLimits(dbCtx, limits, nowMs),
       );
       if (!evalRes.ok) {
-        const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, false, limits);
+        const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, false, inkLimits(dbCtx, limits, nowMs));
         return {
           ok: false,
           status: 429,
@@ -178,21 +184,22 @@ export function addStroke(dbCtx, opts) {
       budgetPlan = evalRes;
     }
 
-    const curTotalBytes = root.total_bytes != null ? root.total_bytes : root.bytes;
-    if (curTotalBytes + parsed.bytes > root.max_bytes) {
-      let fullClosed = null;
-      if (root.state === 'open') {
-        dbCtx.stmts.closeCanvas.run(nowMs, 'full', root.id, root.id);
-        fullClosed = formatRootCanvas(dbCtx, dbCtx.stmts.getCanvasById.get(root.id), nowMs, limits);
+    const mainId = within ? within.mainId : root.id;
+    if (within && may.pays === 'space') {
+      if (root.total_bytes - within.guestBytes + parsed.bytes > root.max_bytes || parsed.bytes > spaces.room.of(mainId, within.ownerId, limits, nowMs).left) {
+        return { ok: false, status: 409, reason: 'space_full', error: 'This space is full. Erase something to make room.', scheduledClosed };
       }
-      return {
-        ok: false,
-        status: 409,
-        reason: 'full',
-        error: 'Canvas is full',
-        closedCanvas: fullClosed,
-        scheduledClosed,
-      };
+    } else {
+      const main = within ? dbCtx.stmts.getCanvasById.get(mainId) : root;
+      if (main.total_bytes + spaces.used(mainId).guests + parsed.bytes > main.max_bytes) {
+        if (within) return { ok: false, status: 409, reason: 'space_full', error: 'There is no more room for guests here.', scheduledClosed };
+        let fullClosed = null;
+        if (root.state === 'open') {
+          dbCtx.stmts.closeCanvas.run(nowMs, 'full', root.id, root.id);
+          fullClosed = formatRootCanvas(dbCtx, dbCtx.stmts.getCanvasById.get(root.id), nowMs, limits);
+        }
+        return { ok: false, status: 409, reason: 'full', error: 'Canvas is full', closedCanvas: fullClosed, scheduledClosed };
+      }
     }
 
     let sheet = root;
@@ -224,14 +231,18 @@ export function addStroke(dbCtx, opts) {
 
     dbCtx.stmts.addPeople.run(sessionId, ipKey, painterKey || sessionId);
     const who = { sessionId, ipKey, painterKey: painterKey || sessionId, userId, authorName };
-    const strokeId = saveStroke(dbCtx, sheet.id, who, parsed, { space, dive, at: nowMs, claims });
+    const strokeId = saveStroke(dbCtx, sheet.id, who, parsed, { space, dive, at: nowMs });
+    if (within && may.pays === 'shared') spaces.noteGuestMark(within, strokeId, parsed.bytes);
+    if (budgetPlan) noteDrawer(dbCtx, ipKey, nowMs);
+    spaces.unlocks.note(sheet, userId, parsed.ink);
+    const unlocked = userId !== null && !isMaster ? spaces.unlocks.open(mainId, userId, limits, nowMs) : [];
     dbCtx.stmts.addCanvasBytes.run(parsed.bytes, sheet.id);
     dbCtx.stmts.addRootTotals.run(parsed.bytes, 1, root.id);
 
     const updatedSheetRow = dbCtx.stmts.getCanvasById.get(sheet.id);
     const updatedRootRow = dbCtx.stmts.getCanvasById.get(root.id);
     const updatedCanvas = formatRootCanvas(dbCtx, updatedRootRow, nowMs, limits);
-    const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, limits);
+    const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, inkLimits(dbCtx, limits, nowMs));
 
     return {
       ok: true,
@@ -260,6 +271,7 @@ export function addStroke(dbCtx, opts) {
       bbox: { minx: parsed.minx, maxx: parsed.maxx, miny: parsed.miny, maxy: parsed.maxy },
       canvas: updatedCanvas,
       me,
+      unlocked,
       scheduledClosed,
     };
   });
@@ -332,8 +344,10 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, ipKey, userId = null, isMast
     const rootId = sheet && sheet.parent_id != null ? sheet.parent_id : row.canvas_id;
     const isOwn = who.session === sessionId;
     const inTime = nowMs - row.created_at <= limits.UNDO_WINDOW_MS;
-    // In a claimed space its people erase everything, however old it is
-    if (!(isOwn && inTime) && !claimsFor(dbCtx).touchedByRow(rootId, sheet.face, row).some((c) => claimsFor(dbCtx).isMember(c, userId))) {
+    // With an account: all of one's own marks, however old. In a space its people erase everything.
+    const isTheirs = userId != null && row.user_id === userId;
+    const spaces = spacesFor(dbCtx);
+    if (!(isOwn && inTime) && !isTheirs && !spaces.access(spaces.byHome(rootId), userId).eraseAll) {
       return { ok: false, status: 403, error: isOwn ? 'Undo window expired' : 'Not your stroke', scheduledClosed };
     }
     const root = dbCtx.stmts.getCanvasById.get(rootId);
@@ -346,11 +360,13 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, ipKey, userId = null, isMast
     }
     dbCtx.stmts.subCanvasBytes.run(row.bytes, 1, sheet.id);
     dbCtx.stmts.subRootTotals.run(row.bytes, 1, rootId);
-    if (isOwn && inTime) refundBudgetInk(dbCtx, sessionId, who.ip, row.ink, nowMs, limits);
+    spaces.unlocks.note(sheet, row.user_id, -row.ink);
+    const paid = Boolean(root.space_id == null || spaces.countAgain(rootId, row.id, -row.bytes));
+    if (isOwn && inTime && paid) refundBudgetInk(dbCtx, sessionId, who.ip, row.ink, nowMs, inkLimits(dbCtx, limits, nowMs));
     const updatedSheet = dbCtx.stmts.getCanvasById.get(sheet.id);
     const updatedRoot = dbCtx.stmts.getCanvasById.get(rootId);
     const updatedCanvas = formatRootCanvas(dbCtx, updatedRoot, nowMs, limits);
-    const me = getBudgetSnapshot(dbCtx, sessionId, isOwn ? who.ip : ipKey ?? who.ip, nowMs, isMaster, limits);
+    const me = getBudgetSnapshot(dbCtx, sessionId, isOwn ? who.ip : ipKey ?? who.ip, nowMs, isMaster, inkLimits(dbCtx, limits, nowMs));
     return {
       ok: true,
       id: row.id,
@@ -374,6 +390,15 @@ export function undoStroke(dbCtx, opts) {
     dbCtx.spatial.onRemoveStrokes(res.canvasId, [res.id], [res.bbox], res.sheetMeta);
   }
   return res;
+}
+
+// Those of `ids` that were drawn with this account. Says nothing about anybody else's.
+export function ownStrokeIds(dbCtx, ids, userId) {
+  if (userId == null) return [];
+  return ids.filter((id) => {
+    const row = dbCtx.stmts.getStrokeWithBbox.get(id);
+    return Boolean(row && row.removed_at == null && row.user_id === userId);
+  });
 }
 
 function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
@@ -406,6 +431,8 @@ function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {
     for (const row of targets) {
       const chg = dbCtx.stmts.markStrokeRemoved.run(nowMs, 'master', row.id);
       if (chg.changes > 0) {
+        spacesFor(dbCtx).countAgain(resolveRootId(dbCtx, row.canvas_id), row.id, -row.bytes);
+        spacesFor(dbCtx).unlocks.note(dbCtx.stmts.getCanvasById.get(row.canvas_id), row.user_id, -row.ink);
         removed.push({
           id: row.id,
           canvasId: row.canvas_id,
@@ -484,6 +511,8 @@ function restoreStrokesTx(dbCtx, { ids, nowMs, limits }) {
       const chg = dbCtx.stmts.markStrokeRestored.run(id);
       if (chg.changes > 0) attachViews(dbCtx, [row], dbCtx.stmts.getCanvasById.get(row.canvas_id).face);
       if (chg.changes > 0) {
+        spacesFor(dbCtx).countAgain(resolveRootId(dbCtx, row.canvas_id), row.id, row.bytes);
+        spacesFor(dbCtx).unlocks.note(dbCtx.stmts.getCanvasById.get(row.canvas_id), row.user_id, row.ink);
         restored.push({
           canvasId: row.canvas_id,
           q: row.q,

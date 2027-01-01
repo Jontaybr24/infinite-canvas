@@ -17,6 +17,12 @@ export const LIMITS = Object.freeze({
   TILE_MIN_EXTENT_PX: 0.5,
 
   DEFAULT_CANVAS_MAX_MB: 50,
+  SPACES_MAX_BYTES: 700 * 1024 * 1024, // all spaces of a canvas,
+  SPACE_MAX_BYTES: 50 * 1024 * 1024, // those of one person at most,
+  SPACE_SURE_BYTES: 2 * 1024 * 1024, // and in any case (src/space-room.js)
+  SPACE_QUIET_MS: 90 * 24 * 60 * 60 * 1000, // after so long without a visit the unused part of it is lent out
+  UNLOCK_FACE_INK: 500_000, // price of a shape for each of its faces, twice that while one's spaces are empty
+  FACE_USED_INK: 20_000, // from here on a face counts as used
   STROKE_MAX_POINTS: 2000,
   STROKE_MAX_BYTES: 8 * 1024,
   STROKE_ROW_OVERHEAD_BYTES: 48,
@@ -32,6 +38,12 @@ export const LIMITS = Object.freeze({
   INK_REFILL_PER_SEC: 1_500_000 / 3600,
   INK_BASE_COST: 200,
 
+  PACE_ALL_INK: 15_000_000, // ink per hour for everybody together (src/ink-pace.js),
+  PACE_MIN_INK: 300_000, // and what one person gets of it
+  PACE_MAX_INK: 3_000_000,
+  PACE_HOURS: 7 * 24,
+  PACE_LEAST_HOURS: 24, // hours with drawings before that starts
+
   SESSION_DAY_STROKES: 600,
   SESSION_DAY_BYTES: 300 * 1024,
   IP_MULTIPLIER: 3,
@@ -41,8 +53,11 @@ export const LIMITS = Object.freeze({
   BODY_MAX_BYTES: 16 * 1024,
   ADMIN_BODY_MAX_BYTES: 512 * 1024,
 
-  REPORTS_PER_HOUR: 10, // "Report a Drawing": per visitor; one network gets IP_MULTIPLIER times as many
-  REPORT_MAX_OPEN: 20, // waiting reports of one visitor
+  REPORTS_PER_HOUR: 20, // "Report a Drawing": per visitor; one network gets IP_MULTIPLIER times as many
+  REPORT_MAX_OPEN: 40, // waiting reports of one visitor
+  REPORT_DOUBT_AFTER: 5, // dismissed reports before somebody is heard less (report-trust.js)
+  REPORTS_IN_DOUBT_PER_DAY: 2,
+  REPORT_ALARMS_PER_HOUR: 3, // notifications that one visitor can set off
 
   SSE_MAX_PER_IP: 10,
   SSE_MAX_TOTAL: 2000,
@@ -53,7 +68,8 @@ export const LIMITS = Object.freeze({
   CLOSING_SOON_RATIO: 0.9,
   CLOSING_SOON_MS: 24 * 60 * 60 * 1000,
 
-  MASTER_COOKIE_MS: 12 * 60 * 60 * 1000,
+  SIGN_IN_MS: 30 * 24 * 60 * 60 * 1000, // signed in until this long after the last visit
+  SIGN_IN_RENEW_MS: 24 * 60 * 60 * 1000,
   LOGIN_MAX_TRIES: 5,
   LOGIN_WINDOW_MS: 15 * 60 * 1000,
   TITLE_MAX_LEN: 120,

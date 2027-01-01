@@ -23,8 +23,11 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
   (`volume-look.js`). Each wall is a plane that goes on past its edges and fades out. Smaller drawings lie nested towards the middle, bigger ones
   further out. Zooming moves only the drawings, never the frame of the volume: they grow from the middle, dissolve on the walls in front
   once they are too big, and stay large on the walls at the back.
+- **A shape for every whole Z. (v1.10)** At Z = n the shape of n is as big as the volume; it grows with the drawings until the person has passed
+  through it (`zoom-shapes.js`). Free and Fly always show them. The Guides button shows them on a flat face too; there the front of each shape has its
+  true size on the canvas, and only its depth is in perspective.
 - **Fly. (v1.8)** The corner switch is `Face | Free | Fly`. Fly is the picture of Free with the eye somewhere else (`volume-fly.js`), so going over
-  to it moves nothing. A drag looks around with a level horizon, W A S D or the arrows fly, E and Q go up and down, Shift is faster, the wheel flies
+  to it moves nothing. A drag looks around without any limit (no level horizon since v1.10), W A S D or the arrows fly, E and Q go up and down, Shift is faster, the wheel flies
   forward and back; two fingers move, a pinch flies. F lands on the nearest face (the one the bar names), 0 goes back in front of the volume, the
   small shape turns the volume where it is seen. With the 3D brush on a drag paints, the right button looks, and Shift and Ctrl belong to the brush;
   nobody flies in the middle of a line. A free hand line is as deep as the middle of the volume, or at arm's length once that is closer. Reduced
@@ -38,9 +41,12 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
 - **3D marks on faces.** Every flat face shows the marks in the air as seen from that face's side (`src/face-cast.js`), so the opposite
   face shows them mirrored. They are pictures of the mark: the eraser and moderators work on the real one.
   Far from 0, 0 a mark belongs to an X, Y of its own (`ax`, `ay`, shared with its neighbors), and every face shows it around there, as the volume does.
-- **Claimed spaces.** The same part of every face of one shape and the body between them (`public/shared/claims.js`), so the walls close to a
-  body of their own in Free. Sizes 64 to 1024 (inner radius); 1440 around 0, 0 stay free for everybody; one per account and canvas, so everybody
-  gets the same share. A place with marks of others cannot be claimed, because the owner may erase everything in it.
+- **Spaces. (v2.0, instead of claimed spaces)** A space is a small shape with canvases of its own that lies on a face, or inside another
+  space (at most 5 deep). `z` (0 to 12) is the zoom at which its front face is 256 px wide; inside, that face reaches `FACE_UNIT` to each side
+  of 0, 0, so zooming in on it goes through without a jump (`goInside`, `goOutside` in `public/shared/spaces.js`). It keeps a circle around
+  itself free; marks made more than 3 zoom steps further out are background and do not count. On the big canvas the middle (1440) stays free.
+  From outside one sees its front face, in the volume on the wall. Only the owner and the people they invite draw there; a public one is open
+  to everybody, who pay with ink. All members may place spaces in it.
 - One face unit (the inner radius of a face) is 720 canvas pixels (`FACE_UNIT` in `space-layout.js`).
 - Never more than `MAX_LAYER_GAP` zoom steps of tiles are asked for at once, or a far jump freezes the page.
 

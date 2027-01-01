@@ -35,12 +35,12 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
-export function createVolumeView({ stageEl, camera, renderer, solidState, layers, dives, getFilter, claims = null, onChange, onLeave, onLand, onTurn = null, onMove = null, onPastEnd = null, painter = () => null }) {
+export function createVolumeView({ stageEl, camera, renderer, solidState, layers, dives, getFilter, spaces = null, onChange, onLeave, onLand, onTurn = null, onMove = null, onPastEnd = null, painter = () => null }) {
   const isHidden = (item) => {
     const { hideFlagged, maxTimeMs } = getFilter();
     return (hideFlagged && item.f > 0) || (maxTimeMs != null && item.t != null && item.t > maxTimeMs);
   };
-  const scene = createVolumeScene({ dives, isHidden, claims, painter });
+  const scene = createVolumeScene({ dives, isHidden, spaces, painter });
   const ends = createFlatEnds({ stageEl, renderer, camera });
 
   let on = false;
@@ -118,8 +118,6 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function findMiddle(strokes) {
     const { vw, vh } = renderer.size;
     const min = Math.min(vw, vh);
-    const claimed = claims && claims.middle(solidState.solid, camera, vw, vh);
-    if (claimed) return claimed;
     const k = zoom();
     const items = strokes.filter((s) => s._bbox && !isHidden(s)).map((s) => ({
       z: -3 - Math.log2(s.q),
@@ -174,7 +172,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     if (flight && flight.landing) { flight.next = air ? 'fly' : 'free'; return; }
     const changed = flies !== air;
     flies = air && Boolean(painter());
-    if (flies && !fly) { fly = createFly({ name, face, q }); if (fresh || flight) fly.loose = 0; }
+    if (flies && !fly) { fly = createFly({ q }); if (fresh || flight) fly.loose = 0; }
     if (fresh || open < 1) travel({ q: tilted(name, face), open: 1 }, OPEN_MS);
     else if (changed && !flies && fly) travel({ open: 1 }, OPEN_MS);
     else if (changed) { aim(); moved(); onChange(); }
@@ -255,7 +253,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function spin(axis, angle) {
     const before = q;
     q = quatNorm(quatMul(quatAxisAngle(...axis, angle), q));
-    if (fly) fly.orbit(before, q, face);
+    if (fly) fly.orbit(before, q);
   }
   // Fly: a drag by pixels of the screen looks around, and a step goes right, down and ahead, 1 = the way to the middle in Free
   function lookAround(dx, dy) {
@@ -371,7 +369,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         flight = null;
         movedAt = now;
         if (landing) return { next };
-        if (flies) fly.seat(q, face); else fly = null;
+        if (flies) fly.seat(q); else fly = null;
         aim();
         onChange();
       }
@@ -425,7 +423,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     if (!eye || !painter()) return;
     flies = true;
     frameFace = linked;
-    fly = createFly({ name, face, q, eye });
+    fly = createFly({ q, eye });
     face = nearestFace(name, fly.eye, quatToMat(q));
   }
   function settleAt(x, y, z) {
@@ -510,11 +508,11 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     hold() { inertia = zoomGoal = null; if (fly) fly.stop(); }, // stands still while somebody paints
     touch: redraw,
     forgetCard: scene.forget,
-    zoom(factor, sx, sy, instant = false) {
+    zoom(factor, sx, sy, instant = false, isNew = false) {
       if (!on || flight) return;
       const from = zoomGoal ? zoomGoal.z : camera.z;
       const z = from + Math.log2(factor);
-      if (!flies && factor < 1 && camera.z <= Z_MIN + 0.003 && onPastEnd) { onPastEnd(factor); return; }
+      if (!flies && factor < 1 && camera.z <= Z_MIN + 0.003 && onPastEnd) { onPastEnd(factor, isNew); return isNew; }
       if (instant) { zoomGoal = null; zoomTo(clamp(z, Z_MIN, Z_MAX), sx, sy); } else { zoomGoal = { z: clamp(z, Z_MIN, Z_MAX), sx, sy }; moved(); }
     },
     // Looks at a drawing in the air the way its artist did.

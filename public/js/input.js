@@ -1,6 +1,8 @@
 // Pointer, touch, trackpad, mouse wheel, and keyboard input handling.
 
+import { keepTurns } from '../shared/keep-turns.js';
 import { encodePoints, simplifyPoints, toBase64 } from '../shared/codec.js';
+import { keepPinch } from './own-pinch.js';
 import { leanMark } from '../shared/lean.js';
 import { brushCursorDiameter } from './brush-cursor.js';
 import { ZOOM_MIN } from './camera.js';
@@ -25,7 +27,7 @@ export function shouldSliceZStroke(startZoom, curZoom, elapsedMs, stepOctaves = 
 
 export function fitPointsToByteBudget(pts, ox, oy, q, baseTol, maxPoints = MAX_POINTS, maxBytes = MAX_STROKE_BYTES) {
   let tol = Math.max(1e-7, baseTol);
-  let simplified = simplifyPoints(pts, tol);
+  let simplified = keepTurns(pts, simplifyPoints(pts, tol), tol);
   if (simplified.length > maxPoints) simplified = simplified.slice(0, maxPoints);
   let bytes = encodePoints(simplified, ox, oy, q);
 
@@ -69,13 +71,16 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let readOnly = Boolean(opts.readOnly);
 
   const pointers = new Map(); // pointerId -> { x, y, type }
-  let mode = 'idle'; // 'idle' | 'draw' | 'erase' | 'pick' | 'pan' | 'pinch'
+  let mode = 'idle'; // 'idle' | 'draw' | 'erase' | 'pick' | 'pan' | 'pinch' | 'spin'
   let drawPointerId = null;
   let erasePointerId = null;
   let pickPointerId = null;
   let panLast = null;
   let pinchState = null;
   let refused = null; // a finger that came down where the person may not draw; it may still become a pinch
+  let tap = null; // a short press that has not moved the canvas
+  let held = null; // the space that is being turned
+  let overSpace = false; // the mouse is over one that can be
 
   let activePoints = null;
   let activeMeta = null;
@@ -107,8 +112,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
       canvasEl.style.cursor = opts.liftedCursor ? opts.liftedCursor() : 'grab';
       return;
     }
-    if (mode === 'pan' || mode === 'pinch') {
+    if (mode === 'pan' || mode === 'pinch' || mode === 'spin') {
       canvasEl.style.cursor = 'grabbing';
+    } else if (overSpace) {
+      canvasEl.style.cursor = 'pointer';
     } else if (canPickNow()) {
       canvasEl.style.cursor = 'crosshair';
     } else if (canEraseNow()) {
@@ -239,7 +246,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
   // Zooming out further than the canvas goes leaves it, after a warning. Never in the middle of a stroke.
   function leftByZoomingOut(factor) {
     if (!opts.onZoomOutPastEnd || factor >= 1 || mode === 'draw' || camera.zoom > ZOOM_MIN * 1.002) return false;
-    opts.onZoomOutPastEnd(factor); // only warns at first, so everything else goes on
+    opts.onZoomOutPastEnd(factor, Boolean(pinchState?.isNew)); // only warns at first, so everything else goes on
+    if (pinchState) pinchState.isNew = false;
     return isLiftedNow();
   }
 
@@ -247,6 +255,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
     const [p1, p2] = Array.from(pointers.values());
     pinchState = { cx: (p1.x + p2.x) * 0.5, cy: (p1.y + p2.y) * 0.5, dist: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)) };
   }
+
+  const worldAt = (sx, sy) => { const w = camera.screenToWorld(sx, sy, renderer.size.vw, renderer.size.vh); return [w.x, w.y]; };
+  const mayGrab = () => Boolean(opts.grab) && !spaceHeld && !canPickNow() && !canEraseNow();
+  function letGo() { if (held) held.end(); held = null; }
 
   function onPointerDown(e) {
     if (isLiftedNow()) return;
@@ -256,6 +268,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (e.button === 2) {
       // right-button pan
     }
+    // The first finger: others that are still noted here left without a word, as when Safari showed its tabs
+    if (e.isPrimary && e.pointerType === 'touch') for (const id of [...pointers.keys()]) onPointerCancel({ pointerId: id });
     canvasEl.setPointerCapture(e.pointerId);
     const rect = canvasEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -264,7 +278,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
     // Second touch finger cancels started stroke, erase, or pick and enters pinch/pan
     if (pointers.size >= 2) {
-      refused = null;
+      refused = tap = null;
+      letGo();
       if (mode === 'draw') cancelActiveStroke();
       if (mode === 'erase') {
         erasePointerId = null;
@@ -276,6 +291,17 @@ export function createInput(canvasEl, camera, renderer, opts) {
       }
       mode = 'pinch';
       startPinch();
+      pinchState.isNew = true;
+      updateCursor();
+      return;
+    }
+
+    held = e.button === 0 && mayGrab() ? opts.grab(...worldAt(sx, sy)) : null;
+    if (held) {
+      mode = 'spin';
+      panLast = { x: sx, y: sy };
+      tap = { x: sx, y: sy, at: Infinity }; // however long it takes
+      if (opts.onDrawHover) opts.onDrawHover(null, null);
       updateCursor();
       return;
     }
@@ -284,6 +310,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (wantPan) {
       mode = 'pan';
       panLast = { x: sx, y: sy };
+      tap = e.button === 0 ? { x: sx, y: sy, at: performance.now() } : null;
       if (opts.onDrawHover) opts.onDrawHover(null, null);
       updateCursor();
       return;
@@ -364,18 +391,33 @@ export function createInput(canvasEl, camera, renderer, opts) {
       camera.panByScreen(cx - pinchState.cx, cy - pinchState.cy);
       if (leftByZoomingOut(dist / pinchState.dist)) return;
       camera.zoomAtScreen(dist / pinchState.dist, cx, cy, vw, vh);
-      pinchState = { cx, cy, dist };
+      pinchState = { cx, cy, dist, isNew: pinchState.isNew };
       renderer.scheduleDraw(true);
       if (opts.onCameraChange) opts.onCameraChange();
       return;
     }
 
     if (mode === 'pan' && panLast) {
+      if (tap && Math.hypot(sx - tap.x, sy - tap.y) > (e.pointerType === 'touch' ? 9 : 4)) tap = null;
       camera.panByScreen(sx - panLast.x, sy - panLast.y);
       panLast = { x: sx, y: sy };
       renderer.scheduleDraw(true);
       if (opts.onCameraChange) opts.onCameraChange();
       return;
+    }
+
+    if (mode === 'spin' && held) {
+      if (tap && Math.hypot(sx - tap.x, sy - tap.y) <= (e.pointerType === 'touch' ? 9 : 4)) return;
+      tap = null;
+      held.move(sx - panLast.x, sy - panLast.y);
+      panLast = { x: sx, y: sy };
+      return;
+    }
+
+    if (mode === 'idle' && opts.grab) {
+      const over = e.pointerType !== 'touch' && mayGrab() && opts.canGrab(...worldAt(sx, sy));
+      if (over !== overSpace) { overSpace = over; updateCursor(); }
+      if (over) { if (opts.onDrawHover) opts.onDrawHover(null, null); return; }
     }
 
     if (mode === 'pick' && e.pointerId === pickPointerId) {
@@ -463,9 +505,16 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pinchState = null;
     } else if (mode === 'pinch') {
       startPinch(); // of three fingers another two may be left
-    } else if (mode === 'pan' && pointers.size === 0) {
+    } else if ((mode === 'pan' || mode === 'spin') && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
+      letGo();
+      if (tap && opts.onTap && performance.now() - tap.at < 500 && !isLiftedNow()) {
+        const { vw, vh } = renderer.size;
+        const w = camera.screenToWorld(tap.x, tap.y, vw, vh);
+        opts.onTap(w.x, w.y);
+      }
+      tap = null;
     }
     updateCursor();
   }
@@ -489,9 +538,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pinchState = null;
     } else if (mode === 'pinch') {
       startPinch(); // of three fingers another two may be left
-    } else if (mode === 'pan' && pointers.size === 0) {
+    } else if ((mode === 'pan' || mode === 'spin') && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
+      letGo();
     }
     updateCursor();
   }
@@ -683,6 +733,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   canvasEl.addEventListener('pointermove', onPointerMove);
   canvasEl.addEventListener('pointerup', onPointerUp);
   canvasEl.addEventListener('pointercancel', onPointerCancel);
+  const letPinchGo = keepPinch(canvasEl);
   canvasEl.addEventListener('pointerleave', onPointerLeave);
   canvasEl.addEventListener('wheel', onWheel, { passive: false });
   canvasEl.addEventListener('contextmenu', onContextMenu);
@@ -737,6 +788,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       canvasEl.removeEventListener('pointermove', onPointerMove);
       canvasEl.removeEventListener('pointerup', onPointerUp);
       canvasEl.removeEventListener('pointercancel', onPointerCancel);
+      letPinchGo();
       canvasEl.removeEventListener('pointerleave', onPointerLeave);
       canvasEl.removeEventListener('wheel', onWheel);
       canvasEl.removeEventListener('contextmenu', onContextMenu);

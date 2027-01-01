@@ -42,7 +42,7 @@ Infinite Canvas ships with a Web App Manifest (`/manifest.webmanifest`), PNG app
 |---|---|---|
 | `MASTER_PASSWORD` | *(empty)* | Password for `/admin`. While empty, every `/admin` route returns `404`. Refuses `devpass` when `NODE_ENV=production`. |
 | `PORT` | `3000` | HTTP listen port (`8080` in Docker). |
-| `DATA_DIR` | `./data` | Directory for `canvas.db` and the signing key `secret.key`. |
+| `DATA_DIR` | `./data` | Directory for `canvas.db`, the signing key `secret.key` and the key for notifications `push.key`. |
 | `CANVAS_MAX_MB` | `50` | Maximum live stroke data per canvas in MB before it closes automatically. |
 | `TRUST_PROXY` | `0` | Set to `1` only behind your own reverse proxy so the last `X-Forwarded-For` entry and `X-Forwarded-Proto` are trusted. |
 | `NODE_ENV` | `development` | Set to `production` in production deployments. |
@@ -97,11 +97,13 @@ Or in Docker:
 docker exec infinite-canvas node scripts/backup.js
 ```
 
-The first start of v1.0 on an older database makes it smaller and saves a copy first as `data/backups/pre-1.0-<time>-canvas.db`. It needs free disk space of about three times the database, once. To go back to an older version, put that copy back as `canvas.db`.
+The first start of v1.0 on an older database makes it smaller and saves a copy first as `data/backups/pre-1.0-<time>-canvas.db`. It needs free disk space of about three times the database, once. The first start of v2.0 also saves a copy, as `pre-2.0-<time>-canvas.db`, and so does the first start of v2.1 (`pre-2.1-…`). To go back to an older version, put that copy back as `canvas.db`.
 
 Since v1.9 old marks are packed in the background, which makes the database about five times smaller. The first start saves a copy first as `data/backups/pre-1.9-<time>-canvas.db` and then packs for a few minutes while the site runs. Older versions cannot read packed marks: to go back, put that copy back.
 
 Of the copies the server makes itself (`pre-…`) the newest three are kept. Copies made with the script are never deleted; remove old ones when you no longer need them.
+
+Notifications about reports (menu, "Notify me about reports") need https. On iPhones and iPads the site has to be on the Home Screen. The server sends them to the push service of the browser (Google, Apple, Mozilla or Microsoft), which cannot read them.
 
 Keep `data/secret.key` alongside backups if you want existing visitor sessions and IP rate-limit hashes to stay consistent across restores.
 

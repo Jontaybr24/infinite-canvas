@@ -42,3 +42,7 @@ export const BRUSH_META = Object.freeze([
 export const BRUSH_META_MAP = Object.freeze(
   Object.fromEntries(BRUSH_META.map((b) => [b.id, b]))
 );
+
+// How far the paint of a line reaches to each side; in 3D never less than its width
+export const padOf = ({ brush, width }) => width * (BRUSH_META_MAP[brush]?.reach ?? 0.8);
+export const padIn3D = (mark) => Math.max(mark.width, padOf(mark));

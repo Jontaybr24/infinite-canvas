@@ -47,6 +47,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
     if (!view.isOn || e.target !== stageEl) return;
     e.preventDefault();
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    if (e.isPrimary && e.pointerType === 'touch') for (const id of [...pts.keys()]) onUp({ pointerId: id, type: 'pointercancel' }); // they left without a word
     try { stageEl.setPointerCapture(e.pointerId); } catch { /* already gone */ }
     const { sx, sy } = local(e);
     pts.set(e.pointerId, { x: sx, y: sy });
@@ -57,6 +58,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
       if (drag && drag.kind === 'paint') getBrush().cancel();
       drag = null;
       startPinch();
+      pinch.isNew = true;
       return;
     }
     if (pts.size > 2) return;
@@ -93,7 +95,7 @@ export function createVolumeControls({ stageEl, view, renderer, getBrush, onTap,
       const [a, b] = [...pts.values()];
       const next = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
       if (brush && !view.flies) turnBy(next.x - pinch.x, next.y - pinch.y); else view.pan(next.x - pinch.x, next.y - pinch.y, next.x, next.y);
-      if (view.flies) view.step([0, 0, Math.log2(next.gap / pinch.gap) * PINCH], true); else view.zoom(next.gap / pinch.gap, next.x, next.y, true);
+      if (view.flies) view.step([0, 0, Math.log2(next.gap / pinch.gap) * PINCH], true); else next.isNew = !view.zoom(next.gap / pinch.gap, next.x, next.y, true, pinch.isNew) && pinch.isNew;
       pinch = next;
       return;
     }

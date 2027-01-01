@@ -1,10 +1,11 @@
 // Safe Mode decisions shared by the master and moderator portals: mark safe, mark not safe for work,
 // and answer review requests and reports. The caller has already checked the login and the origin.
 
-import { claimsFor } from './claims.js';
+import { spacesFor } from './spaces.js';
 import { readJsonBody, sendJson } from './http-utils.js';
 
-export function createModerationApi({ dbCtx, safety, reviews, drawingReports, flagEvents, events, nowFn, limits }) {
+export function createModerationApi({ dbCtx, safety, reviews, drawings, drawingReports, flagEvents, events, spaceNews, nowFn, limits }) {
+  const spaces = spacesFor(dbCtx);
   // `path` starts at /api/…; returns true when the request was answered here.
   return async function handle(req, res, path, who) {
     const { method } = req;
@@ -20,26 +21,30 @@ export function createModerationApi({ dbCtx, safety, reviews, drawingReports, fl
       return true;
     }
 
-    // Claimed spaces: moderators can look at all of them and give one back to everybody
-    let m = path.match(/^\/api\/canvases\/(\d+)\/claims$/);
+    // Spaces: moderators can look at all of them, take one off its place, or delete one
+    let m = path.match(/^\/api\/canvases\/(\d+)\/spaces$/);
     if (m && method === 'GET') {
-      const list = claimsFor(dbCtx).list(Number(m[1]));
-      sendJson(req, res, 200, { claims: list.map(({ id, solid, x, y, r, owner, guests, createdAt }) => ({ id, solid, x, y, r, owner, guests: guests.length, createdAt })) });
+      const list = spaces.all(Number(m[1]));
+      const { used, max } = spaces.room.of(Number(m[1]), null, limits, nowFn());
+      sendJson(req, res, 200, { used, max, spaces: list.map((s) => ({ ...spaces.publicSpace(s), members: spaces.members(s).length, createdAt: s.createdAt, way: spaces.chain(s).slice(0, -1).map(spaces.nameOf) })) });
       return true;
     }
 
-    m = path.match(/^\/api\/claims\/(\d+)$/);
-    if (m && method === 'DELETE') {
-      const claim = claimsFor(dbCtx).byId(Number(m[1]));
-      if (claim) claimsFor(dbCtx).release(claim);
-      if (claim) events.emit(claim.rootId, 'claims', { gone: claim.id });
-      sendJson(req, res, claim ? 200 : 404, claim ? { ok: true } : { error: 'This space does not exist anymore.' });
+    m = path.match(/^\/api\/spaces\/(\d+)(\/out)?$/);
+    if (m && method === (m[2] ? 'POST' : 'DELETE')) {
+      const space = spaces.byId(Number(m[1]));
+      const found = space && space.removedAt === null;
+      const within = found && !m[2] ? spaces.list(space.homeId) : []; // this cannot be undone, so they go back to their owners now
+      for (const s of within) spaceNews.changed(spaces.sendOut(s), s);
+      if (found) spaceNews.changed(m[2] ? spaces.sendOut(space) : spaces.release(space, nowFn(), true), space);
+      sendJson(req, res, found ? 200 : 404, found ? { ok: true } : { error: 'This space does not exist anymore.' });
       return true;
     }
 
     m = path.match(/^\/api\/strokes\/(\d+)\/drawing$/);
     if (m && method === 'GET') {
-      sendJson(req, res, 200, { ids: reviews.findDrawing(Number(m[1])).ids });
+      const { ids } = drawings.find(Number(m[1]));
+      sendJson(req, res, 200, { ids: ids.drawing, part: ids.part });
       return true;
     }
 

@@ -154,15 +154,41 @@
   - Known: "and shows the same picture" of `view3d` fails (also in v1.8.0) when several browsers run at once, and `test/safe-mode-hands.test.js` failed once under load with "statement has been finalized".
   - Canvases still close at 50 MB (`CANVAS_MAX_MB`), not at the 300 MB of the design: a sheet is held in memory as a whole, and one of 300 MB would need more than 1 GB. Load sheets in parts before raising it.
   - Tried and dropped: leaving out more points (no gain over what pages do already), a coder of our own instead of Brotli (3 bytes a mark), 1,024 marks a block (3 bytes).
-- Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
+- v1.9.1 (owner's wish, by Claude Opus 5.6): Safe Mode finds filled drawings (`public/js/nsfw-blobs.js`): hatched rings, soft discs, pointed shapes, and "V" for "U"; a shadow or highlight on a hidden word goes with it. Rebuilt from screenshots of the live site in `test/safe-mode-tricks.test.js`. Judged on all 636,000 marks of a copy of the live canvases: 28 more marks hidden, all of them highlights of hidden words, none shown again.
+  - Left alone on purpose: a single brown smear with a dark blob. Too much else looks like that.
+- v1.10.0 (owner's wishes, by Claude Opus 5.6): lining up 3D drawings.
+  - Fixed: a line with a corner was saved as a wide arc, on the flat canvas as well, so 3D marks left the spot the guides had shown. Points that are left out to save room made the smoothing cut corners; `public/shared/keep-turns.js` keeps a point on both sides of every sharp turn. Marks saved before stay as they are.
+  - Looking around in Fly has no limit and no fixed horizon; every drag turns the view by its full length. Free never had a limit. The test that asked for a level horizon now asks for this instead.
+  - `public/js/zoom-shapes.js`: a shape for every whole Z, in Free and Fly always, on a face with the Guides button (off at first, remembered on the device). They sit around the middle of the view and their size follows the shorter side of the screen, so they are not the same on two different screens.
+- v2.0.0 (owner's wish, by Claude Opus 5.6): Spaces, instead of claimed spaces. Design: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md`.
+  - A space is a small shape with canvases of its own on a face of the big canvas or inside another space (`src/spaces.js`, `src/space-routes.js`, `public/shared/spaces.js`, `public/js/space*.js`). Tap it or zoom in to go inside; zoom out, O or "‹ Canvas" leads out. Everybody can look; the owner and the people they invite draw without ink; a public one is open to all, with ink. Spaces can be moved, given back (10 minutes to undo) and carry over in canvas files.
+  - Limits: everybody has one Flat space, 8 MB each, 700 MB for all spaces of a canvas, 2,000 on one canvas, 3 per network.
+  - A space deleted by a moderator cannot be brought back; spaces that lie in it go back to their owners at once, otherwise when the 10 minutes are over.
+  - Claimed spaces are gone from the code and the database (the live canvas had none); their drawings stay. Their tests were replaced by `test/spaces.test.js` and `test/spaces-math.test.js`.
+  - First start saves the old database as `data/backups/pre-2.0-<time>-canvas.db`.
+  - Measured with 2,000 spaces on one canvas: 1.4 ms to place one, 3 ms to check a place, 22 ms for the list, 60 MB more memory while they were made; the page scrolls at 60 frames a second without a graphics card.
+- v2.0.1 (reported from iPhones, by Claude Opus 5.6): zooming out into All Shapes. Quick pinches without a pause counted as one, so the "zoom out once more" never came true; every pinch is a try of its own now. Safari can no longer take a pinch for its own zoom or its tabs (`public/js/own-pinch.js`), fingers that went away without a word are forgotten, and text fields have 16 px on touch screens, because Safari enlarges the page for smaller ones. Checked in Playwright's WebKit with an iPhone screen, not on a real iPhone.
+- v2.0.2 (owner's wish, by Claude Opus 5.6): the master places and removes as many spaces as they like: no "one each", no limit per network, no limit on changes per second. What stays are the limits that protect the disk and the page: 8 MB a space, 700 MB for all spaces of a canvas, 2,000 directly on one canvas. My Spaces shows a list with Open and Remove for everybody who has several; Undo brings them back one by one, the last first. `idx_spaces_one_each` is gone from the database; v2.0.1 and older cannot open a database in which somebody has two spaces.
+- v2.0.3 (reported by the owner, by Claude Opus 5.6): My Spaces said "Sign in" to the master and to moderators who had no space yet, so they never got to the button that places one. Their account is made when the list opens now. Whoever was signed out meanwhile (a restart does that) gets a Sign In button there.
+- v2.1.0 (owner's wish, same design, by Claude Opus 5.6): the other shapes.
+  - Shapes open one after the other with ink (`src/space-unlocks.js`). Ink is added up per account and sheet in `ink_by_person` with every mark, undo, removal and restore; the marks from before are counted once at the first start (2.4 s for 284,000 marks). Only marks made while signed in count. Ink in the spaces of others counts once (the design left that open). The master has all shapes.
+  - Room (`src/space-room.js`): the share depends only on how many people have spaces, not on what they use at the moment (the design said "half the room that is neither used nor guaranteed"), so it does not change with every mark. The spaces of the master can take everything that is not promised to others. The moderators' list shows how full it is, with a warning from 80%.
+  - Public ink (`src/ink-pace.js`): people are counted by network, so that nobody lowers the ink of all others by clearing cookies.
+  - From outside a space is a body (`public/js/space-body.js`), turned a little while it is small and straight when one enters. In the volume it is a picture of that body on the wall.
+  - First start saves the old database as `data/backups/pre-2.1-<time>-canvas.db`. Tests: `test/space-unlocks.test.js`, part `unlocks` of `scripts/e2e.mjs`.
+  - Known: from outside, marks of the 3D brush only show on faces that have a drawing of their own. The server still takes marks for other shapes inside a space when they do not come from the page.
+  - Staying signed in (owner's wish): sign-ins moved from memory to the table `sign_ins` (`src/sign-ins.js`, `test/sign-ins.test.js`). Restarts sign nobody out any more; 30 days after the last visit for everybody (`SIGN_IN_MS`, renewed by `/api/me` and the dashboards at most once a day). A new MASTER_PASSWORD ends the master's sign-ins.
+- v2.2.0 (owner's wishes, by Claude Opus 5.6): reports.
+  - A tap means one figure or word (`src/drawings.js`: real distance between the lines, or lying inside). `size` in `/api/reports` is `mark`, `part` or `drawing`; without it `drawing`, as older pages send. The moderators' Whole Drawing works the same way, a second press (More Around It) takes everything. Known limit: a large figure on a ground painted with a wide brush at the same zoom counts as one with it.
+  - Moderators and the master see the number of waiting reports on the menu button (live over SSE `reports`, staff only), a message for new ones, a link `#reports` that opens the list, and can turn on notifications per device (`src/report-news.js`, `src/web-push.js`, `public/js/staff-news.js`). Checked with the example of RFC 8291 and a played push service; **not yet seen on a real phone**.
+  - The service worker is now registered also when its script arrives after the page has loaded.
+- v2.2.1 (owner's wish: limit reporting so that a well-meaning visitor does not notice, by Claude Opus 5.6): the limits for everybody went up (20 an hour, 40 waiting), and `src/report-trust.js` hears visitors and networks less whose reports moderators keep dismissing. They are not told. Counts stay as keyed hashes in `report_trust`. Nothing of this is in What's New on purpose.
+- v2.3.0 (owner's wishes, by Claude Opus 5.6): turning spaces, and erasing one's own old marks.
+  - A space from 40 px on turns with a drag and settles on the nearest side (`public/js/space-spin.js`, `test/space-spin.test.js`, part `spin` of `scripts/e2e.mjs`). Everybody turns it only for themselves, until the page is loaded again. A tap enters the side in front; right, middle or Space drag still moves the canvas. To draw on the canvas one starts beside the space, as before.
+  - The eraser takes every mark drawn with the account, also packed ones (`public/js/own-marks.js`, `ownStrokeIds` in `src/strokes.js`, `test/own-marks.test.js`, part `own`). Marks drawn before signing in carry no account and keep to the ten minutes. In the 3D view only the mark in front is erased, as before.
 
 ## Remaining
-- **First after the reset, before the spaces (owner's wishes, 2027-01-01):**
-  1. Bug: 3D marks do not land where the guides show them. Seen on Cube, Face 3, Free view, far from the middle (X 12240.1, Y -415216.7, Z +3.11, mode Y + Z at Z -182; and X 12216.4, Y -415199.7, Z +2.34, mode X + Z at Z -177). Reproduce there first, and write a failing test. Cause not known yet.
-  2. Turning the camera has no limit anymore: it never locks at an angle (Free; check Fly too).
-  3. A guide shape at every 1 unit of zoom. People pass through them as they zoom; they are for lining up 3D drawings.
-  4. A switch in Face view that shows or hides the 3D shapes.
-- Real phones and other browsers than Chrome have not been tried.
+- Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.
 
 ## Measured v0.1.2.0 Benchmarks (on copy of live 90.00%-full, 351,122-stroke, 46-sheet Canvas #3)
 - **Full Zoom (`z = -12..+12`) × 46 faces (`1,150` levels):** BEFORE `17,687.2 ms` (`165.49 MB`, `1,150` reqs) → AFTER warm **`709.3 ms` (`24.9×` faster)** / cold **`2,896.6 ms`** (`6.1×` faster) / client `tileStore` **`2,282.2 ms`** (`7.8×` faster, `42.74 MB`, `601` reqs).
@@ -184,7 +210,7 @@
 - Per owner direction (`v0.9.2`–`v1.0.0`), expanded zoom range symmetrically to `2^-12..2^12` (`-11..+11` draw range), kept `public/shared/background.js` untouched, added 3D Turning Solids (`BLUEPRINT-3D.md`), anonymous drawing stats, Gallery Contributors, Master fresh-visit posts & `/whats-new`, 18+ prompt, PWA install support, optional user accounts/bookmarks/artwork credit, and unified flowing ASCII infinity sign-in screens.
 
 ## Known Problems
-- **Claimed spaces:** a 3D mark that is only partly in a space counts as inside. A mark of others that passes in front of a space in 3D is not shown on the faces there. Three spaces per network and canvas: a school or a family behind one address may need a moderator's help. People who want to move or resize a space give it back and claim again.
+- **Spaces:** people from three accounts per network and canvas: a school or a family behind one address may need a moderator's help. Spaces do not show in All Shapes, because the middle of a canvas is always free of them.
 - **KYS:** about 4 of 10 handwritten "KYS" are found (8 of 12 upright hands), "kill yourself" nearly always.
 - **Reports:** the list shows the oldest 200 open ones; clearing cookies lets one network raise a count (at most 30 reports an hour per network).
 - **Volume:** it repaints while it waits for the server, which costs battery offline.

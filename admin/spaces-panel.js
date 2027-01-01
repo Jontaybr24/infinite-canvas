@@ -1,11 +1,8 @@
-// "Spaces": the claimed spaces of a canvas, for moderators. Shows where they are and gives one back to everybody.
-
-import { formatCoordsQuery } from '/js/camera.js';
-import { solidDisplayName } from '/js/solid-state.js';
+// "Spaces": all spaces of a canvas, for moderators: look into one, take it off the canvas, or delete it.
 
 const SURE_MS = 4000;
 
-export function createSpacesPanel({ btn, drawer, body, closeBtn, canvasId, base, api, onOpen = () => {} }) {
+export function createSpacesPanel({ btn, drawer, body, closeBtn, canvasId, viewer, base, api, onOpen = () => {} }) {
   const setOpen = (open) => {
     drawer.classList.toggle('hidden', !open);
     document.body.classList.toggle('drawer-open', open);
@@ -16,45 +13,59 @@ export function createSpacesPanel({ btn, drawer, body, closeBtn, canvasId, base,
 
   const say = (words) => { const p = document.createElement('p'); p.className = 'muted'; p.textContent = words; body.append(p); };
 
-  function row(c) {
-    const box = document.createElement('div');
-    box.className = 'space-row';
-    const name = document.createElement('strong');
-    name.textContent = c.owner || 'Without an owner';
-    const where = document.createElement('span');
-    where.className = 'muted';
-    where.textContent = `${solidDisplayName(c.solid)}, X ${c.x}, Y ${c.y}, ${c.r * 2} wide${c.guests > 0 ? `, ${c.guests} invited` : ''}`;
-    const show = document.createElement('a');
-    show.className = 'admin-btn secondary sm';
-    show.textContent = 'Show';
-    show.href = window.location.pathname + formatCoordsQuery({ x: c.x, y: c.y, z: Math.log2((Math.min(innerWidth, innerHeight) * 0.6) / (2 * c.r)), s: c.solid === 'flat' ? null : c.solid, f: 0 });
-    const free = document.createElement('button');
-    free.type = 'button';
-    free.className = 'admin-btn danger sm';
-    free.textContent = 'Release';
-    free.title = 'Everybody can draw here again. The drawings stay.';
+  function twice(label, title, act) { // asks once more before it does something
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'admin-btn danger sm';
+    b.textContent = label;
+    b.title = title;
     let sure = 0;
-    free.addEventListener('click', async () => {
+    b.addEventListener('click', async () => {
       if (!sure) {
-        free.textContent = 'Sure?';
-        sure = setTimeout(() => { sure = 0; free.textContent = 'Release'; }, SURE_MS);
+        b.textContent = 'Sure?';
+        sure = setTimeout(() => { sure = 0; b.textContent = label; }, SURE_MS);
         return;
       }
       clearTimeout(sure);
-      free.disabled = true;
-      await api(`${base}/api/claims/${c.id}`, 'DELETE');
+      b.disabled = true;
+      await act();
       load();
     });
-    box.append(name, where, show, free);
+    return b;
+  }
+
+  function row(s) {
+    const box = document.createElement('div');
+    box.className = 'space-row';
+    const name = document.createElement('strong');
+    name.textContent = s.name;
+    const where = document.createElement('span');
+    where.className = 'muted';
+    const marks = s.sheets.reduce((n, sheet) => n + sheet.strokeCount, 0);
+    where.textContent = [
+      s.outer === null ? 'Not on the canvas' : [...s.way, `X ${Math.round(s.x)}`, `Y ${Math.round(s.y)}`, `Z ${Number(s.z.toFixed(1))}`].join(', '),
+      `${marks} ${marks === 1 ? 'mark' : 'marks'}`, ...(s.isPublic ? ['public'] : []), ...(s.members > 0 ? [`${s.members} invited`] : []),
+    ].join(' · ');
+    const show = document.createElement('button');
+    show.type = 'button';
+    show.className = 'admin-btn secondary sm';
+    show.textContent = 'Go Inside';
+    show.addEventListener('click', () => viewer.goTo(s.home));
+    box.append(name, where, show);
+    if (s.outer !== null) box.append(twice('Take Off', 'Back to the list of its owner, with everything in it.', () => api(`${base}/api/spaces/${s.id}/out`, 'POST', {})));
+    box.append(twice('Delete', 'Deletes the space and everything in it. Its owner cannot bring it back.', () => api(`${base}/api/spaces/${s.id}`, 'DELETE')));
     return box;
   }
 
   async function load() {
-    const res = await api(`${base}/api/canvases/${canvasId}/claims`).catch(() => null);
+    const res = await api(`${base}/api/canvases/${canvasId}/spaces`).catch(() => null);
     body.textContent = '';
     if (!res || !res.ok) { say('Could not load the spaces.'); return; }
-    if (res.data.claims.length === 0) say('Nobody has claimed a space here.');
-    body.append(...res.data.claims.map(row));
+    if (res.data.spaces.length === 0) say('Nobody has a space here.');
+    const { used, max } = res.data;
+    const mb = (n) => `${Number((n / 1_048_576).toFixed(1))} MB`;
+    if (used > 0) say(`All spaces: ${mb(used)} of ${mb(max)}.${used >= max * 0.8 ? ' Almost full: soon nobody new can have a space here. Delete some, or start a new canvas.' : ''}`);
+    body.append(...res.data.spaces.map(row));
   }
 
   btn.addEventListener('click', () => setOpen(drawer.classList.contains('hidden')));

@@ -3,7 +3,8 @@
 //   {"format":"infinite-canvas","version":1,"title":…,"safetyVersion":…}
 //   {"sheet":null}            the flat canvas; "cube-2", "flat-space" and so on for the other sheets
 //   {"id":…,"a":3,"brush":…}  its strokes, oldest first, with what Safe Mode and the moderators said
-//   {"claim":{…}}             claimed spaces: their place and background, without a name
+//   {"space":{"n":1,"in":0,…}}  a space: its shape, its place in the canvas (0) or in another space, its background,
+//                             without a name; the sheets after it are its own
 //   {"report":{…}}            drawings people reported (only for reading, an import skips them)
 //   {"end":123}               the number of strokes, so a file that was cut off is noticed
 //
@@ -15,8 +16,10 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { validateAndDecodeStroke } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
-import { cleanBackground, cleanPlace } from '../public/shared/claims.js';
-import { MAX_PER_CANVAS, claimsFor } from './claims.js';
+import { cleanBackground } from '../public/shared/backgrounds.js';
+import { cleanSpot } from '../public/shared/spaces.js';
+import { clearCanvas } from './clear-canvas.js';
+import { spacesFor } from './spaces.js';
 import { CURRENT_SAFETY_VERSION } from './safety.js';
 import { attachViews, readSpacePart } from './space-strokes.js';
 import { MAX_CHILD_SHEETS_PER_ROOT, MAX_DIVE_ID, saveStroke } from './strokes.js';
@@ -29,6 +32,7 @@ const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const MAX_TEXT_BYTES = 3 * 1024 * 1024 * 1024; // unpacked
 const MAX_LINE_BYTES = 4 * 1024 * 1024;
 const MAX_STROKES = 3_000_000;
+const MAX_SPACES = 20_000;
 const UNFINISHED = 'unfinished_import';
 
 const pause = () => new Promise((resolve) => { setImmediate(resolve); });
@@ -54,7 +58,16 @@ export async function* exportCanvas(dbCtx, root) {
     format: FORMAT, version: VERSION, title: root.title, startedAt: root.started_at, closedAt: root.closed_at,
     maxBytes: root.max_bytes, safetyVersion: stmts.getMeta.get('safety_version')?.value ?? null,
   });
-  for (const sheet of [root, ...stmts.listChildSheets.all(root.id)]) {
+  // The canvas, then its spaces as they are now, those outside first. Spaces that lie nowhere stay out.
+  const parts = [{ id: root.id, space: null }];
+  for (let at = 0; at < parts.length; at++) {
+    for (const { homeId, solid, on, face, x, y, z, isPublic, bg } of spacesFor(dbCtx).list(parts[at].id)) {
+      parts.push({ id: homeId, space: { n: parts.length, in: at, solid, on, face, x, y, z, public: isPublic, bg } });
+    }
+  }
+  const sheets = parts.flatMap(({ id, space }) => [{ space, sheet: stmts.getCanvasById.get(id) }, ...stmts.listChildSheets.all(id).map((sheet) => ({ sheet }))]);
+  for (const { space, sheet } of sheets) {
+    if (space) yield line({ space });
     yield line({ sheet: sheet.face });
     for (let last = 0; ;) {
       const rows = attachViews(dbCtx, read(sheet.id, last), sheet.face);
@@ -82,7 +95,6 @@ export async function* exportCanvas(dbCtx, root) {
     const reasons = stmts.listReporters.all(r.id).map((p) => p.reason);
     if (strokes.length > 0) yield line({ report: { state: r.state, reasons, strokes } });
   }
-  for (const { solid, x, y, r, bg } of claimsFor(dbCtx).list(root.id)) yield line({ claim: { solid, x, y, r, bg } });
   yield line({ end: total });
 }
 
@@ -170,25 +182,14 @@ function readStroke(o, inSpace, limits) {
 export function createCanvasImporter(dbCtx, limits) {
   const { db, stmts } = dbCtx;
   let busy = false;
+  const homes = db.prepare('SELECT home_id AS id FROM spaces WHERE main_id = ? ORDER BY id');
   const setMeta = (value) => (value === null
     ? db.prepare('DELETE FROM app_meta WHERE key = ?').run(UNFINISHED) : stmts.setMeta.run(UNFINISHED, String(value)));
 
   // Takes an unfinished import out again, step by step.
   function* clear(rootId) {
-    const step = `(SELECT id FROM strokes WHERE canvas_id = ? ORDER BY id LIMIT ${READ_STEP})`;
-    const sheets = [...stmts.listChildSheets.all(rootId).map((s) => s.id), rootId];
-    for (const id of sheets) {
-      db.prepare('DELETE FROM mark_blocks WHERE canvas_id = ?').run(id);
-      const parts = ['strokes_rt', 'strokes_space_rt', 'strokes_space', 'strokes_dive', 'strokes']
-        .map((table) => db.prepare(`DELETE FROM ${table} WHERE id IN ${step}`));
-      while (dbCtx.tx(() => parts.map((p) => p.run(id).changes).at(-1)) > 0) yield;
-    }
-    dbCtx.tx(() => {
-      claimsFor(dbCtx).clear(rootId);
-      for (const table of ['user_bookmarks', 'flag_reviews', 'drawing_reports']) {
-        for (const id of sheets) db.prepare(`DELETE FROM ${table} WHERE canvas_id = ?`).run(id);
-      }
-      for (const id of sheets) db.prepare('DELETE FROM canvases WHERE id = ?').run(id);
+    for (const { id } of homes.all(rootId).reverse()) yield* clearCanvas(dbCtx, id, () => db.prepare('DELETE FROM spaces WHERE home_id = ?').run(id));
+    yield* clearCanvas(dbCtx, rootId, () => {
       db.prepare('DELETE FROM people WHERE name GLOB ?').run(`import:${rootId}:*`);
       setMeta(null);
     });
@@ -207,11 +208,11 @@ export function createCanvasImporter(dbCtx, limits) {
       return id;
     });
     try {
-      const sheets = new Map(); // face -> { id, bytes, count }
+      let sheets = new Map(); // of the canvas or the space that is being read: face -> { id, bytes, count }
+      const roots = [{ id: rootId, sheets }]; // the canvas, then its spaces
       const artists = new Set();
       let sheet = null;
       let waiting = [];
-      const claims = [];
       let total = 0;
       let end = null;
       const flush = async () => {
@@ -234,12 +235,22 @@ export function createCanvasImporter(dbCtx, limits) {
         if (end !== null) throw bad('This is not a canvas file.');
         const o = parseLine(text);
         if ('end' in o) { end = o.end; continue; }
-        if ('report' in o) continue;
-        if ('claim' in o) {
-          const place = cleanPlace(o.claim);
-          const bg = cleanBackground(o.claim?.bg ?? null);
-          if (!place || bg === undefined || claims.length >= MAX_PER_CANVAS) throw bad('This is not a canvas file.');
-          claims.push({ place, bg });
+        if ('report' in o || 'claim' in o) continue; // claims: in files from before v2.0
+        if ('space' in o) {
+          await flush();
+          const spot = cleanSpot(o.space);
+          const bg = cleanBackground(o.space?.bg ?? null);
+          const outer = Number.isInteger(o.space?.in) ? roots[o.space.in] : null;
+          if (!spot || bg === undefined || !outer || sheets.size === 0 || o.space.n !== roots.length || roots.length > MAX_SPACES) throw bad('This is not a canvas file.');
+          sheets = new Map();
+          sheet = null;
+          const id = dbCtx.tx(() => {
+            const home = Number(db.prepare(`INSERT INTO canvases (title, state, started_at, close_reason, max_bytes, space_id)
+              VALUES ('Space', 'closed', ?, 'master', ?, 0)`).run(head.startedAt ?? nowMs, limits.SPACE_MAX_BYTES).lastInsertRowid);
+            spacesFor(dbCtx).addImported({ mainId: rootId, homeId: home, outerId: outer.id, spot, isPublic: o.space.public === true, bg }, nowMs);
+            return home;
+          });
+          roots.push({ id, sheets });
           continue;
         }
         if ('sheet' in o) {
@@ -247,8 +258,9 @@ export function createCanvasImporter(dbCtx, limits) {
           const face = o.sheet;
           if (sheets.has(face) || (face === null) !== (sheets.size === 0) || sheets.size > MAX_CHILD_SHEETS_PER_ROOT
             || (face !== null && !parseFaceKey(face) && !parseSpaceKey(face))) throw bad('This is not a canvas file.');
-          const id = face === null ? rootId : Number(stmts.insertChildSheet.run(
-            head.title, 'closed', head.startedAt ?? nowMs, null, null, 'master', head.maxBytes, rootId, face,
+          const home = roots.at(-1).id;
+          const id = face === null ? home : Number(stmts.insertChildSheet.run(
+            head.title, 'closed', head.startedAt ?? nowMs, null, null, 'master', head.maxBytes, home, face,
           ).lastInsertRowid);
           sheet = { id, bytes: 0, count: 0, inSpace: face !== null && Boolean(parseSpaceKey(face)) };
           sheets.set(face, sheet);
@@ -264,20 +276,20 @@ export function createCanvasImporter(dbCtx, limits) {
         if (waiting.length >= SAVE_STEP) await flush();
       }
       await flush();
-      if (end !== total || sheets.size === 0) throw bad('This file is not complete. Please export it again.');
+      if (end !== total || roots.some((r) => r.sheets.size === 0)) throw bad('This file is not complete. Please export it again.');
 
-      const bytes = [...sheets.values()].reduce((n, s) => n + s.bytes, 0);
       const finish = db.prepare(`UPDATE canvases SET closed_at = ?, max_bytes = ?, bytes = ?, stroke_count = ?, rev = 1,
         total_bytes = ?, total_strokes = ? WHERE id = ?`);
       dbCtx.tx(() => {
-        for (const c of claims) claimsFor(dbCtx).addImported(rootId, c.place, c.bg, nowMs);
-        for (const s of sheets.values()) {
-          const isRoot = s.id === rootId;
-          finish.run(head.closedAt ?? nowMs, Math.max(head.maxBytes, bytes), s.bytes, s.count, isRoot ? bytes : 0, isRoot ? total : 0, s.id);
+        for (const root of roots) {
+          const add = (key) => [...root.sheets.values()].reduce((n, s) => n + s[key], 0);
+          const bytes = add('bytes');
+          const most = Math.max(root.id === rootId ? head.maxBytes : limits.SPACE_MAX_BYTES, bytes);
+          for (const s of root.sheets.values()) finish.run(head.closedAt ?? nowMs, most, s.bytes, s.count, s.id === root.id ? bytes : 0, s.id === root.id ? add('count') : 0, s.id);
         }
         setMeta(null);
       });
-      const ids = [...sheets.values()].map((s) => s.id);
+      const ids = roots.flatMap((r) => [...r.sheets.values()].map((s) => s.id));
       dbCtx.spatial.outer.refresh(ids);
       return { rootId, sheetIds: ids, needsCheck: head.safetyVersion !== CURRENT_SAFETY_VERSION };
     } catch (err) {

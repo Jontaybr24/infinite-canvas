@@ -33,7 +33,7 @@ export function createEventHub(limits, resolveRootId = null) {
     else byIp.set(client.ipKey, count);
   }
 
-  function subscribe(req, res, canvasId, ipKey, painterKey = null) {
+  function subscribe(req, res, canvasId, ipKey, painterKey = null, isStaff = () => false) {
     if (clients.size >= limits.SSE_MAX_TOTAL) {
       return { ok: false, status: 503, error: 'Too many connections' };
     }
@@ -53,7 +53,7 @@ export function createEventHub(limits, resolveRootId = null) {
     res.write(': connected\n\n');
 
     const rootId = toRootId(canvasId);
-    const client = { res, canvasId: rootId, ipKey, painterKey: painterKey || ipKey };
+    const client = { res, canvasId: rootId, ipKey, painterKey: painterKey || ipKey, isStaff };
     clients.add(client);
     byIp.set(ipKey, ipCount + 1);
     if (rootId != null) {
@@ -100,6 +100,12 @@ export function createEventHub(limits, resolveRootId = null) {
     for (const c of Array.from(set)) if (c.painterKey === painterKey) sendFrame(c, frame);
   }
 
+  // To the open pages of moderators and the owner, as long as they are signed in
+  function emitToStaff(event, data) {
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const c of Array.from(clients)) if (c.isStaff()) sendFrame(c, frame);
+  }
+
   function broadcast(event, data) {
     if (clients.size === 0) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -128,6 +134,7 @@ export function createEventHub(limits, resolveRootId = null) {
     subscribe,
     emit,
     emitToPainter,
+    emitToStaff,
     broadcast,
     closeAll,
     getConnectedPainterKeys,

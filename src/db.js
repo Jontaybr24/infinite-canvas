@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { LIMITS } from './config.js';
 import { markQueries } from './mark-queries.js';
 import { BLOCKS_SQL, marksOf } from './mark-store.js';
 import { createSpatialManager } from './spatial-index.js';
@@ -23,7 +24,8 @@ CREATE TABLE IF NOT EXISTS canvases (
   parent_id INTEGER NULL REFERENCES canvases(id),
   face TEXT NULL,
   total_bytes INTEGER NOT NULL DEFAULT 0,
-  total_strokes INTEGER NOT NULL DEFAULT 0
+  total_strokes INTEGER NOT NULL DEFAULT 0,
+  space_id INTEGER NULL -- the home of a space
 );
 
 CREATE TABLE IF NOT EXISTS strokes (
@@ -109,6 +111,32 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 
+-- How moderators answered somebody's reports; who is a keyed hash of a visitor or a network
+CREATE TABLE IF NOT EXISTS report_trust (
+  who TEXT PRIMARY KEY,
+  good REAL NOT NULL,
+  bad REAL NOT NULL,
+  at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- Devices of moderators and the owner that want a notification about reports; they go with their sign-in
+CREATE TABLE IF NOT EXISTS push_devices (
+  sign_in TEXT PRIMARY KEY,
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  site TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- who: a moderator's or artist's id; for the owner a mark that changes with the password
+CREATE TABLE IF NOT EXISTS sign_ins (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  who TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS user_bookmarks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -149,26 +177,68 @@ CREATE TABLE IF NOT EXISTS strokes_space (
   ay REAL NOT NULL DEFAULT 0
 );
 
--- Claimed spaces: the same part of every face of a shape and the body between them (public/shared/claims.js)
-CREATE TABLE IF NOT EXISTS claims (
+-- Spaces: small shapes with canvases of their own (src/spaces.js). The faces of a space belong to its home,
+-- a canvas without a parent whose space_id is set.
+CREATE TABLE IF NOT EXISTS spaces (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  root_id INTEGER NOT NULL REFERENCES canvases(id),
-  solid TEXT NOT NULL,
-  x REAL NOT NULL,
-  y REAL NOT NULL,
-  r REAL NOT NULL,
-  user_id INTEGER REFERENCES users(id), -- NULL on an imported canvas
+  main_id INTEGER NOT NULL REFERENCES canvases(id),  -- the big canvas
+  home_id INTEGER NOT NULL REFERENCES canvases(id),
+  owner_id INTEGER REFERENCES users(id),             -- NULL on an imported canvas
   ip_key TEXT NOT NULL DEFAULT '',
+  solid TEXT NOT NULL,
+  outer_id INTEGER REFERENCES canvases(id),          -- what it lies in: the big canvas or a home; NULL: nowhere
+  lies_on TEXT NOT NULL DEFAULT 'flat',
+  face INTEGER NOT NULL DEFAULT 0,
+  x REAL NOT NULL DEFAULT 0,
+  y REAL NOT NULL DEFAULT 0,
+  z REAL NOT NULL DEFAULT 0,
+  is_public INTEGER NOT NULL DEFAULT 0,
   bg TEXT,
+  guest_bytes INTEGER NOT NULL DEFAULT 0,            -- marks by strangers, which the big canvas pays for
   created_at INTEGER NOT NULL,
-  UNIQUE (root_id, user_id)
+  removed_at INTEGER, removed_by_mod INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE IF NOT EXISTS claim_guests (
-  claim_id INTEGER NOT NULL REFERENCES claims(id),
+DROP INDEX IF EXISTS idx_spaces_one_each; -- until v2.0.1; src/spaces.js says how many somebody may have
+CREATE INDEX IF NOT EXISTS idx_spaces_person ON spaces(main_id, owner_id, solid);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_spaces_home ON spaces(home_id);
+CREATE INDEX IF NOT EXISTS idx_spaces_outer ON spaces(outer_id, lies_on, face);
+
+CREATE TABLE IF NOT EXISTS space_members (
+  space_id INTEGER NOT NULL REFERENCES spaces(id),
   user_id INTEGER NOT NULL REFERENCES users(id),
-  PRIMARY KEY (claim_id, user_id)
+  PRIMARY KEY (space_id, user_id)
 ) WITHOUT ROWID;
+
+-- Ink of the marks on each sheet by account; 0: people without one, only in spaces (src/space-unlocks.js)
+CREATE TABLE IF NOT EXISTS ink_by_person (
+  sheet_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  ink REAL NOT NULL,
+  PRIMARY KEY (sheet_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_ink_person ON ink_by_person(user_id);
+
+CREATE TABLE IF NOT EXISTS space_unlocks (
+  main_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  solid TEXT NOT NULL,
+  price INTEGER NOT NULL,                            -- ink that was paid
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (main_id, user_id, solid)
+) WITHOUT ROWID;
+
+-- Networks that drew in an hour, for the last seven days (src/ink-pace.js)
+CREATE TABLE IF NOT EXISTS ink_hours (
+  hour INTEGER NOT NULL,
+  person INTEGER NOT NULL,
+  PRIMARY KEY (hour, person)
+) WITHOUT ROWID;
+
+-- Marks by strangers in public spaces
+CREATE TABLE IF NOT EXISTS strokes_guest (
+  id INTEGER PRIMARY KEY
+);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS strokes_space_rt USING rtree(
   id, minx, maxx, miny, maxy, minz, maxz, +canvas_id INTEGER
@@ -206,6 +276,7 @@ CREATE TABLE IF NOT EXISTS drawing_report_people (
   reason TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
+  net TEXT, -- their network, as a keyed hash
   PRIMARY KEY (report_id, person)
 ) WITHOUT ROWID;
 
@@ -229,7 +300,7 @@ CREATE INDEX IF NOT EXISTS idx_reviews_painter
 export const REPORT_SQL = Object.freeze({
   getLatestCanvas: `
       SELECT * FROM canvases
-      WHERE parent_id IS NULL AND (state = 'open' OR closed_at IS NOT NULL)
+      WHERE parent_id IS NULL AND space_id IS NULL AND (state = 'open' OR closed_at IS NOT NULL)
       ORDER BY CASE WHEN state = 'open' THEN 0 ELSE 1 END, id DESC
       LIMIT 1
     `,
@@ -271,7 +342,7 @@ export const REPORT_SQL = Object.freeze({
 const PERSON = '(SELECT CAST(id AS TEXT) FROM people WHERE name = ?)';
 
 const KEEP_BACKUPS = 3;
-const OWN_BACKUP = /^pre-(3d|1\.0|1\.9)-\d{4}-\d\d-\d\dT[\d-]+Z-canvas\.db$/;
+const OWN_BACKUP = /^pre-(3d|1\.0|1\.9|2\.0)-\d{4}-\d\d-\d\dT[\d-]+Z-canvas\.db$/;
 const stampOf = (name) => name.match(/\d{4}-\d\d-\d\dT[\d-]+Z/)[0];
 
 // Copies the database before its shape changes; without a good copy nothing is changed.
@@ -359,17 +430,20 @@ export function openDb(dataDir) {
     || !canvasCols.has('face')
     || !canvasCols.has('total_bytes')
     || !canvasCols.has('total_strokes')
-    || !oneOpenIdxSql.includes('parent_id IS NULL');
+    || !oneOpenIdxSql.includes('parent_id IS NULL AND space_id IS NULL')
+    || !canvasCols.has('space_id');
 
   if (needsSheetsMigration) {
     if (hadCanvasesTable && dbPath !== ':memory:') {
-      backupBefore(db, dbPath, 'pre-3d', '3D sheets migration');
+      backupBefore(db, dbPath, canvasCols.has('parent_id') ? 'pre-2.0' : 'pre-3d', 'the change of the canvas table');
     }
     db.exec('BEGIN IMMEDIATE');
     try {
       const needTotalBackfill = !canvasCols.has('total_bytes') || !canvasCols.has('total_strokes');
       if (!canvasCols.has('parent_id')) db.exec('ALTER TABLE canvases ADD COLUMN parent_id INTEGER NULL REFERENCES canvases(id)');
       if (!canvasCols.has('face')) db.exec('ALTER TABLE canvases ADD COLUMN face TEXT NULL');
+      if (!canvasCols.has('space_id')) db.exec('ALTER TABLE canvases ADD COLUMN space_id INTEGER NULL');
+      db.exec('DROP TABLE IF EXISTS claim_guests; DROP TABLE IF EXISTS claims'); // until v1.10; their drawings stay
       if (!canvasCols.has('total_bytes')) db.exec('ALTER TABLE canvases ADD COLUMN total_bytes INTEGER NOT NULL DEFAULT 0');
       if (!canvasCols.has('total_strokes')) db.exec('ALTER TABLE canvases ADD COLUMN total_strokes INTEGER NOT NULL DEFAULT 0');
       if (hadCanvasesTable && needTotalBackfill) {
@@ -378,7 +452,7 @@ export function openDb(dataDir) {
       db.exec('DROP INDEX IF EXISTS idx_canvases_one_open');
       db.exec(`
         CREATE UNIQUE INDEX idx_canvases_one_open
-          ON canvases(state) WHERE state = 'open' AND parent_id IS NULL
+          ON canvases(state) WHERE state = 'open' AND parent_id IS NULL AND space_id IS NULL
       `);
       db.exec(`
         CREATE UNIQUE INDEX IF NOT EXISTS idx_canvases_parent_face
@@ -407,6 +481,7 @@ export function openDb(dataDir) {
 
   // Idempotent migration for server-side safety flag columns on existing databases
   const strokeCols = new Set(db.prepare('PRAGMA table_info(strokes)').all().map((c) => c.name));
+  if (!db.prepare('PRAGMA table_info(drawing_report_people)').all().some((c) => c.name === 'net')) db.exec('ALTER TABLE drawing_report_people ADD COLUMN net TEXT');
   if (!strokeCols.has('flag')) db.exec('ALTER TABLE strokes ADD COLUMN flag TEXT');
   if (!strokeCols.has('flag_reason')) db.exec('ALTER TABLE strokes ADD COLUMN flag_reason TEXT');
   if (!strokeCols.has('flag_score')) db.exec('ALTER TABLE strokes ADD COLUMN flag_score REAL');
@@ -421,6 +496,12 @@ export function openDb(dataDir) {
   const spaceCols = new Set(db.prepare('PRAGMA table_info(strokes_space)').all().map((c) => c.name));
   if (!spaceCols.has('ax')) db.exec('ALTER TABLE strokes_space ADD COLUMN ax REAL NOT NULL DEFAULT 0');
   if (!spaceCols.has('ay')) db.exec('ALTER TABLE strokes_space ADD COLUMN ay REAL NOT NULL DEFAULT 0');
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'seen_at')) { // v2.1
+    if (hadCanvasesTable && !needsSheetsMigration && dbPath !== ':memory:') backupBefore(db, dbPath, 'pre-2.1', 'the unlocking of shapes');
+    db.exec('ALTER TABLE users ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0');
+    db.prepare('UPDATE users SET seen_at = ?').run(Date.now());
+    db.prepare('UPDATE canvases SET max_bytes = ? WHERE space_id IS NOT NULL AND max_bytes < ?').run(LIMITS.SPACE_MAX_BYTES, LIMITS.SPACE_MAX_BYTES);
+  }
   db.exec(BLOCKS_SQL);
   const shortened = shortenPeople(db, dbPath);
   db.exec(`
@@ -439,15 +520,16 @@ export function openDb(dataDir) {
   const stmts = {
     // Canvases (root queries always filter parent_id IS NULL; child sheets are addressed explicitly).
     // Closed without a closing time: a canvas that is still being imported (canvas-file.js).
-    getOpenCanvas: db.prepare(`SELECT * FROM canvases WHERE state = 'open' AND parent_id IS NULL LIMIT 1`),
+    getOpenCanvas: db.prepare(`SELECT * FROM canvases WHERE state = 'open' AND parent_id IS NULL AND space_id IS NULL LIMIT 1`),
     getLatestCanvas: db.prepare(REPORT_SQL.getLatestCanvas),
     getCanvasById: db.prepare(REPORT_SQL.getCanvasById),
     listClosedCanvases: db.prepare(`
-      SELECT * FROM canvases WHERE closed_at IS NOT NULL AND state = 'closed' AND parent_id IS NULL ORDER BY closed_at DESC, id DESC
+      SELECT * FROM canvases WHERE closed_at IS NOT NULL AND state = 'closed' AND parent_id IS NULL AND space_id IS NULL ORDER BY closed_at DESC, id DESC
     `),
-    listAllCanvases: db.prepare(`SELECT * FROM canvases WHERE parent_id IS NULL AND (state = 'open' OR closed_at IS NOT NULL) ORDER BY id DESC`),
+    listAllCanvases: db.prepare(`SELECT * FROM canvases WHERE parent_id IS NULL AND space_id IS NULL AND (state = 'open' OR closed_at IS NOT NULL) ORDER BY id DESC`),
     listAllCanvasRows: db.prepare(`SELECT * FROM canvases ORDER BY id DESC`),
     listChildSheets: db.prepare(REPORT_SQL.listChildSheets),
+    listSpaceHomes: db.prepare(`SELECT c.* FROM spaces s JOIN canvases c ON c.id = s.home_id WHERE s.main_id = ? AND s.removed_at IS NULL ORDER BY s.id`),
     getChildSheet: db.prepare(`SELECT * FROM canvases WHERE parent_id = ? AND face = ?`),
     countChildSheets: db.prepare(`SELECT COUNT(*) AS cnt FROM canvases WHERE parent_id = ?`),
     insertCanvas: db.prepare(`
@@ -462,12 +544,14 @@ export function openDb(dataDir) {
     `),
     updateCanvasTitle: db.prepare(`UPDATE canvases SET title = ? WHERE id = ? OR parent_id = ?`),
     updateCanvasSchedule: db.prepare(`
-      UPDATE canvases SET closes_at = ? WHERE (id = ? OR parent_id = ?) AND state = 'open'
+      UPDATE canvases SET closes_at = ?1 WHERE (id = ?2 OR parent_id = ?3 OR id IN (SELECT home_id FROM spaces WHERE main_id = ?2)
+        OR parent_id IN (SELECT home_id FROM spaces WHERE main_id = ?2)) AND state = 'open'
     `),
     closeCanvas: db.prepare(`
       UPDATE canvases
-      SET state = 'closed', closed_at = ?, close_reason = ?, rev = rev + 1
-      WHERE (id = ? OR parent_id = ?) AND state = 'open'
+      SET state = 'closed', closed_at = ?1, close_reason = ?2, rev = rev + 1
+      WHERE (id = ?3 OR parent_id = ?4 OR id IN (SELECT home_id FROM spaces WHERE main_id = ?3)
+        OR parent_id IN (SELECT home_id FROM spaces WHERE main_id = ?3)) AND state = 'open'
     `),
     addCanvasBytes: db.prepare(`
       UPDATE canvases SET bytes = bytes + ?, stroke_count = stroke_count + 1 WHERE id = ?
@@ -537,7 +621,7 @@ export function openDb(dataDir) {
       WHERE s.id = ?
     `),
     getStrokesBySessionInTree: db.prepare(`
-      SELECT s.id, s.canvas_id, s.bytes, s.q, rt.minx, rt.maxx, rt.miny, rt.maxy
+      SELECT s.id, s.canvas_id, s.bytes, s.ink, s.user_id, s.q, rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
       JOIN canvases c ON c.id = s.canvas_id
@@ -692,7 +776,7 @@ export function openDb(dataDir) {
     `),
     getFlagReview: db.prepare(`SELECT * FROM flag_reviews WHERE id = ?`),
     listPendingReviews: db.prepare(`
-      SELECT * FROM flag_reviews WHERE root_id = ? AND state = 'pending' ORDER BY id ASC LIMIT 200
+      SELECT * FROM flag_reviews WHERE (root_id = ?1 OR root_id IN (SELECT home_id FROM spaces WHERE main_id = ?1 AND removed_at IS NULL)) AND state = 'pending' ORDER BY id ASC LIMIT 200
     `),
     listOwnReviews: db.prepare(`
       SELECT * FROM flag_reviews WHERE painter_key = ? AND root_id = ? ORDER BY id DESC LIMIT 200
@@ -710,7 +794,7 @@ export function openDb(dataDir) {
     getReport: db.prepare(`SELECT * FROM drawing_reports WHERE id = ?`),
     deleteReport: db.prepare(`DELETE FROM drawing_reports WHERE id = ?`),
     listPendingReports: db.prepare(`
-      SELECT * FROM drawing_reports WHERE root_id = ? AND state = 'pending' ORDER BY id ASC LIMIT 200
+      SELECT * FROM drawing_reports WHERE (root_id = ?1 OR root_id IN (SELECT home_id FROM spaces WHERE main_id = ?1 AND removed_at IS NULL)) AND state = 'pending' ORDER BY id ASC LIMIT 200
     `),
     decideReport: db.prepare(`
       UPDATE drawing_reports SET state = ?, decided_at = ?, decided_by = ? WHERE id = ? AND state = 'pending'
@@ -736,10 +820,10 @@ export function openDb(dataDir) {
     isReporter: db.prepare(`SELECT 1 FROM drawing_report_people WHERE report_id = ? AND person = ?`),
     countOpenReportsBy: db.prepare(`SELECT COUNT(*) AS cnt FROM drawing_report_people WHERE person = ?`),
     addReporter: db.prepare(`
-      INSERT OR IGNORE INTO drawing_report_people (report_id, person, reason, note, created_at) VALUES (?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO drawing_report_people (report_id, person, reason, note, created_at, net) VALUES (?, ?, ?, ?, ?, ?)
     `),
     moveReporters: db.prepare(`UPDATE OR REPLACE drawing_report_people SET report_id = ? WHERE report_id = ?`),
-    listReporters: db.prepare(`SELECT reason, note FROM drawing_report_people WHERE report_id = ? ORDER BY created_at ASC`),
+    listReporters: db.prepare(`SELECT reason, note, person, net FROM drawing_report_people WHERE report_id = ? ORDER BY created_at ASC`),
     forgetReporters: db.prepare(`DELETE FROM drawing_report_people WHERE report_id = ?`),
     // Z-Axis strokes, which the turning shapes show as lines going inward
     insertDive: db.prepare(`INSERT OR IGNORE INTO strokes_dive (id, sheet_id, dive) VALUES (?, ?, ?)`),
@@ -913,10 +997,11 @@ export function openDb(dataDir) {
     `),
     listUserBookmarks: db.prepare(`
       SELECT b.id, b.canvas_id, c.title AS canvas_title, c.state AS canvas_state,
-             b.solid, b.face, b.x, b.y, b.z, b.label, b.created_at
+             b.solid, b.face, b.x, b.y, b.z, b.label, b.created_at, s.main_id
       FROM user_bookmarks b
       JOIN canvases c ON c.id = b.canvas_id
-      WHERE b.user_id = ?
+      LEFT JOIN spaces s ON s.home_id = c.id
+      WHERE b.user_id = ? AND s.removed_at IS NULL
       ORDER BY b.created_at DESC, b.id DESC
       LIMIT 100
     `),

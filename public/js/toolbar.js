@@ -128,9 +128,9 @@ export function createToolbar(containerEl, opts) {
   eraserBtn.type = 'button';
   eraserBtn.className = 'tb-btn tb-icon-btn';
   eraserBtn.append(icon('erase'), document.createTextNode('Erase'));
-  eraserBtn.setAttribute('aria-label', 'Erase your own recent marks');
+  eraserBtn.setAttribute('aria-label', 'Erase your own marks');
   eraserBtn.setAttribute('aria-pressed', 'false');
-  eraserBtn.title = 'Erase your own recent marks (E)';
+  eraserBtn.title = 'Erase your own marks (E)';
 
   const inkMeter = document.createElement('div');
   inkMeter.className = 'ink-meter';
@@ -387,7 +387,8 @@ export function createToolbar(containerEl, opts) {
       }
     },
     setUndoEnabled(enabled) { undoBtn.disabled = !enabled; },
-    setInkRatio(ratio) {
+    // `isRoom`: in a space of one's own there is no ink, only room
+    setInkRatio(ratio, isRoom = false) {
       const clamped = Math.max(0, Math.min(1, ratio));
       const pct = Math.round(clamped * 100);
       inkFill.style.transform = `scaleX(${clamped.toFixed(3)})`;
@@ -395,7 +396,9 @@ export function createToolbar(containerEl, opts) {
       inkMeter.classList.toggle('low', clamped < 0.25 && clamped >= 0.1);
       inkMeter.classList.toggle('empty', clamped < 0.1);
       inkMeter.setAttribute('aria-valuenow', String(pct));
-      inkMeter.title = pct <= 0 ? 'Out of ink — refilling' : `Ink remaining: ${pct}%`;
+      inkLabel.textContent = isRoom ? 'Room' : 'Ink';
+      inkMeter.setAttribute('aria-label', isRoom ? 'Room left in this space' : 'Ink remaining');
+      inkMeter.title = isRoom ? `Room left in this space: ${pct}%` : pct <= 0 ? 'Out of ink — refilling' : `Ink remaining: ${pct}%`;
     },
     toggleBrushes() { togglePanel('brushes'); },
     closePanel,

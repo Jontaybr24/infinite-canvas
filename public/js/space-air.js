@@ -10,7 +10,7 @@ import { marksAt, paintSpaceMark, spaceDepth, spaceStrength, traceMark } from '.
 const PER_FACE = FACE_UNIT / SPACE_UNIT; // units of the marks in one face unit
 const SPOT_MS = 5000;
 
-export function createSpaceAir({ view, renderer, solidState, host, onChange, getClaims = () => [] }) {
+export function createSpaceAir({ view, renderer, solidState, host, onChange }) {
   const redraw = () => { if (view.isOn) renderer.scheduleDraw(); };
   const layer = createSpaceLayer({ sheetId: () => (shown ? solidState.spaceSheetId(shown) : null), onChange: redraw });
   let shown = null; // the shape whose marks are loaded
@@ -59,7 +59,7 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange, get
     wanted = next;
     if (next && !brush) {
       const { createSpaceBrush } = await import('./space-brush.js');
-      if (!brush) brush = createSpaceBrush({ getFrame, getMarks: () => marksIn(getFrame()), getClaims, host, onChange: () => { redraw(); if (onChange) onChange(); } });
+      if (!brush) brush = createSpaceBrush({ getFrame, getMarks: () => marksIn(getFrame()), host, onChange: () => { redraw(); if (onChange) onChange(); } });
     }
     if (wanted !== next || on === next || (next && (!view.focus || view.landing))) return;
     if (!next && brush.painting) brush.finish();

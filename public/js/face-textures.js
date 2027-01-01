@@ -47,7 +47,7 @@ export function decodeFaceStroke(raw) {
   };
 }
 
-export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, claims = null, fetchFaceBatchFn, makeCanvas }) {
+export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, papers = null, fetchFaceBatchFn, makeCanvas }) {
   const faces = new Map();       // `${solidName}:${fi}` (hero: with `:h`) -> texture entry
   const snapCache = new Map();   // `${sid}|${snapKey}` -> { sid, strokes, rev, lastUsed }
   const inflightKeys = new Set();
@@ -115,7 +115,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, claims
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     paintFaceBg(ctx, e.side, 0, 0, zoom, spanW);
-    if (claims) claims.paintOnFace(ctx, at.solid, at.face, e.side, spanW);
+    if (papers) papers.paintOnFace(ctx, at.solid, at.face, e.side, spanW);
     e.dirty = false;
     job = {
       e, ctx, strokes, loaded, next: 0, maxTime: maxTimeVal, scale: e.side / spanW, ox: -spanW / 2, oy: -spanW / 2,
@@ -149,6 +149,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, claims
     e.ctx.globalAlpha = 1;
     e.ctx.drawImage(workCanvas, 0, 0);
     e.painted = true;
+    e.version = (e.version || 0) + 1;
     e.full = job.loaded;
     if (e.redo) { e.redo = false; e.dirty = true; }
     job = null;
@@ -270,6 +271,7 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, claims
             for (let j = 0; j < rawStrokes.length; j++) {
               decoded[j] = decodeFaceStroke(rawStrokes[j]);
             }
+            if (item.extra?.length > 0) { decoded.push(...item.extra); decoded.sort((a, b) => a.id - b.id); } // marks of the 3D brush
             putSnapCache(meta.sk, meta.sid, decoded, item.tile ? item.tile.rev : 0, ts);
             updatedSnaps.add(meta.sk);
           }
@@ -385,8 +387,8 @@ export function createFaceTextures({ onDirty, getNsfwEnabled, getMaxTime, claims
       applyToCache(type, sid, p);
     },
     // Live events were missed: keep the pictures, but load every face again when it is next seen.
-    markStale() {
-      for (const entry of snapCache.values()) entry.stale = true;
+    markStale(sid = null) {
+      for (const entry of snapCache.values()) if (sid === null || entry.sid === sid) entry.stale = true;
     },
     repaint() { epoch++; }, // other backgrounds
     hasInflight: () => inflightKeys.size > 0,

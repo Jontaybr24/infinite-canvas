@@ -15,10 +15,10 @@ import { SOLIDS, matMulVec, quatAxisAngle, quatMul, quatToMat } from '../public/
 import { FACE_UNIT, SHAPES, facing, getShape, tilted } from '../public/shared/space-layout.js';
 import { SPACE_UNIT, openViewFromQuery, viewToQuery } from '../public/shared/space-math.js';
 import { bendAt, cameraOf, facingOf, frameOfFace, onPlane, onScreen, pieceAt, planeOf, shiftOf, toScreen, underSpot } from '../public/shared/volume-look.js';
-import { middleOf, splitByLevel } from '../public/shared/volume-math.js';
-import { claimsAround, middleAt } from '../public/shared/claims.js';
+import { castOffset, middleOf, splitByLevel } from '../public/shared/volume-math.js';
 import { placeInSpace, readDepths } from '../public/shared/space-math.js';
-import { site } from './helpers/claim-site.js';
+import { touchesSpace } from '../public/shared/spaces.js';
+import { site } from './helpers/space-site.js';
 
 function lookAt(name, q, { open = 1, face = 0, x = 0, y = 0, k = 0.5, wall = 260 } = {}) {
   return { name, q, M: quatToMat(q), k, wall, open, cx: 640, cy: 400, bend: bendAt(name, wall, open), pivot: { x, y }, mid: middleOf(name, x, y), frame: frameOfFace(name, face), view: { x, y, z: 0 }, lens: 1 };
@@ -99,12 +99,12 @@ test('a 3D drawing lies in the closed volume exactly where the flat face shows i
 });
 
 // A brush in the open volume of `l`
-function brushIn(l, { marks = [], claims = [] } = {}) {
+function brushIn(l, { marks = [] } = {}) {
   const sent = [];
   const { q } = l;
   const frame = () => ({ name: l.name, body: l.name, px: l.k * FACE_UNIT, wall: l.wall, M: l.M, q, mid: l.mid, look: l, camera: cameraOf(l, SPACE_UNIT, 1280, 800) });
   const brush = createSpaceBrush({
-    getFrame: frame, getMarks: () => marks, getClaims: () => claims, onChange() {},
+    getFrame: frame, getMarks: () => marks, onChange() {},
     host: { toast() {}, zAxis: () => 'off', getToolState: () => ({ brush: 'pen', color: '#112233', opacity: 1, size: 5 }), onStroke: (s) => sent.push(s) },
   });
   return { brush, sent, line(...spots) { brush.begin({ pressure: 0.5 }, ...spots[0]); for (const [sx, sy, e] of spots.slice(1)) brush.move({ pressure: 0.5, ...e }, () => ({ sx, sy })); brush.finish(); return sent.at(-1); } };
@@ -133,25 +133,20 @@ test('3D brush: paint appears under the pointer in the bent view, and belongs to
   assert.ok(close(seen(l2, next)[0], [520, 320], 0.3));
 
   assert.deepEqual(brushIn(lookAt('cube', tilted('cube', 2), { face: 2, x: 90, y: 40 })).line([600, 400], [640, 420]).view.a, [0, 0], 'around the middle of the shape all share one place');
-  const claim = { x: 5200, y: -3000, r: 256 };
-  assert.deepEqual(brushIn(l, { claims: [claim] }).line([640, 400], [660, 420]).view.a, [5200, -3000], 'a claimed space is a place of its own');
 });
 
-test('a claimed space is where the artist sees it, whichever face is in front', () => {
-  const claim = { solid: 'cube', x: 5900, y: -3000, r: 256 };
-  for (const { index } of getShape('cube').faces) {
+test('a 3D mark is in the way of a space where the face in front shows it', () => {
+  for (const { index, U, V } of getShape('cube').faces) {
     const l = lookAt('cube', facing('cube', index), { face: index, x: 5000, y: -3000 });
-    // From far beside it straight through it, at the depth of its middle
     const at = (x) => toScreen(l, [x * l.k, 0, 0]).slice(0, 2);
     const s = brushIn(l).line(at(-300), at(600), at(1300));
-    assert.deepEqual(s.view.a, [5000, -3000]);
     const pts = decodePoints(fromBase64(s.pts), s.ox, s.oy, s.q);
     const { xyz } = placeInSpace(pts, s.view, readDepths(s.view, s.q, pts.length));
-    assert.equal(claimsAround([claim], xyz, 4, { anchor: s.view.a, faces: [index] }).length, 1, `face ${index}`);
-    const off = { ...claim, y: -2000 };
-    assert.equal(claimsAround([off], xyz, 4, { anchor: s.view.a, faces: [index] }).length, 0);
+    const [dx, dy] = castOffset('cube', index, s.view.a);
+    const shown = pts.map((_, i) => ({ x: dx + U[0] * xyz[i * 3] + U[1] * xyz[i * 3 + 1] + U[2] * xyz[i * 3 + 2], y: dy + V[0] * xyz[i * 3] + V[1] * xyz[i * 3 + 1] + V[2] * xyz[i * 3 + 2] }));
+    assert.ok(touchesSpace(shown, 4, { solid: 'cube', x: 5900, y: -3000, z: 0 }), `face ${index}`);
+    assert.ok(!touchesSpace(shown, 4, { solid: 'cube', x: 5900, y: -2000, z: 0 }));
   }
-  assert.equal(claimsAround([claim], Float64Array.from(middleAt('cube', 5900, -3000)), 1).length, 1);
 });
 
 test('a mark that runs into the depth is painted in pieces that lie on its own curve', () => {

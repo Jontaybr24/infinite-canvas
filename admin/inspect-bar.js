@@ -139,7 +139,8 @@ export function createInspectBar({ store, viewer, canDelete, bottomEl }) {
     return { left: 0, right: side, top, bottom: Math.max(bottom, top + 60) };
   }
 
-  function look(item) {
+  async function look(item) {
+    if (item.rootId && !await viewer.goTo(item.rootId)) return; // it may be inside a space, or outside of the one on screen
     const place = { solid: item.solid || 'flat', face: item.faceIndex || 0, bbox: item.bbox };
     if (item.view) { viewer.jumpTo({ ...place, view: item.view, x: item.x, y: item.y, z: item.z }); return; }
     const { vw, vh } = renderer.size;

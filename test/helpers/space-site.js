@@ -1,4 +1,4 @@
-// A site with one open canvas for the tests of claimed spaces, and people who draw and claim on it.
+// A site with one open canvas for the tests of spaces, and people who draw and place spaces on it.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,9 +16,9 @@ export const line = (pts, extra = {}) => ({
 });
 export const mark3d = (solid, x, y) => line([[x, y], [x + 20, y + 10]], { face: `${solid}-space`, view: { r: matToQuat(landingMatrix(getShape(solid).faces[0])), d: -1 } });
 
-export async function site(fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-claims-'));
-  const app = createApp({ env: { MASTER_PASSWORD: 'pw', NODE_ENV: 'test' }, dataDir: dir });
+export async function site(fn, options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-spaces-'));
+  const app = createApp({ env: { MASTER_PASSWORD: 'pw', NODE_ENV: 'test' }, dataDir: dir, ...options });
   try {
     const { canvas } = startCanvas(app.dbCtx, { title: 'T' }, Date.now(), app.config);
     const base = `http://127.0.0.1:${(await app.listen(0, '127.0.0.1')).port}`;
@@ -27,7 +27,7 @@ export async function site(fn) {
       const jar = new Map();
       const call = async (method, url, body) => {
         const res = await fetch(base + url, {
-          method, headers: { Origin: base, cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+          method, headers: { Origin: base, cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), ...(method === 'POST' || body ? { 'Content-Type': 'application/json' } : {}) },
           body: body ? JSON.stringify(body) : undefined,
         });
         for (const c of res.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split('='); jar.set(k, v); }
@@ -35,14 +35,18 @@ export async function site(fn) {
       };
       await call('GET', '/api/state');
       if (name) assert.equal((await call('POST', '/api/auth/register', { username: name, displayName: `The ${name}`, password: 'long enough', signArt: false })).status, 201);
-      const claims = `/api/canvases/${canvas.id}/claims`;
+      const at = (root) => `/api/canvases/${root}`;
       return {
-        call, claims: () => call('GET', claims).then((r) => r.claims),
-        claim: (place, bg = null) => call('POST', claims, { ...place, bg }),
-        check: (p, what = 'check') => call('GET', `${claims}/${what}?solid=${p.solid}&x=${p.x}&y=${p.y}&r=${p.r}`),
-        async draw(stroke) {
+        call, at,
+        spaces: (root = canvas.id) => call('GET', `${at(root)}/spaces`).then((r) => r.spaces),
+        mine: () => call('GET', `${at(canvas.id)}/my-spaces`),
+        place: (spot, root = canvas.id) => call('POST', `${at(root)}/spaces`, spot),
+        move: (space, spot, root = canvas.id) => call('POST', `/api/spaces/${space.id}/place`, { root, ...spot }),
+        check: (spot, what = 'check', root = canvas.id) => call('GET', `${at(root)}/spaces/${what}?${new URLSearchParams(spot)}`),
+        inside: (space) => call('GET', at(space.home)).then((r) => r.canvas?.space),
+        async draw(stroke, root = canvas.id) {
           for (;;) {
-            const res = await call('POST', `/api/canvases/${canvas.id}/strokes`, stroke);
+            const res = await call('POST', `${at(root)}/strokes`, stroke);
             if (res.reason !== 'rate') return res; // the test is faster than people may draw
             await new Promise((r) => { setTimeout(r, 300); });
           }

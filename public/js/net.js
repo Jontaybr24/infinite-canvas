@@ -124,8 +124,8 @@ export async function fetchTileBatch(canvasId, z, coords, signal) {
   return { ok: true, status: res.status, data: decodeDeduplicatedTileBatch(buf) };
 }
 
-export function fetchClaims(rootId) {
-  return requestJson(`/api/canvases/${rootId}/claims`);
+export function fetchSpaces(rootId) {
+  return requestJson(`/api/canvases/${rootId}/spaces`);
 }
 
 export function postStroke(canvasId, payload) {
@@ -139,6 +139,10 @@ export function deleteStroke(strokeId) {
   return requestJson(`/api/strokes/${strokeId}`, { method: 'DELETE' });
 }
 
+export function fetchOwnMarks(ids) {
+  return requestJson(`/api/strokes/own?ids=${ids.join(',')}`);
+}
+
 export function connectEvents(canvasId, handlers) {
   let es = null;
   let closed = false;
@@ -146,7 +150,7 @@ export function connectEvents(canvasId, handlers) {
   let retryMs = 1000;
   let timer = null;
 
-  const eventNames = ['stroke', 'remove', 'restore', 'flags', 'sheet', 'status', 'closed', 'started', 'my-flags', 'claims'];
+  const eventNames = ['stroke', 'remove', 'restore', 'flags', 'sheet', 'status', 'closed', 'started', 'my-flags', 'spaces', 'space', 'reports'];
 
   function open() {
     if (closed) return;

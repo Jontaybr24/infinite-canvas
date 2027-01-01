@@ -3,7 +3,6 @@
 import { SOLIDS, faceCount } from '../public/shared/solids.js';
 import { hashPassword } from './auth.js';
 import { getRootCanvasById } from './canvases.js';
-import { claimsFor } from './claims.js';
 import { isNameTaken } from './master-init.js';
 import { displayNameProblem, isReservedName } from './names.js';
 import { readJsonBody, resolveSafeFile, sendJson, serveStaticFile } from './http-utils.js';
@@ -16,6 +15,7 @@ function formatBookmark(r) {
     id: r.id,
     canvasId: r.canvas_id,
     canvasTitle: r.canvas_title,
+    ...(r.main_id === null ? {} : { mainId: r.main_id }), // it is in a space of that canvas
     canvasState: r.canvas_state,
     solid: r.solid || 'flat',
     face: r.face || 0,
@@ -27,7 +27,7 @@ function formatBookmark(r) {
   };
 }
 
-export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
+export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir, reportNews }) {
   const limits = config.limits;
 
   return async function handleUserRoute(req, res, pathname) {
@@ -39,9 +39,15 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       return false;
     }
 
+    if (pathname === '/api/notify' && (method === 'POST' || method === 'DELETE')) {
+      await reportNews.handle(req, res);
+      return true;
+    }
+
     if (pathname === '/api/me' && method === 'GET') {
-      const staff = auth.getStaff(req, dbCtx);
-      sendJson(req, res, 200, { user: auth.getUser(req, dbCtx), ...(staff ? { staff } : {}) }, { 'Cache-Control': 'no-store' });
+      auth.keepSignedIn(req, res); // every page asks this when it opens
+      const staff = auth.getStaff(req);
+      sendJson(req, res, 200, { user: auth.getUser(req), ...(staff ? { staff: { ...staff, ...reportNews.forStaff(req, staff) } } : {}) }, { 'Cache-Control': 'no-store' });
       return true;
     }
 
@@ -99,7 +105,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const ipKey = auth.getIpKey(req);
-      const result = await auth.signIn(req, res, body?.username, body?.password, ipKey, dbCtx);
+      const result = await auth.signIn(req, res, body?.username, body?.password, ipKey);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);
@@ -119,7 +125,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
 
     if (pathname === '/api/me' && method === 'PATCH') {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
-      const user = auth.getUser(req, dbCtx);
+      const user = auth.getUser(req);
       if (!user) { sendJson(req, res, 401, { error: 'Sign in required' }); return true; }
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const nextName = typeof body?.displayName === 'string' ? body.displayName.trim() : user.displayName;
@@ -127,14 +133,13 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
       const nameProblem = displayNameProblem(nextName);
       if (nameProblem) { sendJson(req, res, 400, { error: nameProblem }); return true; }
       dbCtx.stmts.updateUserProfile.run(nextName, nextSign ? 1 : 0, user.id);
-      claimsFor(dbCtx).forget(); // they show the name
-      const updated = auth.getUser(req, dbCtx);
+      const updated = auth.getUser(req);
       sendJson(req, res, 200, { user: updated }, { 'Cache-Control': 'no-store' });
       return true;
     }
 
     if (pathname === '/api/bookmarks' && method === 'GET') {
-      const user = auth.getUser(req, dbCtx);
+      const user = auth.getUser(req);
       if (!user) { sendJson(req, res, 401, { error: 'Sign in required' }); return true; }
       const rows = dbCtx.stmts.listUserBookmarks.all(user.id);
       sendJson(req, res, 200, { bookmarks: rows.map(formatBookmark) }, { 'Cache-Control': 'no-store' });
@@ -143,7 +148,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
 
     if (pathname === '/api/bookmarks' && method === 'POST') {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
-      const user = auth.getUser(req, dbCtx);
+      const user = auth.getUser(req);
       if (!user) { sendJson(req, res, 401, { error: 'Sign in required' }); return true; }
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const canvasId = Number(body?.canvasId);
@@ -180,7 +185,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir }) {
     const bm = pathname.match(/^\/api\/bookmarks\/(\d+)$/);
     if (bm && method === 'DELETE') {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
-      const user = auth.getUser(req, dbCtx);
+      const user = auth.getUser(req);
       if (!user) { sendJson(req, res, 401, { error: 'Sign in required' }); return true; }
       const chg = dbCtx.stmts.deleteBookmark.run(Number(bm[1]), user.id);
       if (chg.changes === 0) { sendJson(req, res, 404, { error: 'Bookmark not found' }); return true; }

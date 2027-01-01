@@ -1,9 +1,9 @@
 // Which 3D brush strokes of a shape are seen on one of its faces: everything around the shape, looked at
 // straight through that face.
 
-import { castOffset } from '../public/shared/claims.js';
+import { castOffset } from '../public/shared/volume-math.js';
 import { getShape } from '../public/shared/space-layout.js';
-import { SPACE_MAX_STROKES, viewOf } from './space-strokes.js';
+import { SPACE_MAX_STROKES, spacePoints, viewOf } from './space-strokes.js';
 
 const SPECK = 0.0008; // strokes smaller than this part of the asked width cannot be seen
 const prepared = new WeakMap();
@@ -25,6 +25,15 @@ function statement(db) {
     prepared.set(db, stmt);
   }
   return stmt;
+}
+
+// The line of a 3D mark as a face shows it
+export function castPoints(row, solid, faceIndex) {
+  const { U, V } = getShape(solid).faces[faceIndex];
+  const [dx, dy] = castOffset(solid, faceIndex, [row.ax, row.ay]);
+  const xyz = spacePoints(row);
+  const dot = (A, i) => A[0] * xyz[i] + A[1] * xyz[i + 1] + A[2] * xyz[i + 2];
+  return Array.from({ length: xyz.length / 3 }, (_, i) => ({ x: dx + dot(U, i * 3), y: dy + dot(V, i * 3) }));
 }
 
 // Strokes inside the square of half size `r` around (x, y) on the face, or simply all while there are few.

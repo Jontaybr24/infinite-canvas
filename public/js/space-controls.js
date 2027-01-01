@@ -22,6 +22,7 @@ export function createSpaceControls({ stageEl, view, renderer, solidState }) {
     if (!view.isOn || e.target !== stageEl) return;
     e.preventDefault();
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    if (e.isPrimary && e.pointerType === 'touch') for (const id of [...pts.keys()]) onUp({ pointerId: id, type: 'pointercancel' }); // they left without a word
     try { stageEl.setPointerCapture(e.pointerId); } catch { /* already gone */ }
     const { sx, sy } = local(e);
     pts.set(e.pointerId, { x: sx, y: sy });

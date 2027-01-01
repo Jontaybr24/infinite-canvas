@@ -97,12 +97,14 @@ export function createSpaceHud(act) {
 
   return {
     el: wrap,
-    sync({ on, focus, last, face, painting, plane, depthText }) {
+    sync({ isSpace, on, focus, last, face, painting, plane, depthText }) {
       wrap.classList.toggle('hidden', !on);
       if (!on) return;
       shapes.classList.toggle('hidden', Boolean(focus));
       bar.classList.toggle('hidden', !focus);
       bar.classList.toggle('painting', painting);
+      setText(all, isSpace ? 'Out' : 'All Shapes');
+      all.title = isSpace ? 'Out of this space (O)' : 'Fly out to all shapes (O)';
       if (!focus) {
         for (const [name, b] of shapeBtns) {
           b.classList.toggle('active', name === last);

@@ -14,7 +14,8 @@ export function createSolidController({
   onLandFace,
   onSync,
   onMove = null, // the volume was moved: X, Y or Z changed
-  claims = null, // claimed spaces, see claims.js
+  spaces = null, // spaces.js
+  goOut = () => false, // inside a space there are no other shapes: out of it instead
   spaceHost = null, // tools for the 3D brush; pages without it can only look
 }) {
   let parts = null; // { space, volume, air, hud, ... }
@@ -31,7 +32,7 @@ export function createSolidController({
     const { face } = volume;
     hud.sync({
       on: free || (space.isOn && !space.landing), focus: free ? volume.focus : null, last: solidState.solid, face,
-      painting: air.on, plane: air.plane, depthText: `Z ${Math.round(air.depth * 100) || 0}`,
+      painting: air.on, isSpace: Boolean(spaces && spaces.here), plane: air.plane, depthText: `Z ${Math.round(air.depth * 100) || 0}`,
     });
     if (solidState.rootId == null || space.isOn) spinner.sync(null);
     else if (free) spinner.sync({ solid: volume.focus, face, free: true, mode: volume.flies ? 'fly' : 'free', live: volume.turn, canFly: parts.canFly() });
@@ -59,7 +60,6 @@ export function createSolidController({
           onDirty: () => { if (parts && parts.space.isOn) renderer.scheduleDraw(); },
           getNsfwEnabled: () => renderer.isNsfwFilterEnabled(),
           getMaxTime: () => renderer.getMaxTime(),
-          claims,
         });
         let queued = false;
         const later = () => { // many small changes in one frame are one update of the bar
@@ -81,12 +81,12 @@ export function createSolidController({
         const layers = vl.createVolumeLayers({ solidState, getFilter, onDirty: redraw, painter });
         function cardLost() { planes = --tries > 0 ? undefined : null; layers.clear(); volume.forgetCard(); redraw(); }
         const volume = vv.createVolumeView({
-          stageEl, camera, renderer, solidState, dives, getFilter, claims, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
+          stageEl, camera, renderer, solidState, dives, getFilter, spaces, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
           layers, painter,
           onTurn: (q) => { if (parts && volume.isFree) parts.spinner.follow(q); },
-          onPastEnd: (factor) => guard.push(factor),
+          onPastEnd: (factor, isNew) => guard.push(factor, isNew),
         });
-        const air = sa.createSpaceAir({ view: volume, renderer, solidState, host: spaceHost, onChange: later, getClaims: (solid) => (claims ? claims.on(solid) : []) });
+        const air = sa.createSpaceAir({ view: volume, renderer, solidState, host: spaceHost, onChange: later });
         volume.setExtra(air);
         const toggleBrush = spaceHost ? () => air.setBrush(!air.on) : null;
         const spaceControls = sc.createSpaceControls({ stageEl, view: space, renderer, solidState });
@@ -113,7 +113,7 @@ export function createSolidController({
           onReach: volume.warm,
         });
         spinner.updateContrast(darkCorner);
-        const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives, tiles, claims, onChange: redraw }));
+        const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives, tiles, onChange: redraw }));
         const freeCard = () => { if (planes) planes.destroy(); planes = null; };
         parts = { relaid, createHint: lg.createLeaveHint, canFly: () => planes !== null, freeCard, space, volume, air, hud, controls, spaceControls, textures, dives, cast, spinner, guard };
         sync();
@@ -140,6 +140,7 @@ export function createSolidController({
     if (mode !== 'face') volume.setFree(mode === 'fly'); else if (volume.isFree) volume.land(); else volume.turnTo(solidState.faceIndex); // takes back a Free picked on the way
   }
   async function showAll() {
+    if (goOut()) { each((p) => p.guard.reset()); return; }
     const { volume, space, guard } = await load();
     guard.reset();
     if (volume.landing) return;
@@ -163,7 +164,7 @@ export function createSolidController({
     showAll,
     setFree: () => setMode('free'),
     // Zooming out past the outermost layer: first a warning, the next time out to all shapes
-    async pastEnd(factor) { (await load()).guard.push(factor); },
+    async pastEnd(factor, isNew) { (await load()).guard.push(factor, isNew); },
     // Out of this face and into the first one, at 0, 0, 0
     async goOrigin() {
       const { space, volume } = await load();
@@ -199,8 +200,8 @@ export function createSolidController({
     setMaxTime(ts) { each((p) => { p.space.setMaxTime(ts); p.volume.filterChanged(false); }); },
     onLiveEvent(type, sid, p) { each((q) => { q.cast.onLiveEvent(type, sid, p); q.dives.onLiveEvent(type, sid, p); q.space.onLiveEvent(type, sid, p); q.volume.onLiveEvent(type, sid, p); q.air.onLiveEvent(type, sid, p); }); },
     onReconnect() { each((p) => { p.cast.reload(); p.textures.markStale(); p.dives.reload(); p.space.sheetsChanged(); p.volume.markStale(); p.air.reload(); }); },
-    // `moved`: spaces came or went, not only their colors changed
-    claimsChanged(moved) { each((p) => { if (moved) { p.cast.claimsChanged(); p.air.reload(); } p.textures.repaint(); renderer.scheduleDraw(); }); },
+    // Back to the flat canvas at once, before another one is opened
+    dropViews() { each((p) => { p.guard.reset(); p.space.leaveNow(); p.volume.leaveNow(); }); },
     resize() { each((p) => { p.space.resize(); p.volume.resize(); }); },
     destroy() {
       each((p) => { window.removeEventListener(LAYOUT_EVENT, p.relaid); p.controls.destroy(); p.spaceControls.destroy(); p.air.destroy(); p.volume.destroy(); p.space.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); p.freeCard(); });

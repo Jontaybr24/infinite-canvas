@@ -26,7 +26,7 @@ function lookAt(name, q, fly = null, { x = 0, y = 0, k = 0.5, wall = 260 } = {})
     mid: mid.map((v, i) => v - (M[i] * shift[0] + M[3 + i] * shift[1] + M[6 + i] * shift[2]) / k),
   };
 }
-const flyIn = (name, q, eye = null) => createFly({ name, face: frontFace(name, quatToMat(q)), q, eye });
+const flyIn = (name, q, eye = null) => createFly({ q, eye });
 
 test('going from Free to Fly nothing moves on the screen', () => {
   for (const name of SHAPES) {
@@ -98,7 +98,7 @@ test('the volume can be left on the other side, and looked back at', () => {
   assert.ok(Math.hypot(...fly.eye) < 4.001, 'nobody gets lost far outside');
 });
 
-test('a drag takes the picture along, the horizon stays level and the eye stays where it is', () => {
+test('a drag takes the picture along, turning never stops and the eye stays where it is', () => {
   const q = tilted('cube', 2);
   const fly = flyIn('cube', q, [0.2, 0.1, 0]);
   const eye = fly.eye.slice();
@@ -112,10 +112,14 @@ test('a drag takes the picture along, the horizon stays level and the eye stays 
   assert.ok(down[1] > 0.1 && Math.abs(down[0]) < 1e-6, 'and down');
   let turn = q;
   for (let i = 0; i < 400; i++) turn = fly.look(turn, Math.sin(i) * 0.3, Math.cos(i * 0.7) * 0.4);
-  const N = quatToMat(turn);
-  assert.ok(Math.abs(dot(N.slice(0, 3), getShape('cube').faces[2].V)) < 1e-6, 'the horizon is level');
-  for (let i = 0; i < 50; i++) turn = fly.look(turn, 0, -0.5);
-  assert.ok(dot(quatToMat(turn).slice(3, 6), getShape('cube').faces[2].V) > 0, 'nobody ends up on their head');
+  // Wherever the person looks by now, every further drag turns the view by the same amount, past straight up and down too
+  for (const [dx, dy] of [[0, -0.1], [0.1, 0]]) {
+    for (let i = 0; i < 60; i++) {
+      const was = quatToMat(turn).slice(6, 9);
+      turn = fly.look(turn, dx, dy);
+      assert.ok(Math.abs(Math.acos(dot(quatToMat(turn).slice(6, 9), was)) - 0.17) < 1e-6, 'nothing holds it back');
+    }
+  }
   assert.ok(close(fly.eye, eye));
 });
 
@@ -143,7 +147,7 @@ test('the small shape turns the volume where it is seen', () => {
   const fly = flyIn('cube', q, inFront(quatToMat(q)).map((v) => v * 1.4));
   const next = quatMul(quatAxisAngle(0, 1, 0, 0.8), q);
   const before = fly.shift(quatToMat(q), 0.001);
-  fly.orbit(q, next, 0);
+  fly.orbit(q, next);
   assert.ok(close(fly.shift(quatToMat(next), 0.001), before, 1e-6));
 });
 
@@ -174,7 +178,7 @@ test('the 3D brush paints under the pointer in Fly, and what it paints on stays 
   const spot = () => planeToSpace(l.M, brush.tip.x, brush.tip.y, brush.tip.d).map((v, i) => v + l.mid[i]);
   // A free hand is as deep as the middle of the volume, until that is closer than an arm
   for (const [ahead, deep] of [[0, 0], [0.4, -0.4], [2, -0.6]]) {
-    fly.seat(q, 0);
+    fly.seat(q);
     fly.nudge(q, [0, 0, ahead], true);
     l = lookAt('cube', q, fly, { x: 200, y: 100 });
     brush.begin({ pressure: 0.5 }, 700, 300);
@@ -185,7 +189,7 @@ test('the 3D brush paints under the pointer in Fly, and what it paints on stays 
   }
   assert.equal(sent.length, 3);
   // A plane of the shape keeps its place
-  fly.seat(q, 0);
+  fly.seat(q);
   l = lookAt('cube', q, fly, { x: 200, y: 100 });
   brush.setPlane('xy');
   brush.resetDepth();

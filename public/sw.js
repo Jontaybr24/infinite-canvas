@@ -1,6 +1,6 @@
 // Installable web app service worker: caches static public shell, network-first for live pages & API.
 
-const CACHE_NAME = 'ic-shell-v1.9.0';
+const CACHE_NAME = 'ic-shell-v2.3.0';
 const SHELL_ASSETS = [
   '/',
   '/css/style.css',
@@ -37,6 +37,29 @@ function isCacheableStatic(pathname) {
     || pathname === '/logo.svg'
     || pathname === '/manifest.webmanifest';
 }
+
+// A report is waiting. Only moderators who asked for it get these, and what arrives is { reports, url }.
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data.json(); } catch { /* say it without the number */ }
+  const n = Number(data.reports) || 0;
+  event.waitUntil(Promise.all([
+    self.registration.showNotification('Infinite Canvas', {
+      body: n > 1 ? `${n} reports are waiting.` : 'A report is waiting.',
+      icon: '/icons/icon-192.png',
+      tag: 'reports', // one notification that changes, not one for each
+      renotify: true,
+      data: { url: typeof data.url === 'string' ? data.url : '/' },
+    }),
+    n > 0 && self.navigator.setAppBadge ? self.navigator.setAppBadge(n).catch(() => {}) : null,
+  ]));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || '/', self.location.origin);
+  if (url.origin === self.location.origin) event.waitUntil(self.clients.openWindow(url.href));
+});
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;

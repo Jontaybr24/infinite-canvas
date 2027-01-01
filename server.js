@@ -17,11 +17,15 @@ import { scanSheets, startSafetyScan } from './src/safety-scan.js';
 import { publishReleaseNotes, seedInitialPostsIfNeeded } from './src/posts.js';
 import { createSealer } from './src/sealer.js';
 import { createReports } from './src/reports.js';
+import { createReportNews } from './src/report-news.js';
+import { createWebPush } from './src/web-push.js';
+import { spacesFor } from './src/spaces.js';
 import { createRouter } from './src/routes.js';
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-export function createApp({ env = process.env, dataDir, now, overrides = {} } = {}) {
+// fetchFn: what notifications go out with; tests pass their own
+export function createApp({ env = process.env, dataDir, now, overrides = {}, fetchFn } = {}) {
   const nowFn = typeof now === 'function' ? now : () => Date.now();
   const config = parseConfig(env, {
     ...overrides,
@@ -29,7 +33,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   });
 
   const dbCtx = openDb(config.dataDir);
-  const auth = createAuth(config, nowFn);
+  const auth = createAuth(config, nowFn, dbCtx);
   const events = createEventHub(config.limits, (cid) => resolveRootId(dbCtx, cid));
   const rateLimiter = createRateLimiter(config.limits);
   const safety = createSafetyManager(dbCtx, config.limits);
@@ -62,6 +66,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   };
   findOldDives(dbCtx);
   anchorOldMarks(dbCtx);
+  spacesFor(dbCtx).unlocks.countOld();
   // One-time seed of initial user-facing What's New patch notes.
   seedInitialPostsIfNeeded(dbCtx, nowFn());
   publishReleaseNotes(dbCtx, nowFn());
@@ -71,10 +76,23 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     backup: () => backupBefore(dbCtx.db, dbCtx.dbPath, 'pre-1.9', 'the packing of old marks'),
   });
   sealer.start();
+  // Spaces that were given back, once nobody can undo that any more
+  let purging = false;
+  const purger = setInterval(() => {
+    if (purging || closed) return;
+    purging = true;
+    spacesFor(dbCtx).purge(nowFn(), config.limits, () => closed).catch((err) => scanOptions.log(`Deleting a space failed: ${err.message}`)).finally(() => { purging = false; });
+  }, 60_000);
+  purger.unref();
 
+  let closed = false;
   const reports = createReports(dbCtx, events, config.limits);
 
+  const push = createWebPush({ dataDir: config.dataDir, nowFn, fetchFn });
+  const reportNews = createReportNews({ dbCtx, auth, events, push, nowFn, limits: config.limits, log: scanOptions.log });
+
   const handler = createRouter({
+    reportNews,
     dbCtx,
     config,
     auth,
@@ -103,14 +121,15 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   }, 1000);
   if (typeof scheduler.unref === 'function') scheduler.unref();
 
-  let closed = false;
   function close() {
     if (closed) return Promise.resolve();
     closed = true;
     clearInterval(scheduler);
+    clearInterval(purger);
     lastScan.stop();
     sealer.stop();
     reports.stop();
+    reportNews.stop();
     events.closeAll();
     return new Promise((resolve) => {
       if (!server.listening) {

@@ -106,12 +106,13 @@ export function zoomCameraAt(cam, s, vw, vh, sx, sy) {
 export const facing = (name, face) => matToQuat(landingMatrix(getShape(name).faces[face]));
 // More for the pointed tetrahedron, whose other faces hide behind the front one; less for shapes with
 // many faces, so that the face stays the one closest to the person.
-const tiltOf = (name) => {
+const tiltOf = (name, share) => {
   const n = getShape(name).faces.length;
-  const k = n > 8 ? 0.45 : n === 4 ? 1.55 : 1;
+  const k = (n > 8 ? 0.45 : n === 4 ? 1.55 : 1) * share;
   return quatMul(quatAxisAngle(1, 0, 0, -0.3 * k), quatAxisAngle(0, 1, 0, 0.42 * k));
 };
-export const tilted = (name, face) => quatMul(tiltOf(name), facing(name, face));
+// `share`: 0 = straight
+export const tilted = (name, face, share = 1) => quatMul(tiltOf(name, share), facing(name, face));
 
 export function frontFace(name, M) {
   let best = 0;

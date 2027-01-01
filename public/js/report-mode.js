@@ -6,6 +6,7 @@ import { strokeDistanceToPoint } from './eraser.js';
 const REASONS = [
   ['nudity', 'Nudity or Sex'], ['hate', 'Hate'], ['gore', 'Gore'], ['harassment', 'Harassment'], ['other', 'Something Else'],
 ];
+const SIZES = [['mark', 'One Line'], ['part', 'This Drawing'], ['drawing', 'All Around It']];
 const NOTE_MAX = 200;
 const THANKS_MS = 4500;
 const DRIFT_PX = { touch: 14, mouse: 6 };
@@ -50,7 +51,8 @@ export function startReportMode({ stageEl, camera, renderer, solidState, getSpac
   if (active) return active;
   document.querySelectorAll('.report-dock').forEach((n) => n.remove()); // an old "Thank you"
   let space = null;
-  let chosen = null; // { id, bbox, sheetId, inSpace }
+  let chosen = null; // { id, bbox, sheetId, inSpace, size, sizes }
+  let wanted = 'part'; // the size somebody chose stays for the next tap
   let asked = 0;
   let sending = false;
   const down = new Map();
@@ -63,23 +65,30 @@ export function startReportMode({ stageEl, camera, renderer, solidState, getSpac
   hint.setAttribute('role', 'status');
   const details = document.createElement('div');
   details.className = 'report-details hidden';
-  const reasons = document.createElement('fieldset');
-  reasons.className = 'report-reasons';
-  reasons.append(text('legend', 'report-legend', 'What is wrong with it?'));
-  for (const [value, label] of REASONS) {
-    const lbl = document.createElement('label');
-    lbl.className = 'report-reason';
-    const radio = input('radio', 'report-radio', value);
-    radio.name = 'reason';
-    lbl.append(radio, text('span', '', label));
-    reasons.append(lbl);
-  }
+  const choices = (name, list) => {
+    const set = document.createElement('fieldset');
+    set.className = 'report-reasons';
+    for (const [value, label] of list) {
+      const lbl = document.createElement('label');
+      lbl.className = 'report-reason';
+      const radio = input('radio', 'report-radio', value);
+      radio.name = name;
+      lbl.append(radio, text('span', '', label));
+      set.append(lbl);
+    }
+    return set;
+  };
+  const sizes = choices('size', SIZES);
+  sizes.classList.add('report-sizes');
+  sizes.setAttribute('aria-label', 'How much of it?');
+  const reasons = choices('reason', REASONS);
+  reasons.prepend(text('legend', 'report-legend', 'What is wrong with it?'));
   const note = input('text', 'account-inp report-note');
   note.maxLength = NOTE_MAX;
   note.placeholder = 'Say more, if you like';
   note.setAttribute('aria-label', 'Say more, if you like (up to 200 characters)');
   note.autocomplete = 'off';
-  details.append(reasons, note);
+  details.append(sizes, reasons, note);
   const buttons = document.createElement('div');
   buttons.className = 'report-buttons';
   const cancel = input('button', 'report-btn', 'Cancel');
@@ -93,7 +102,7 @@ export function startReportMode({ stageEl, camera, renderer, solidState, getSpac
   document.body.classList.add('reporting');
 
   const say = (words) => { hint.textContent = words; };
-  const reasonOf = () => dock.querySelector('.report-radio:checked')?.value || '';
+  const reasonOf = () => reasons.querySelector(':checked')?.value || '';
   const syncSend = () => { send.disabled = sending || !chosen || !reasonOf(); };
   const lifted = () => Boolean(space && space.isLifted);
 
@@ -121,6 +130,13 @@ export function startReportMode({ stageEl, camera, renderer, solidState, getSpac
     });
   }
 
+  function setSize(size) {
+    const frameOf = chosen.sizes.find((s) => s.size === size);
+    chosen.size = size;
+    if (frameOf.bbox) chosen.bbox = frameOf.bbox;
+    if (chosen.inSpace) space.lookAt(frameOf); else if (chosen.bbox) bringIntoView(chosen.bbox);
+  }
+
   async function choose(id, markBox) {
     forget();
     const mine = asked;
@@ -138,13 +154,22 @@ export function startReportMode({ stageEl, camera, renderer, solidState, getSpac
     }
     const inSpace = lifted();
     // A drawing in the air seen on a flat face has no frame of its own there: frame the tapped mark
-    chosen = { id, inSpace, bbox: data.view ? markBox : data.bbox, sheetId: solidState.activeSheetId() };
+    const flatAir = Boolean(data.view) && !inSpace;
+    chosen = { id, inSpace, bbox: markBox, sheetId: solidState.activeSheetId(), sizes: flatAir ? [{ size: 'drawing' }] : data.sizes };
+    const has = SIZES.map(([size]) => size).filter((size) => chosen.sizes.some((s) => s.size === size));
+    const size = has.findLast((s) => SIZES.findIndex(([v]) => v === s) <= SIZES.findIndex(([v]) => v === wanted)) || has[0];
+    sizes.classList.toggle('hidden', has.length < 2);
+    for (const radio of sizes.querySelectorAll('input')) {
+      radio.parentElement.classList.toggle('hidden', !has.includes(radio.value));
+      radio.checked = radio.value === size;
+    }
     say('Is this the drawing? If not, tap another one.');
     details.classList.remove('hidden');
     send.classList.remove('hidden');
     syncSend();
-    if (inSpace) { space.setPicked([id]); space.lookAt(data); } else if (chosen.bbox) bringIntoView(chosen.bbox);
-    (dock.querySelector('.report-radio:checked') || dock.querySelector('.report-radio')).focus({ preventScroll: true });
+    if (inSpace) space.setPicked([id]);
+    setSize(size);
+    (reasons.querySelector(':checked') || reasons.querySelector('input')).focus({ preventScroll: true });
   }
 
   const tapInSpace = (sx, sy, e) => {
@@ -223,6 +248,7 @@ export function startReportMode({ stageEl, camera, renderer, solidState, getSpac
   }
 
   dock.addEventListener('change', syncSend);
+  sizes.addEventListener('change', (e) => { wanted = e.target.value; setSize(wanted); });
   cancel.addEventListener('click', () => stop());
   dock.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -237,7 +263,7 @@ export function startReportMode({ stageEl, camera, renderer, solidState, getSpac
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ strokeId: chosen.id, reason: reasonOf(), note: note.value.trim() }),
+        body: JSON.stringify({ strokeId: chosen.id, size: chosen.size, reason: reasonOf(), note: note.value.trim() }),
       });
       data = await res.json();
     } catch { /* offline */ }

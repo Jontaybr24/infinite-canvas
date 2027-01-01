@@ -8,7 +8,7 @@ export function formatCanvas(row, nowMs, limits, sheets = null) {
   const fillRatio = row.max_bytes > 0 ? Math.min(1, bytes / row.max_bytes) : 0;
   let closingSoon = null;
   if (row.state === 'open') {
-    const byFill = fillRatio >= limits.CLOSING_SOON_RATIO;
+    const byFill = row.space_id == null && fillRatio >= limits.CLOSING_SOON_RATIO;
     const msLeft = row.closes_at != null ? Math.max(0, row.closes_at - nowMs) : null;
     const byTime = msLeft != null && msLeft <= limits.CLOSING_SOON_MS;
     if (byFill || byTime) {
@@ -42,6 +42,12 @@ export function getSheetsForRoot(dbCtx, rootId) {
     strokeCount: r.stroke_count,
     outerZ: dbCtx.spatial.outer.zOf(r.id),
   }));
+}
+
+// A canvas, its faces, and the same of every space on it
+export function wholeCanvas(dbCtx, root) {
+  const roots = [root, ...(root.space_id == null ? dbCtx.stmts.listSpaceHomes.all(root.id) : [])];
+  return roots.flatMap((r) => [r, ...dbCtx.stmts.listChildSheets.all(r.id)]);
 }
 
 export function formatRootCanvas(dbCtx, row, nowMs, limits) {
@@ -149,7 +155,7 @@ export function updateCanvas(dbCtx, id, patch, nowMs, limits) {
 
   return dbCtx.tx(() => {
     const row = dbCtx.stmts.getCanvasById.get(id);
-    if (!row || row.parent_id != null) {
+    if (!row || row.parent_id != null || row.space_id != null) {
       const err = new Error('Canvas not found');
       err.status = 404;
       throw err;
@@ -173,7 +179,7 @@ export function updateCanvas(dbCtx, id, patch, nowMs, limits) {
 export function closeCanvas(dbCtx, id, reason, nowMs, limits) {
   return dbCtx.tx(() => {
     const row = dbCtx.stmts.getCanvasById.get(id);
-    if (!row || row.parent_id != null) {
+    if (!row || row.parent_id != null || row.space_id != null) {
       const err = new Error('Canvas not found');
       err.status = 404;
       throw err;

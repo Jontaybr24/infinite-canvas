@@ -32,11 +32,18 @@ src/space-strokes.js      3D brush strokes: save, load around a point, sort by v
 src/reports.js            dashboard numbers and the contributors list, worked out in a worker thread on a big canvas
 src/canvas-file.js        one canvas as a file: export, and import as a closed canvas
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
-src/claims.js             claimed spaces: who may draw and erase there, what is in the way, finding a free place
-src/claim-routes.js       their public API   (moderators: list and release in moderation-api.js)
+src/spaces.js             spaces: who may draw, place and erase there, what is in the way, finding a free place, moving, giving back, purging
+src/space-unlocks.js      the ink of each account, and the shapes it opens   src/space-room.js  how much room the spaces of one person may take up
+src/ink-pace.js           public ink by the number of people who usually draw
+src/space-routes.js       their public API, and the news to open pages   (moderators: list, send out, delete in moderation-api.js)
+src/clear-canvas.js       removes a canvas with all its sheets and everything that belongs to their marks
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
 src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
+src/drawings.js           which marks belong to a tapped one: the mark, its figure or word, or everything by that hand around it
+src/report-trust.js       how much a report counts, by how moderators answered earlier ones of the same visitor or network
+src/report-news.js        moderators hear about reports: number in the menu, live message, notifications per device
+src/web-push.js           Web Push without a library (RFC 8291/8292), only to the push services of browsers
 src/moderation-api.js     mark-safe, mark-nsfw, whole drawing, review and report routes shared by both portals
 src/flagged.js            per-sheet cached server-flag review feed for Master & Moderator portals
 src/stats.js              cached anonymous drawing analytics (Ink Over Time, live unique painters, returning sessions)
@@ -44,6 +51,7 @@ src/contributors.js       smart spatial+scale+time drawing grouping & anonymous/
 src/posts.js              Master fresh-visit announcements & What's New user-facing patch notes
 src/budget.js             session + IP limits (IPv6 /64 + IPv4-mapped normalized)
 src/auth.js               master, moderator & user auth (scrypt), anonymous pid cookie, scoped IPv6 lockouts, origin check
+src/sign-ins.js           who is signed in: hashed tokens in the database, renewed while somebody keeps coming back
 src/events.js             root-routed SSE hub (stroke, sheet, remove, restore, flags, status, closed, started, live painter count)
 src/routes.js             public routing, static files, dispatch to user, master & moderator routes
 src/user-routes.js        optional public accounts (/login, /signup, /api/me, /api/auth/*, /api/bookmarks)
@@ -67,6 +75,8 @@ public/shared/volume-math.js  the volume: walls that show every canvas of a shap
 public/shared/volume-look.js  how the open volume is seen: perspective, planes, and where 3D drawings lie in it
 public/js/volume-view.js  Face | Free | Fly inside the volume: turns, landing, the flight to Origin   volume-scene.js paints it
 public/js/volume-fly.js   Fly: where the eye is, looking around, held keys, the nearest face
+public/js/zoom-shapes.js  a shape for every whole Z that the person zooms through, in the volume and (Guides) on a face
+public/shared/keep-turns.js  keeps corners sharp when points of a line are left out
 public/js/volume-gl.js    puts the pictures of the walls on planes in perspective (WebGL 2; without it the volume is seen straight on)
 public/js/volume-ends.js  both ends of a flight are the flat canvas itself, so nothing moves when a turn lands
 public/js/volume-layers.js  the pictures on its walls: loading, sorting into sheets of glass, painting bit by bit
@@ -81,7 +91,7 @@ public/js/space-air.js    everything in the air around the front shape   space-l
 public/js/space-paint.js  paints 3D marks and finds the one under a finger
 public/js/space-brush.js  the 3D brush   space-guide.js its three anchor lines   public/shared/brush-planes.js its planes and what Ctrl and Shift swap   pen-pressure.js shared with input.js
 public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
-public/js/nav-bar.js      move, zoom, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
+public/js/nav-bar.js      move, zoom, Guides, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
 public/js/face-textures.js bounded <=38 MB face cache
 public/js/contributors-panel.js Gallery Contributors drawer   public/js/whats-new.js What's New feed & unread badges
 public/js/visit-gate.js   18+ prompt (only when turning Safe Mode off) & Master fresh-visit announcements   public/js/pwa.js SW registration & install prompt
@@ -98,12 +108,19 @@ public/js/depth-glints.js breathing depth glints + HUD jump pill
 public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
 public/js/nsfw-filter.js  cluster orchestration: words first (so only the word is hidden), then shapes per artist
 public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask for Review, the answer
-public/shared/claims.js   what belongs to a claimed space: its part of every face and the body between them, its background
-public/js/claims.js       claimed spaces on screen: backgrounds, outlines, what the person may draw or erase
-public/js/claim-mode.js   "Claim a Space": the frame, what is in its way, Next Free Spot   claim-panel.js "My Space"
+public/shared/spaces.js   the geometry of a space: its size, what it touches, and the way in and out without a jump
+public/shared/backgrounds.js  the paper of a space: one color, a gradient or a circle of colors
+public/js/spaces.js       spaces on screen: where they lie, what is seen of them from outside, what a person may do in the one they are in
+public/js/own-pinch.js    keeps Safari from taking a pinch for the page or its tabs
+public/js/space-travel.js going in and out   space-crumb.js the way back, top left   space-paper.js paints the paper
+public/js/space-pictures.js   the pictures on a space from outside, made like those of All Shapes   space-body.js the turned body they are on   space-spin.js turning one by dragging it
+public/js/own-marks.js    asks which marks under the eraser belong to this account
+public/js/space-place.js  placing and moving: the frame, what is in its way, Next Free Spot   space-panel.js "My Spaces"   space-shapes.js its shapes and the way to the next one
 public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
+public/js/staff-news.js   the number of reports in the menu and the switch for notifications, for signed-in staff
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
+public/js/nsfw-blobs.js   drawings that are filled: hatched rings, soft discs, pointed shapes, without trusting single lines
 public/js/nsfw-gore.js    splattered blood
 public/js/nsfw-lines.js   which strokes may be a line of writing (no frames, dashes or underlines)
 public/js/nsfw-read.js    reads words stroke after stroke: tilted, spread out, drawn out, starred
@@ -185,8 +202,12 @@ posts(id INTEGER PK, kind 'announcement'|'patch', version NULL, title, body, sho
 users(id INTEGER PK, username UNIQUE, display_name, password_hash, credit_by_default, created_at)
 user_bookmarks(id INTEGER PK, user_id REFERENCES users(id), label, canvas_id NULL, url, created_at)
 strokes_space(id PK, view JSON, cx, cy, cz, radius, ax, ay) + strokes_space_rt (3D R*Tree): place of a 3D brush stroke; ax, ay = the X, Y it belongs to
-claims(id PK, root_id, solid, x, y, r, user_id NULL on an import, ip_key, bg JSON, created_at) UNIQUE (root_id, user_id)
-claim_guests(claim_id, user_id)
+canvases.space_id: a space has a canvas of its own (its home, parent_id NULL) with sheets like the big one
+spaces(id PK, main_id, home_id, owner_id NULL on an import, ip_key, solid, outer_id NULL when it lies nowhere, lies_on, face, x, y, z,
+       is_public, bg JSON, guest_bytes, created_at, removed_at, removed_by_mod)
+space_members(space_id, user_id)
+ink_by_person(sheet_id, user_id, ink)     ink of the marks that are there, by account (0: without one, only in spaces)
+space_unlocks(main_id, user_id, solid, price, created_at)   ink_hours(hour, person)   users.seen_at
 flag_reviews(id INTEGER PK, root_id, canvas_id, painter_key, stroke_ids, state 'pending'|'approved'|'denied'|'gone',
              created_at, decided_at NULL, decided_by NULL, seen_at NULL)
 drawing_reports(id INTEGER PK, root_id, canvas_id, state 'pending'|'dismissed'|'hidden'|'gone', created_at,
@@ -252,9 +273,13 @@ removal, restore, or flag change), so moderation and format upgrades take effect
 | Ink tank (session) | 1,500,000 px², refills fully over 60 min |
 | Ink cost | screen-space length x width at draw zoom + 200 (scale-invariant across zoom) |
 | Session per day | 600 strokes, 300 KB (0.6% of a canvas) |
+| Public ink by people | 15,000,000 an hour divided by the networks that drew per hour in the last 7 days (hours without anybody left out), 300,000 to 3,000,000 each; the tank and the limits per day move along. Before 24 such hours: the values above |
+| Spaces | 700 MB a canvas; one person 2 MB for sure plus an even share of half the rest, 50 MB at most; the unused part of the 2 MB is lent out after 90 days without a visit |
+| Shapes for spaces | Flat is free, then one after the other: 500,000 ink x faces x (1 + empty faces / all faces of one's spaces); own spaces count twice, a face counts as used from 20,000 ink |
 | IP per day | 3x the session limits, own ink tank also 3x (stops clearing cookies) |
 | Rate | 4 strokes/s, burst 10; request body 16 KB (public), 512 KB (signed-in moderation writes) |
-| Reports | 10 per visitor, 30 per IP, refilling over an hour; 20 waiting per visitor; note 200 characters |
+| Reports | 20 per visitor, 60 per IP, refilling over an hour; 40 waiting per visitor; note 200 characters |
+| Reports nobody needed (`src/report-trust.js`) | after 5 dismissed ones (15 per IP), if there are more than 4 of them for each right one: 2 a day (6 per IP) reach the list, without a notification; the others get the same thanks and are dropped. Answers fade by half in 30 days. One visitor sets off at most 3 notifications an hour |
 | SSE | 10 connections per IP, 2,000 total |
 
 A full tank paints roughly three quarters of one 1080p screen at zoom 1, so nobody can cover the canvas.
@@ -263,7 +288,7 @@ IP key = HMAC of normalized IP with a server secret (IPv6 grouped by `/64`, IPv4
 raw IPs are never stored. Use the socket address unless `TRUST_PROXY=1`, then the LAST X-Forwarded-For entry.
 The master is exempt from session/IP limits, not from the canvas size.
 Undo & Eraser: visitors can undo or sweep-erase their own strokes from the last 10 minutes while the canvas is open,
-returning both canvas bytes and spent ink. Long fast strokes are automatically simplified to stay within the 8 KB limit.
+returning both canvas bytes and spent ink. With an account the eraser takes every mark drawn with it, however old (no ink back after 10 minutes). Long fast strokes are automatically simplified to stay within the 8 KB limit.
 
 ## 5. Canvas lifecycle
 
@@ -309,8 +334,12 @@ returning both canvas bytes and spent ink. Long fast strokes are automatically s
   The 18+ question is asked only when a visitor turns Safe Mode off (under-18 keeps it on). First visits
   display unseen Master fresh-visit announcements (`posts`). `/whats-new` presents user-facing patch notes with per-person
   unread tracking. `manifest.webmanifest`, `sw.js`, and 192/512 PNG icons make the app installable as a web app (PWA).
-- Cookies (`master`, `mod`, `uid`, `sid`, `pid`): random 32-byte tokens, stored hashed in memory for portal/user sessions,
-  HttpOnly, SameSite=Strict/Lax, Path=/, Secure on https. Logout deletes them. Every write needs an `Origin` equal to `Host`.
+- Cookies (`master`, `mod`, `ic_user`, `sid`, `pid`): HttpOnly, SameSite=Strict/Lax, Path=/, Secure on https. Sign-ins
+  (`src/sign-ins.js`) are random 32-byte tokens, hashed in the `sign_ins` table, so a restart signs nobody out. They end
+  30 days after the last visit, on sign-out, when a moderator is revoked, and the master's when MASTER_PASSWORD changes. Every write needs an `Origin` equal to `Host`.
+- Notifications about reports: `POST /api/notify` (staff only) keeps a device in `push_devices`, tied to its sign-in and gone
+  with it. A new report sends at most one a minute, sealed, with the number and the link and nothing about the drawing or
+  the reporter. The key pair is `data/push.key`; a new one ends all subscriptions.
 - No public page, script, robots.txt, sitemap or API answer may mention `/admin`, `/master`, or `/mod`. All portal
   answers: `X-Robots-Tag: noindex`, `Cache-Control: no-store`. Logged-out visits (other than login and invite pages)
   are 404, not a redirect. Portal JS is served only to signed-in Master/Moderators.
@@ -334,17 +363,20 @@ GET  /api/canvases/:id/my-hidden         the caller's own hidden drawings and re
 POST /api/canvases/:id/my-hidden/review {ids} | /my-hidden/seen
 GET  /api/strokes/:id/outline            the frame around the whole drawing of one mark {canvasId, solid, face, x, y, z, bbox, view?}
 POST /api/reports {strokeId, reason: nudity|hate|gore|harassment|other, note?}   -> 201 {ok} | 400 | 403 | 404 | 429
-DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces); in a claimed space everything, by its people
-GET  /api/canvases/:id/claims            {claims:[{id, solid, x, y, r, bg, owner, role?, guests? (owner only)}]}
-POST /api/canvases/:id/claims {solid, x, y, r, bg?}   account needed; one per account and canvas -> 201 | 401 | 409 {reason, check?}
-GET  /api/canvases/:id/claims/check?solid=&x=&y=&r=   {ok, reason?, marks, faces, space}: is this place free, and what is in the way
-GET  /api/canvases/:id/claims/free?solid=&x=&y=&r=    {place}: the nearest free one
-PATCH /api/claims/:id {bg} | DELETE /api/claims/:id   its owner only
-POST /api/claims/:id/guests {username} | DELETE /api/claims/:id/guests/:username
-                                         changes: 1.5/s per browser, then 429; everybody gets the event `claims` {claim, people?} or {gone: id}
+GET  /api/strokes/own?ids=1,2            {ids}: those of up to 100 marks that were drawn with the account of the asker, never whose the others are
+DELETE /api/strokes/:id                  own, recent, or drawn with the same account at any time (Undo and visitor Eraser, works across 3D faces); in a space everything, by its owner and the people they invite
+GET  /api/canvases/:id/spaces            {spaces:[{id, home, outer, name, owner, solid, on, face, x, y, z, isPublic, bg, sheets, role?, draw, place}]}
+POST /api/canvases/:id/spaces {solid, on, face, x, y, z}   account needed -> 201 | 401 | 409 {reason, check?}; :id may be a space (whitelist or public)
+GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way
+GET  /api/canvases/:id/spaces/free?...   {place}: the nearest free one
+GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked, next?: {solid, have, price, least}, used, room, unlimited?}   unlimited: the master, as many spaces as they like and no 429
+PATCH /api/spaces/:id {isPublic, bg} | DELETE /api/spaces/:id   its owner only; DELETE can be undone for 10 minutes:
+POST /api/spaces/:id/restore | /place {root, on, face, x, y, z} (moves it) | /out (also the owner of the space it lies in)
+POST /api/spaces/:id/members {username} | DELETE /api/spaces/:id/members/:username
+                                         changes: 1.5/s per browser, then 429; events `spaces` {space} or {gone: id} outside, `space` inside
 GET  /api/canvases/:id/dives?solid=      Z-Axis strokes of one shape, joined from their slices
 GET  /api/canvases/:sheetId/space?x=&y=&z=&dist=   3D marks near a point; with face=&x=&y=&r= those seen on that face
-GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, claims, status, closed, started; 25 s heartbeat
+GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, spaces, space, status, closed, started; 25 s heartbeat
 GET  /api/posts                          active Master announcements & What's New patch notes
 GET  /api/me                             optional signed-in account profile & bookmarks (or {user:null})
 POST /api/auth/signup | login | logout   optional public account auth (scrypt + isolated rate limit)
@@ -367,7 +399,7 @@ POST /master/api/canvases/import         (such a file becomes a closed canvas of
 POST /master/api/strokes/remove | restore | mark-safe | mark-nsfw  (and /mod/api/strokes/*, /admin/api/strokes/*)
 ```
 GET  /master/api/strokes/:id/drawing     every mark of the same drawing by the same artist (and /mod/...)
-GET  /master/api/canvases/:id/claims | DELETE /master/api/claims/:id   claimed spaces: list, give back to everybody (and /mod/...)
+GET  /master/api/canvases/:id/spaces | POST /master/api/spaces/:id/out | DELETE /master/api/spaces/:id   list, take off, delete for good (and /mod/...)
 GET  /master/api/canvases/:id/reviews | POST /master/api/reviews/:id {decision:'approve'|'deny'}  (and /mod/...)
 GET  /master/api/canvases/:id/reports | POST /master/api/reports/:id {decision:'hide'|'dismiss', marks?}  (and /mod/...)
 Public answers never include session_id or ip_key. JSON POSTs need `Content-Type: application/json`. Headers: CSP `default-src 'self'` (no inline

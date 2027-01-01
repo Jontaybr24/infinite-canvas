@@ -104,7 +104,7 @@ export function buildCard(item, { portalBase, canvasId, onJump, note, notes = []
 
   const qStr = item.linkQuery
     || `?x=${encodeURIComponent(item.x)}&y=${encodeURIComponent(item.y)}&z=${encodeURIComponent(item.z)}`;
-  const coordsUrl = `${portalBase}/canvas/${canvasId}${qStr}&${itemRef(item).join('=')}`; // opens the inspect bar there
+  const coordsUrl = `${portalBase}/canvas/${canvasId}${qStr}${item.rootId && item.rootId !== canvasId ? `&space=${item.rootId}` : ''}&${itemRef(item).join('=')}`; // opens the inspect bar there
   const coordLink = document.createElement('a');
   coordLink.className = 'flagged-coord-link mono';
   coordLink.href = coordsUrl;

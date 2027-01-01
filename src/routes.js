@@ -15,6 +15,7 @@ import {
   FACE_SNAP_SIZES,
   formatPublicStroke,
   queryTile,
+  ownStrokeIds,
   undoStroke,
 } from './strokes.js';
 import { queryDives } from './dives.js';
@@ -27,8 +28,12 @@ import { SOLIDS, faceCount, parseSpaceKey } from '../public/shared/solids.js';
 import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
-import { createClaimHandler } from './claim-routes.js';
+import { createSpaceHandler, createSpaceNews, tellState } from './space-routes.js';
+import { inkLimits } from './ink-pace.js';
+import { spacesFor } from './spaces.js';
 import { createFlagEvents } from './flag-events.js';
+import { createDrawingFinder } from './drawings.js';
+import { createReportTrust } from './report-trust.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { cleanReport, createDrawingReports } from './drawing-reports.js';
 import { createRateLimiter, getBudgetSnapshot } from './budget.js';
@@ -84,7 +89,7 @@ function encodeCompactTile(tile) {
 }
 
 export function createRouter({
-  dbCtx, config, auth, reports, events, rateLimiter, safety, importer, checkSheets, nowFn, rootDir,
+  dbCtx, config, auth, reports, events, rateLimiter, safety, importer, checkSheets, reportNews, nowFn, rootDir,
 }) {
   const publicDir = path.join(rootDir, 'public');
   const adminDir = path.join(rootDir, 'admin');
@@ -120,18 +125,20 @@ export function createRouter({
 
   function maybeCheckSchedule() {
     const closed = checkScheduledClose(dbCtx, nowFn(), limits);
-    if (closed) events.emit(closed.id, 'closed', { canvas: closed });
+    if (closed) tellState(dbCtx, events, 'closed', closed);
     return closed;
   }
 
   const flaggedScanner = createFlaggedScanner(dbCtx, limits);
   const flagEvents = createFlagEvents(dbCtx, events);
   const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
-  const drawingReports = createDrawingReports(dbCtx, safetyMgr, reviews.findDrawing, limits);
+  const drawings = createDrawingFinder(dbCtx);
+  const drawingReports = createDrawingReports(dbCtx, safetyMgr, drawings, limits, createReportTrust(dbCtx, limits), (alarm) => reportNews.changed(true, alarm));
   const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
   // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
   const outlineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 1 });
-  const moderation = createModerationApi({ dbCtx, safety: safetyMgr, reviews, drawingReports, flagEvents, events, nowFn, limits });
+  const spaceNews = createSpaceNews(dbCtx, events);
+  const moderation = createModerationApi({ dbCtx, safety: safetyMgr, reviews, drawings, drawingReports, flagEvents, events, spaceNews, nowFn, limits });
 
   const handleAdmin = createAdminHandler({
     dbCtx,
@@ -165,8 +172,9 @@ export function createRouter({
     maybeCheckSchedule,
   });
 
-  const handleClaims = createClaimHandler({ dbCtx, config, auth, events, nowFn });
+  const handleSpaces = createSpaceHandler({ dbCtx, config, auth, news: spaceNews, nowFn });
   const handleUser = createUserHandler({
+    reportNews,
     dbCtx,
     config,
     auth,
@@ -191,16 +199,19 @@ export function createRouter({
     setBaseHeaders(res, isAdminRoute || isModRoute);
 
     try {
+      if ((isAdminRoute || isModRoute) && req.method === 'GET') auth.keepSignedIn(req, res);
       if (isAdminRoute) {
         await handleAdmin(req, res, pathname);
+        if (req.method !== 'GET') reportNews.changed(); // an answer or a deleted drawing
         return;
       }
       if (isModRoute) {
         await handleMod(req, res, pathname);
+        if (req.method !== 'GET') reportNews.changed();
         return;
       }
 
-      if (await handleClaims(req, res, pathname, url)) return;
+      if (await handleSpaces(req, res, pathname, url)) return;
       if (await handleUser(req, res, pathname)) {
         return;
       }
@@ -217,7 +228,7 @@ export function createRouter({
         const isMaster = auth.isMaster(req);
         const row = getLatestCanvas(dbCtx);
         const canvas = formatRootCanvas(dbCtx, row, nowMs, limits);
-        const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, limits);
+        const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, inkLimits(dbCtx, limits, nowMs));
         sendJson(req, res, 200, { canvas, me }, { 'Cache-Control': 'no-store' });
         return;
       }
@@ -238,7 +249,8 @@ export function createRouter({
       if (m && method === 'GET') {
         maybeCheckSchedule();
         const row = getRootCanvasById(dbCtx, Number(m[1]));
-        if (!row) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
+        const space = row && row.space_id != null ? spacesFor(dbCtx).byHome(row.id) : null;
+        if (!row || (space && space.removedAt !== null)) { sendJson(req, res, 404, { error: space ? 'This space does not exist anymore.' : 'Canvas not found' }); return; }
         // The list of contributors takes seconds on a full canvas: start on it while people look around
         if (row.state === 'closed') contributorsAnswer(row.id, true).catch(() => {});
         const bounds = dbCtx.stmts.getCanvasTimeBounds.get(row.id, row.id);
@@ -246,6 +258,7 @@ export function createRouter({
         canvas.timeRange = bounds && bounds.minAt != null
           ? { minAt: bounds.minAt, maxAt: bounds.maxAt }
           : null;
+        if (space) canvas.space = spacesFor(dbCtx).inside(space, auth.getAccount(req, false)?.id ?? null, limits, nowFn());
         sendJson(req, res, 200, { canvas }, { 'Cache-Control': 'no-store' });
         return;
       }
@@ -509,7 +522,7 @@ export function createRouter({
         const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
         const sessionId = auth.getOrCreateVisitorSession(req, res);
         const painterKey = auth.getOrCreatePainterKey(req, res);
-        const user = auth.getAccount(req, dbCtx);
+        const user = auth.getAccount(req);
         const wantSign = user && (body?.signArt !== undefined ? Boolean(body.signArt) : Boolean(user.signArt));
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
@@ -530,10 +543,10 @@ export function createRouter({
           rateLimiter,
         });
         if (result.scheduledClosed) {
-          events.emit(result.scheduledClosed.id, 'closed', { canvas: result.scheduledClosed });
+          tellState(dbCtx, events, 'closed', result.scheduledClosed);
         }
         if (result.closedCanvas) {
-          events.emit(result.closedCanvas.id, 'closed', { canvas: result.closedCanvas });
+          tellState(dbCtx, events, 'closed', result.closedCanvas);
         }
         if (!result.ok) {
           const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
@@ -569,6 +582,7 @@ export function createRouter({
           fillRatio: result.canvas.fillRatio,
         });
         flagEvents.emitFlags(sheetId, flagRes);
+        spaceNews.touched(result.rootId, nowFn());
         if (result.canvas.closingSoon) {
           events.emit(result.rootId, 'status', { canvas: result.canvas });
         }
@@ -577,10 +591,18 @@ export function createRouter({
           canvasId: sheetId,
           face: result.face,
           me: result.me,
+          ...(result.unlocked.length > 0 ? { unlocked: result.unlocked } : {}),
           ...(flagRes.updates.length > 0 ? { flagUpdates: flagRes.updates } : {}),
         };
         rememberPost(repeatKey, answer);
         sendJson(req, res, 201, answer);
+        return;
+      }
+
+      // The eraser asks which of the marks under it belong to this account
+      if (pathname === '/api/strokes/own' && method === 'GET') {
+        const ids = (url.searchParams.get('ids') || '').split(',').slice(0, 100).map(Number).filter(Number.isSafeInteger);
+        sendJson(req, res, 200, { ids: ownStrokeIds(dbCtx, ids, auth.getAccount(req)?.id ?? null) }, { 'Cache-Control': 'no-store' });
         return;
       }
 
@@ -592,13 +614,13 @@ export function createRouter({
           strokeId: Number(m[1]),
           sessionId,
           ipKey: auth.getIpKey(req),
-          userId: auth.getAccount(req, dbCtx)?.id ?? null,
+          userId: auth.getAccount(req)?.id ?? null,
           isMaster,
           nowMs: nowFn(),
           limits,
         });
         if (result.scheduledClosed) {
-          events.emit(result.scheduledClosed.id, 'closed', { canvas: result.scheduledClosed });
+          tellState(dbCtx, events, 'closed', result.scheduledClosed);
         }
         if (!result.ok) {
           sendJson(req, res, result.status, { error: result.error, reason: result.reason });
@@ -611,6 +633,7 @@ export function createRouter({
           bytes: result.canvas.bytes,
           strokeCount: result.canvas.strokeCount,
         });
+        spaceNews.touched(result.rootId, nowFn());
         sendJson(req, res, 200, {
           ok: true,
           id: result.id,
@@ -664,7 +687,7 @@ export function createRouter({
           sendJson(req, res, 429, { error: 'You have sent many reports. Please try again later.', reason: 'rate', retryAfter: allowed.retryAfter }, { 'Retry-After': String(allowed.retryAfter) });
           return;
         }
-        sendJson(req, res, 201, drawingReports.submit(report, auth.getReporterKey(painterKey), nowFn()));
+        sendJson(req, res, 201, drawingReports.submit(report, { person: auth.getReporterKey(painterKey), net: auth.getReporterKey(`net:${auth.getIpKey(req)}`) }, nowFn()));
         return;
       }
 
@@ -673,7 +696,7 @@ export function createRouter({
         const cid = rawCid && /^\d+$/.test(rawCid) ? Number(rawCid) : null;
         const ipKey = auth.getIpKey(req);
         const painterKey = auth.getOrCreatePainterKey(req, null);
-        const sub = events.subscribe(req, res, cid, ipKey, painterKey);
+        const sub = events.subscribe(req, res, cid, ipKey, painterKey, () => auth.staffSignIn(req) !== null);
         if (!sub.ok) {
           sendJson(req, res, sub.status, { error: sub.error });
         }
