@@ -2,6 +2,8 @@
 // volume (all canvases of one shape, seen from inside) and the dark space with all shapes. Until then a page
 // only pays for the flat canvas.
 
+import { LAYOUT_EVENT } from './hud-layout.js';
+
 export function createSolidController({
   stageEl,
   camera,
@@ -32,8 +34,8 @@ export function createSolidController({
       painting: air.on, plane: air.plane, depthText: `Z ${Math.round(air.depth * 100) || 0}`,
     });
     if (solidState.rootId == null || space.isOn) spinner.sync(null);
-    else if (free) spinner.sync({ solid: volume.focus, face, free: true, live: volume.turn });
-    else spinner.sync({ solid: solidState.solid, face: solidState.faceIndex, free: false, live: null });
+    else if (free) spinner.sync({ solid: volume.focus, face, free: true, mode: volume.flies ? 'fly' : 'free', live: volume.turn, canFly: parts.canFly() });
+    else spinner.sync({ solid: solidState.solid, face: solidState.faceIndex, free: false, mode: 'face', live: null, canFly: parts.canFly() });
     const up = space.isOn || free; // a turn from face to face leaves the drawing tools where they are
     document.body.classList.toggle('in-space', space.isOn);
     document.body.classList.toggle('in-volume', free);
@@ -97,6 +99,9 @@ export function createSolidController({
           resized() { space.refit(); volume.refit(); }, open: (name) => space.enter(name), overview: showAll, step: controls.step,
           enter: () => volume.land(), toggleBrush, setPlane: air.setPlane, resetDepth: air.resetDepth,
         });
+        // A link opens the volume while the page is still finding its layout: the middle has to follow
+        const relaid = () => { if (!volume.landing) volume.refit(); };
+        window.addEventListener(LAYOUT_EVENT, relaid);
         const spinner = vs.createVolumeSpinner({
           onTurn: (axis, angle) => { if (!air.painting) volume.rotate(axis, angle); },
           onRelease: () => volume.release(),
@@ -104,13 +109,13 @@ export function createSolidController({
             if (!volume.isFree) volume.turnTo(face);
             else if (!air.painting) volume.show(face);
           },
-          onFree: setFree,
+          onMode: setMode,
           onReach: volume.warm,
         });
         spinner.updateContrast(darkCorner);
         const cast = renderer.setCast((tiles, redraw) => fc.createFaceCast({ solidState, dives, tiles, claims, onChange: redraw }));
         const freeCard = () => { if (planes) planes.destroy(); planes = null; };
-        parts = { freeCard, space, volume, air, hud, controls, spaceControls, textures, dives, cast, spinner, guard };
+        parts = { relaid, createHint: lg.createLeaveHint, canFly: () => planes !== null, freeCard, space, volume, air, hud, controls, spaceControls, textures, dives, cast, spinner, guard };
         sync();
         return parts;
       });
@@ -121,11 +126,18 @@ export function createSolidController({
 
   const each = (fn) => { if (parts) fn(parts); };
 
-  // Free: the walls come into sight and turn any way. Face: the wall in front fills the screen.
-  async function setFree(on) {
-    const { volume, space } = await load();
+  // Free: the walls come into sight and turn any way. Fly: the person moves through them. Face: the wall in front fills the screen.
+  let flyHint = null;
+  async function setMode(mode) {
+    const { volume, space, createHint } = await load();
     if (space.isOn) return;
-    if (on) volume.setFree(); else if (volume.isFree) volume.land(); else volume.turnTo(solidState.faceIndex); // takes back a Free picked on the way
+    if (mode === 'fly' && !flyHint) {
+      flyHint = createHint(matchMedia('(pointer: coarse)').matches ? 'One finger looks around, two fingers move you, a pinch flies you forward and back.'
+        : 'Drag to look around. W A S D or the arrow keys fly, E and Q go up and down, Shift is faster, F lands on the nearest face.');
+      flyHint(true);
+    }
+    if (flyHint && mode !== 'fly') flyHint(false);
+    if (mode !== 'face') volume.setFree(mode === 'fly'); else if (volume.isFree) volume.land(); else volume.turnTo(solidState.faceIndex); // takes back a Free picked on the way
   }
   async function showAll() {
     const { volume, space, guard } = await load();
@@ -149,7 +161,7 @@ export function createSolidController({
       return volume.isOn ? { solid: volume.focus, face: volume.face } : { solid: null, face: 0 };
     },
     showAll,
-    setFree,
+    setFree: () => setMode('free'),
     // Zooming out past the outermost layer: first a warning, the next time out to all shapes
     async pastEnd(factor) { (await load()).guard.push(factor); },
     // Out of this face and into the first one, at 0, 0, 0
@@ -163,10 +175,10 @@ export function createSolidController({
       air.lookAt(target);
     },
     // The open volume the way a link describes it
-    async openVolume({ solid, turn, x, y, z }) {
+    async openVolume({ solid, turn, x, y, z, eye }) {
       const { space, volume } = await load();
       space.leaveNow();
-      volume.openAt(solid, turn, { x, y, z });
+      volume.openAt(solid, turn, { x, y, z, eye });
     },
     // What a link to the open volume has to say, or null
     get freePlace() { return parts && parts.volume.isFree && !parts.volume.flying ? parts.volume.place : null; },
@@ -191,7 +203,7 @@ export function createSolidController({
     claimsChanged(moved) { each((p) => { if (moved) { p.cast.claimsChanged(); p.air.reload(); } p.textures.repaint(); renderer.scheduleDraw(); }); },
     resize() { each((p) => { p.space.resize(); p.volume.resize(); }); },
     destroy() {
-      each((p) => { p.controls.destroy(); p.spaceControls.destroy(); p.air.destroy(); p.volume.destroy(); p.space.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); p.freeCard(); });
+      each((p) => { window.removeEventListener(LAYOUT_EVENT, p.relaid); p.controls.destroy(); p.spaceControls.destroy(); p.air.destroy(); p.volume.destroy(); p.space.destroy(); p.hud.destroy(); p.spinner.destroy(); p.textures.freeAll(); p.freeCard(); });
       parts = null;
       document.body.classList.remove('in-space', 'in-volume', 'air-brush');
     },

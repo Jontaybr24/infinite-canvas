@@ -185,8 +185,8 @@ export function createSpaceAir({ view, renderer, solidState, host, onChange, get
       return marksAt(marksIn(at), sx, sy, at.camera, isTouch ? 22 : 10).map((h) => h.mark.id);
     },
     setPicked(ids) { picked = new Set(ids); redraw(); },
-    lookAt({ solid, view: v, x, y, z, bbox }) {
-      view.lookAt(solid || 'flat', v.r, { x, y, z, d: v.d });
+    lookAt({ solid, view: v, x, y, z, bbox, eye }) {
+      view.lookAt(solid || 'flat', v.r, { x, y, z, d: v.d, eye });
       sync();
       if (bbox) { spot = { view: v, bbox, until: performance.now() + SPOT_MS }; setTimeout(redraw, SPOT_MS + 50); }
       redraw();

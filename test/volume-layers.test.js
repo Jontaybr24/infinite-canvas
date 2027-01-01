@@ -145,7 +145,7 @@ test('volume controls: a trackpad moves, a third finger does not jump, and nothi
   const on = {};
   const stageEl = { style: {}, addEventListener: (k, fn) => { on[k] = fn; }, getBoundingClientRect: () => ({ left: 0, top: 0 }), setPointerCapture() {} };
   const did = [];
-  const view = new Proxy({ isOn: true, isFree: true, landing: false, flying: false, face: 0 }, { get: (t, k) => (k in t ? t[k] : (...a) => { did.push([k, ...a]); return k === 'faceCount' ? 6 : -1; }) });
+  const view = new Proxy({ isOn: true, isFree: true, flies: false, landing: false, flying: false, face: 0 }, { get: (t, k) => (k in t ? t[k] : (...a) => { did.push([k, ...a]); return k === 'faceCount' ? 6 : -1; }) });
   const brush = { on: false, painting: false, wheel: () => false };
   const old = Object.fromEntries(['window', 'document'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   globalThis.window = { addEventListener: (k, fn) => { on[k] = fn; } };

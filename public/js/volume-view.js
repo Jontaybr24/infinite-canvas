@@ -1,6 +1,7 @@
 // The volume: all canvases of a shape at once, seen from inside. Every wall shows its canvas at the X, Y and Z
 // the person is at, so a turn to another face ends exactly at the same spot of that canvas. This file holds
 // where the person looks and the flights: open (Free), turn to a face, back into a face, to the origin.
+// In Fly the eye goes anywhere: volume-fly.js.
 // volume-layers.js makes the pictures, volume-scene.js paints, volume-ends.js hides where the flat canvas takes over, and
 // volume-controls.js listens.
 
@@ -11,6 +12,7 @@ import { bendAt, frameOfFace, planeOf, underSpot } from '../shared/volume-look.j
 import { glideView, middleDrawing, middleOf, volumeSize } from '../shared/volume-math.js';
 import { Z_MAX, Z_MIN } from './camera.js';
 import { createFlatEnds } from './volume-ends.js';
+import { createFly, nearestFace } from './volume-fly.js';
 import { createVolumeScene } from './volume-scene.js';
 
 const OPEN_MS = 520;
@@ -51,6 +53,8 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   let mid = [0, 0, 0]; // which point of space is there, for the marks of the 3D brush
   let flight = null;
   let inertia = null;
+  let flies = false; // the person has chosen Fly;
+  let fly = null; // where the eye is, also while it is on its way back to its place in front
   let zoomGoal = null; // { z, sx, sy }
   let frame = []; // the directions of a wall, for 3D drawings of other places (shiftOf in volume-look.js),
   let frameFace = 0; // and which wall that is
@@ -79,9 +83,13 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     const size = volumeSize(name, vw, vh, open, room());
     const wall = (size.wall + Math.hypot(...off) * (1 - open)) * size.lens;
     const pivot = pivotOf();
+    const M = quatToMat(q);
+    const k = zoom() * size.lens;
+    const bend = painter() ? bendAt(name, wall, open) : 0;
+    const shift = fly ? fly.shift(M, bend) : [0, 0, 0];
     return {
-      name, M: quatToMat(q), k: zoom() * size.lens, wall, open, pivot, view: camera.getCoords(), lens: size.lens, mid, frame,
-      bend: painter() ? bendAt(name, wall, open) : 0,
+      name, M, k, wall, open, pivot, view: camera.getCoords(), lens: size.lens, frame, bend, shift, near: fly && bend ? fly.near : 1,
+      mid: shift.some(Boolean) ? mid.map((v, i) => v - (M[i] * shift[0] + M[3 + i] * shift[1] + M[6 + i] * shift[2]) / k) : mid,
       cx: vw / 2 + off[0] * (1 - open), cy: vh / 2 + off[1] * (1 - open) + ((bars.top - bars.bottom) / 2) * open,
       dark: renderer.sampleLuminance(vw / 2, vh / 2) < 0.45,
     };
@@ -120,7 +128,8 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     return middleDrawing(items, min * 0.16, min * 0.85);
   }
 
-  function lift() {
+  // `linked`: a link says where the middle is, so a picture made around another one is of no use
+  function lift(linked = false) {
     if (on) return;
     if (onLeave) onLeave();
     ends.dropMelt();
@@ -135,11 +144,11 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     camera.setView(camera.x, camera.y, camera.z); // a zoom that still glides would pull the walls away from the middle
     ends.lift(face);
     const strokes = renderer.getStrokesInSight() || []; // of what was painted last, so after the line above
-    off = findMiddle(strokes);
+    off = linked ? [0, 0] : findMiddle(strokes);
     const p = pivotOf();
     mid = middleOf(name, p.x, p.y);
     seen = camera.getCoords();
-    if (strokes.length > 0) layers.give(name, face, windowAt(camera.getCoords(), 0), strokes, many().most);
+    if (strokes.length > 0 && !linked) layers.give(name, face, windowAt(camera.getCoords(), 0), strokes, many().most);
     solidState.saveCamera(camera);
     dives.want(name);
     on = true;
@@ -149,20 +158,26 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   }
 
   // `to`: { q, open, view, off, mid }, what is left out stays as it is
-  function fly(to, ms, { landing = false, bump = 0, needs = [] } = {}) {
+  function travel(to, ms, { landing = false, bump = 0, needs = [] } = {}) {
     inertia = zoomGoal = null;
     flight = {
-      from: { q, open, view: camera.getCoords(), off, mid, frame }, to, landing, bump, needs, asked: performance.now(), start: 0, done: 0, overAt: 0, ms: calm() ? 1 : ms, next: null,
+      from: { q, open, view: camera.getCoords(), off, mid, frame, loose: fly ? fly.loose : 0 }, to, landing, bump, needs, asked: performance.now(), start: 0, done: 0, overAt: 0, ms: calm() ? 1 : ms, next: null,
     };
     moved();
     onChange();
   }
 
-  function setFree() {
+  // `air`: Fly instead of Free. Going over to it nothing moves; coming back, the eye returns to its place in front.
+  function setFree(air = false) {
     const fresh = !on;
     lift();
-    if (flight && flight.landing) { flight.next = 'free'; return; }
-    if (fresh || open < 1) fly({ q: tilted(name, face), open: 1 }, OPEN_MS);
+    if (flight && flight.landing) { flight.next = air ? 'fly' : 'free'; return; }
+    const changed = flies !== air;
+    flies = air && Boolean(painter());
+    if (flies && !fly) { fly = createFly({ name, face, q }); if (fresh || flight) fly.loose = 0; }
+    if (fresh || open < 1) travel({ q: tilted(name, face), open: 1 }, OPEN_MS);
+    else if (changed && !flies && fly) travel({ open: 1 }, OPEN_MS);
+    else if (changed) { aim(); moved(); onChange(); }
   }
 
   // Into a wall: its canvas is chosen first, so that its tiles load while the volume turns.
@@ -180,7 +195,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     frameFace = face;
     const end = view ? [0, 0] : off;
     const p = { x: at.x + end[0] / 2 ** at.z, y: at.y + end[1] / 2 ** at.z };
-    fly({ q: facing(name, face), open: 0, view, off: end, frame: frameOfFace(name, face), mid: middleOf(name, p.x, p.y) }, ms, { landing: true, bump, needs: view ? [from] : open < 0.5 ? [face] : [] });
+    travel({ q: facing(name, face), open: 0, view, off: end, frame: frameOfFace(name, face), mid: middleOf(name, p.x, p.y) }, ms, { landing: true, bump, needs: view ? [from] : open < 0.5 ? [face] : [] });
   }
 
   // From the canvas on screen straight to another face. A face picked on the way comes next.
@@ -206,11 +221,11 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     ends.melt();
     close();
     if (onLand) onLand();
-    if (next === 'free') setFree(); else if (next != null) turnTo(next);
+    if (next === 'free' || next === 'fly') setFree(next === 'fly'); else if (next != null) turnTo(next);
   }
   function close() {
-    on = false;
-    flight = inertia = zoomGoal = null;
+    on = flies = false;
+    flight = inertia = zoomGoal = fly = null;
     ends.drop();
     renderer.setLiftedRenderer(null);
     keepAWhile();
@@ -220,9 +235,11 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function keepAWhile() { clearTimeout(idle); idle = setTimeout(() => { if (!on) layers.clear(); }, KEEP_MS); }
 
   function aim() {
-    const next = frontFace(name, quatToMat(q));
+    const M = quatToMat(q);
+    const next = flies ? nearestFace(name, fly.eye, M) : frontFace(name, M);
     if (next === face) return;
-    face = frameFace = next;
+    face = next;
+    if (!flies) frameFace = next; // or 3D drawings would wander about while somebody flies past them
     onChange();
   }
 
@@ -230,7 +247,27 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     if (!on || (flight && flight.landing)) return;
     if (flight) flight.to.q = null; // the hand is stronger than the flight
     inertia = null;
+    spin(axis, angle);
+    aim();
+    moved();
+  }
+  // The volume turns where it is in sight
+  function spin(axis, angle) {
+    const before = q;
     q = quatNorm(quatMul(quatAxisAngle(...axis, angle), q));
+    if (fly) fly.orbit(before, q, face);
+  }
+  // Fly: a drag by pixels of the screen looks around, and a step goes right, down and ahead, 1 = the way to the middle in Free
+  function lookAround(dx, dy) {
+    if (!flies || flight) return;
+    const { bend } = look();
+    q = fly.look(q, dx * bend, dy * bend);
+    aim();
+    moved();
+  }
+  function step(by, instant = false) {
+    if (!flies || flight) return;
+    fly.nudge(q, by, instant || calm());
     aim();
     moved();
   }
@@ -243,6 +280,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function pan(dx, dy, sx, sy) {
     if (!on || flight) return;
     const l = look();
+    if (flies) { step([-dx * l.bend, -dy * l.bend, 0], true); return; }
     const plane = planeOf(l, getShape(name).faces[face]);
     const spot = (x, y) => underSpot(l, plane, x, y);
     let a = sx === undefined ? null : spot(sx - dx, sy - dy);
@@ -281,7 +319,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     camera.setView(camera.x, camera.y, z); // which knows how far it goes
     camera.setView(p.x - off[0] / zoom(), p.y - off[1] / zoom(), z);
     // The middle of the volume stays where it is, and then the spot of the wall under the pointer.
-    const spot = underSpot(l, planeOf(l, getShape(name).faces[face]), sx, sy);
+    const spot = flies ? null : underSpot(l, planeOf(l, getShape(name).faces[face]), sx, sy);
     const by = 1 / l.k - 1 / (zoom() * l.lens);
     if (spot) { const most = l.wall * 1.5; shiftBy(clamp(spot[0], -most, most) * by, clamp(spot[1], -most, most) * by); } else changedView();
   }
@@ -295,6 +333,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
 
   function advance(now) {
     const dt = Math.min(50, now - paintAt);
+    const late = Math.min(120, now - paintAt); // on a slow machine a held key still flies as far
     paintAt = now;
     if (flight) {
       const { from, to, landing, bump, needs } = flight;
@@ -323,6 +362,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         }
         if (onMove) onMove();
       } else if (to.mid) mid = mid.map((_, i) => lerp(from.mid[i], to.mid[i], e));
+      if (fly) { const s = clamp(e / 0.6, 0, 1); fly.loose = from.loose * (1 - s * s * (3 - 2 * s)); } // in its place before the wall turns into the flat canvas
       if (t >= 1) flight.overAt ||= now;
       ends.tick(now, e, !flight.waits);
       if (t >= 1 && landing && !ends.arrived && now < flight.overAt + ARRIVE_MS) return true;
@@ -331,6 +371,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         flight = null;
         movedAt = now;
         if (landing) return { next };
+        if (flies) fly.seat(q, face); else fly = null;
         aim();
         onChange();
       }
@@ -344,9 +385,16 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
       moving = true;
     } else frame = goal;
     if (inertia) {
-      q = quatNorm(quatMul(quatAxisAngle(...inertia.axis, inertia.speed * dt), q));
+      spin(inertia.axis, inertia.speed * dt);
       inertia.speed *= Math.exp(-dt / 480);
       if (inertia.speed < 0.00005) inertia = null;
+      aim();
+      movedAt = now;
+      moving = true;
+    }
+    if (fly && !painter()) { flies = false; fly = null; onChange(); } // without the graphics card nothing is near or far
+    if (fly && fly.moving) {
+      fly.step(q, late, calm());
       aim();
       movedAt = now;
       moving = true;
@@ -364,15 +412,21 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   }
 
   // Free at once, without a flight
-  function openUp(solid, turn) {
+  function openUp(solid, turn, eye) {
     if (on) close();
     if (solidState.solid !== solid) { solidState.setSolid(solid, camera, 0); if (onLand) onLand(); }
-    lift();
+    lift(true);
     ends.drop();
     q = quatNorm(turn);
     open = 1;
     off = [0, 0];
+    const linked = face;
     face = home = frameFace = frontFace(name, quatToMat(q));
+    if (!eye || !painter()) return;
+    flies = true;
+    frameFace = linked;
+    fly = createFly({ name, face, q, eye });
+    face = nearestFace(name, fly.eye, quatToMat(q));
   }
   function settleAt(x, y, z) {
     frame = frameOfFace(name, frameFace);
@@ -427,14 +481,15 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   }
 
   const frameOf = (l) => {
-    const m = [0, 3, 6].map((i) => dot(l.M.slice(i, i + 3), mid));
-    return { name, body: bodyOf(name).name, cx: l.cx, cy: l.cy, px: l.k * FACE_UNIT, wall: l.wall, M: l.M, q, mid, at: { x: m[0], y: m[1], d: m[2] }, look: l, fade: 1 - ends.strength };
+    const m = [0, 3, 6].map((i) => dot(l.M.slice(i, i + 3), l.mid));
+    return { name, body: bodyOf(name).name, cx: l.cx, cy: l.cy, px: l.k * FACE_UNIT, wall: l.wall, M: l.M, q, mid: l.mid, at: { x: m[0], y: m[1], d: m[2] }, look: l, fade: 1 - ends.strength };
   };
 
   return {
     get isOn() { return on; },
     get isFree() { return on && !(flight && flight.landing); },
     get focus() { return on ? name : null; }, // the shape around the person
+    get flies() { return flies && this.isFree; },
     get face() { return face; },
     get flying() { return Boolean(flight); },
     get landing() { return Boolean(flight && flight.landing); },
@@ -442,26 +497,29 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     get open() { return open; },
     get dark() { return renderer.sampleLuminance(renderer.size.vw / 2, renderer.size.vh / 2) < 0.45; },
     frame: () => frameOf(look()),
-    setFree, land, turnTo, goOrigin, rotate, release, pan,
+    setFree, land, turnTo, goOrigin, rotate, release, pan, lookAround, step,
+    steer(dir, fast) { if (fly && flies) { fly.steer(dir, fast); redraw(); } },
+    // Fly: in front of the face it is closest to, with the volume in the middle
+    comeBack() { this.show(face); },
     goBack() { land(home); },
     // Stays open, but brings a face to the front
-    show(to) { if (on && !(flight && flight.landing)) { frameFace = to; fly({ q: tilted(name, to), open: 1, frame: frameOfFace(name, to) }, OPEN_MS); } },
+    show(to) { if (on && !(flight && flight.landing)) { frameFace = to; travel({ q: tilted(name, to), open: 1, frame: frameOfFace(name, to) }, OPEN_MS); } },
     faceAt(sx, sy) { return scene.faceAt(look(), sx, sy); },
     setLit(f) { if (f !== lit) { lit = f; redraw(); } },
     setExtra(e) { extra = e; },
-    hold() { inertia = zoomGoal = null; }, // stands still while somebody paints
+    hold() { inertia = zoomGoal = null; if (fly) fly.stop(); }, // stands still while somebody paints
     touch: redraw,
     forgetCard: scene.forget,
     zoom(factor, sx, sy, instant = false) {
       if (!on || flight) return;
       const from = zoomGoal ? zoomGoal.z : camera.z;
       const z = from + Math.log2(factor);
-      if (factor < 1 && camera.z <= Z_MIN + 0.003 && onPastEnd) { onPastEnd(factor); return; }
+      if (!flies && factor < 1 && camera.z <= Z_MIN + 0.003 && onPastEnd) { onPastEnd(factor); return; }
       if (instant) { zoomGoal = null; zoomTo(clamp(z, Z_MIN, Z_MAX), sx, sy); } else { zoomGoal = { z: clamp(z, Z_MIN, Z_MAX), sx, sy }; moved(); }
     },
     // Looks at a drawing in the air the way its artist did.
-    lookAt(solid, turn, { x, y, z, d }) {
-      openUp(solid, turn);
+    lookAt(solid, turn, { x, y, z, d, eye }) {
+      openUp(solid, turn, eye);
       mid = planeToSpace(quatToMat(q), x, y, d);
       frameFace = 0; // as in middleOf
       const { U, V } = getShape(name).faces[0];
@@ -469,20 +527,21 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
       settleAt(dot(U, mid), dot(V, mid), z - Math.log2(volumeSize(name, vw, vh, 1, room()).lens));
     },
     // The view of a link: turned like this, with X, Y in the middle
-    openAt(solid, turn, { x, y, z }) {
-      openUp(solid, turn);
+    openAt(solid, turn, { x, y, z, eye }) {
+      openUp(solid, turn, eye);
       mid = middleOf(name, x, y);
       settleAt(x, y, z);
     },
-    // What a link needs to show the same again: { solid, face, turn, x, y, z }, or { solid, view, x, y, z } for a look at a drawing
-    // in the air away from the middle
+    // What a link needs to show the same again, in Fly with `eye`: { solid, face, turn, x, y, z }, or { solid, view, x, y, z } for a look at a drawing
+    // in the air away from the middle. In Fly the face is the one 3D drawings of other places are lined up with; the nearest one follows from the eye.
     get place() {
       const { x, y } = pivotOf();
       const { z } = camera;
+      const eye = flies ? fly.eye : undefined;
       const at = middleOf(name, x, y);
-      if (Math.hypot(...at.map((v, i) => v - mid[i])) * zoom() < 2) return { solid: name, face, turn: q, x, y, z };
+      if (Math.hypot(...at.map((v, i) => v - mid[i])) * zoom() < 2) return { solid: name, face: flies ? frameFace : face, turn: q, x, y, z, eye };
       const p = spaceToPlane(quatToMat(q), mid);
-      return { solid: name, view: { r: q, d: p[2] }, x: p[0], y: p[1], z: Math.log2(look().k) };
+      return { solid: name, view: { r: q, d: p[2] }, x: p[0], y: p[1], z: Math.log2(look().k), eye };
     },
     // Makes the pictures of the walls around this one before somebody asks for them.
     warm() {

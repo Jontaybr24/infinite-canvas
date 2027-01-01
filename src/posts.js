@@ -124,6 +124,21 @@ const RELEASE_NOTES = [
       '- Share Links: they open the 3D view you are looking at.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.8.0',
+    title: 'Fly Through Your Drawings',
+    showOnVisit: false,
+    body: [
+      'The switch in the corner has a third way to look around: Fly. You leave your place in front of the shape and go anywhere, through it and out the other side:',
+      '- Look Around: drag with the mouse or one finger.',
+      '- Fly: hold W A S D or the arrow keys, E goes up and Q goes down. Shift is faster. The wheel flies forward and back.',
+      '- On a Phone: two fingers move you, a pinch flies forward and back.',
+      '- Land: F takes you to the nearest face. 0 takes you back in front of the shape.',
+      '- 3D Brush: paint while you are in the middle of it. The right mouse button looks around.',
+      '- Share Links: they keep the exact spot you are looking from.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

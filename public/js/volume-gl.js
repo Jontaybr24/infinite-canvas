@@ -28,6 +28,7 @@ in float vW;
 uniform sampler2D uTex;
 uniform vec2 uEdge[5];
 uniform float uAlpha, uSelfOn, uOut, uEnd, uOpen;
+uniform vec2 uNear;  // closer to the eye than this the walls melt away
 out vec4 color;
 float reach(vec2 p) {
   float r = dot(uEdge[0], p);
@@ -40,11 +41,11 @@ void main() {
   // Past the edge of the volume the plane goes on, paler and paler
   float past = uOut * (1.0 - smoothstep(1.0, uEnd, r));
   a *= mix(1.0, past, smoothstep(1.0, 1.004, r) * uOpen);
-  a *= mix(1.0, smoothstep(0.1, 0.34, vW) * (1.0 - 0.3 * smoothstep(1.3, 3.2, vW)), uOpen);
+  a *= mix(1.0, smoothstep(uNear.x, uNear.y, vW) * (1.0 - 0.3 * smoothstep(1.3, 3.2, vW)), uOpen);
   if (uSelfOn > 0.5) { float s = reach(vSelf); float f = max(fwidth(s), 1e-6); a *= 1.0 - smoothstep(1.0 - f, 1.0 + f, s); }
   color = texture(uTex, vTex) * a;
 }`;
-const NAMES = ['uC', 'uU', 'uV', 'uBox', 'uView', 'uBend', 'uSelf', 'uTex', 'uEdge', 'uAlpha', 'uSelfOn', 'uOut', 'uEnd', 'uOpen'];
+const NAMES = ['uC', 'uU', 'uV', 'uBox', 'uView', 'uBend', 'uSelf', 'uTex', 'uEdge', 'uAlpha', 'uSelfOn', 'uOut', 'uEnd', 'uOpen', 'uNear'];
 
 export function createPlanePainter({ onLost = () => {}, makeCanvas = () => document.createElement('canvas') } = {}) {
   let gl = null;
@@ -104,6 +105,8 @@ export function createPlanePainter({ onLost = () => {}, makeCanvas = () => docum
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform4f(at.uView, l.cx, l.cy, vw, vh);
       gl.uniform1f(at.uBend, l.bend);
+      const near = l.near ?? 1; // flying through the volume, only what is right at the eye
+      gl.uniform2f(at.uNear, 0.02 + 0.08 * near, 0.08 + 0.26 * near);
       gl.uniform1f(at.uOpen, l.open);
       drawn = false;
       edges = null;

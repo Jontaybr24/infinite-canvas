@@ -142,6 +142,12 @@
   - Known (v1.5): with 2,000 spaces in sight the turning volume paints 60 backgrounds on each wall and the flat canvas 300, the largest first. Nobody has tried claiming on a real phone.
 - v1.7.0 (owner's wishes, by Claude Opus 5.6): 3D brush on real axes. Free Hand | X + Y | X + Z | Y + Z; Ctrl swaps out X, Shift swaps out Y (`public/shared/brush-planes.js`); three anchor lines with reference points instead of the two nested shells (`public/js/space-guide.js`). `nearestLevels` had no use any more and is gone. Tests: `test/brush-planes.test.js` replaces the test of the old Shift and Ctrl directions and of the old guide in `test/space-view.test.js`.
 - Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
+- v1.8.0 (owner's wish, by Claude Opus 5.6): Fly, the third way to look at a shape (section 0 of `BLUEPRINT-3D.md`).
+  - New: `public/js/volume-fly.js`, `test/volume-fly.test.js`, parts `fly` and `flyland` of `scripts/e2e.mjs`. The fake view in `test/volume-layers.test.js` got the new property `flies`.
+  - `scripts/e2e.mjs` has `page.idle()`: without a graphics card the walls at the back take up to 10 s, which made "stays the way it was let go" fail.
+  - Fixed on the way: a link into the open volume kept the middle of the screen it had measured while the page was still loading (22 px off), and could use a wall picture made around another middle.
+  - Known (also in v1.7.0): after opening a link into the open volume, 2 to 5% of the picture still changes when the first landing ends. Landing after the Free button is exact.
+  - Known: right in front of a wall its drawings look soft, because the pictures of the walls are made for the distance of Free. Not tried with a real graphics card or on a real phone.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.

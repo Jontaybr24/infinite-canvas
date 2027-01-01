@@ -30,6 +30,7 @@ export function referencePoints(name, M, at) {
 
 export function paintGuide(ctx, { name, M, look: l, px }, tip, plane) {
   const view = [tip.x, tip.y, tip.d].map((v) => v * l.k);
+  const middle = l.shift || [0, 0, 0]; // of the volume: in Fly it is somewhere else
   const unit = (l.wall / px) * FACE_UNIT; // how far a wall reaches on the canvas
   ctx.save();
   ctx.lineJoin = 'round';
@@ -48,8 +49,8 @@ export function paintGuide(ctx, { name, M, look: l, px }, tip, plane) {
     ctx.stroke();
   }
   const [tx, ty] = toScreen(l, view);
-  const spots = referencePoints(name, M, planeToSpace(M, tip.x, tip.y, tip.d).map((v) => v / unit))
-    .map(({ axis, p }) => ({ axis, at: toScreen(l, matMulVec(M, p).map((v) => v * l.wall)) }))
+  const spots = referencePoints(name, M, planeToSpace(M, ...view.map((v, i) => (v - middle[i]) / l.k)).map((v) => v / unit))
+    .map(({ axis, p }) => ({ axis, at: toScreen(l, matMulVec(M, p).map((v, i) => v * l.wall + middle[i])) }))
     .filter(({ at }) => at[2] > 0.05); // not behind the eye
   for (const { axis, at: [x, y] } of spots) {
     for (const [color, width] of [[DARK, 4], [AXIS_COLORS[axis], 1.8]]) {

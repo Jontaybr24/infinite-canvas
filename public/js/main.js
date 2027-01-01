@@ -210,7 +210,7 @@ const navBar = createNavBar({
   onZoom: (dir) => input.zoomStep(dir),
   onShapes: () => showAllShapes(),
 });
-const goFree = () => ensureSolidController().then((c) => c.setFree(true));
+const goFree = () => ensureSolidController().then((c) => c.setFree());
 // To 0, 0, 0 on the first face. False on that face itself, where a plain glide is enough.
 function goOrigin() {
   if (solidState.faceIndex === 0 && !(solidCtrl && solidCtrl.isLifted)) return false;

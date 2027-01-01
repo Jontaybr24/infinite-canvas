@@ -25,6 +25,7 @@ const JOIN_TOUCH_PX = 16;
 const DEEPEN_PX_PER_SEC = 240;
 const NEAR = 0.72; // how close to the eye the tip goes, in distances between the eye and the middle,
 const FAR = 9; // and how far away
+const ARM = 0.6; // once the middle of the volume is closer than this or behind the eye, free hand strokes stay so far in front of it
 const JOIN_BODY_PX = 600; // marks closer than this belong to the same place
 const GLIDE_MS = 70; // scroll steps are spread out, so the line bends instead of making stairs
 const ZOOM_MIN = 2 ** -10.95;
@@ -93,13 +94,14 @@ export function packStroke(meta, pts, solid) {
 
 // `getFrame()` says where the volume is: { name, body, px, wall, q, M, mid, at, camera, look }. `px` pixels show FACE_UNIT of the
 // canvas in the middle, `mid` is the point of space there, and `look` says how it is seen (volume-look.js).
-// The tip counts from the middle in canvas units: right, down, and `d` away from the eye.
+// The tip counts from the middle of the view in canvas units: right, down, and `d` away from the eye. In Fly the volume is
+// somewhere else: `middle` is where.
 export function createSpaceBrush({ getFrame, getMarks, getClaims = () => [], host, onChange }) {
   const pressure = createPenPressure();
   let plane = 'free'; // chosen with a button,
   let way = 'free'; // and with the keys that are held now
   let tip = null; // { sx, sy, x, y, d }: on the screen, and in the volume
-  let anchor = [0, 0, 0]; // the plane goes through this point of space, counted from the middle; stays from stroke to stroke
+  let anchor = [0, 0, 0]; // the plane goes through this point of space, counted from the middle of the volume; stays from stroke to stroke
   let ownDepth = false; // chosen by hand, so strokes do not jump to the marks they start on
   let last = null; // last pointer spot
   let pts = null; // { x, y, p, z } on the plane of `meta.view`
@@ -109,7 +111,12 @@ export function createSpaceBrush({ getFrame, getMarks, getClaims = () => [], hos
   let tickAt = 0;
 
   const unitOf = (f) => (f.wall / f.px) * FACE_UNIT; // how far a wall reaches on the canvas
-  const inReach = (l, d) => { const eye = l.bend > 0 ? 1 / (l.bend * l.k) : (4 * l.wall) / l.k; return Math.max(-NEAR * eye, Math.min(FAR * eye, d)); };
+  const eyeOf = (l) => (l.bend > 0 ? 1 / (l.bend * l.k) : (4 * l.wall) / l.k); // how far away it is
+  const inReach = (l, d) => Math.max(-NEAR * eyeOf(l), Math.min(FAR * eyeOf(l), d));
+  const facingDepth = (l, d) => Math.max(d, -ARM * eyeOf(l));
+  const middle = (l) => (l.shift || [0, 0, 0]).map((v) => v / l.k);
+  // The tip as a point of space, counted from the middle of the volume
+  const tipIn = (f) => { const [x, y, d] = middle(f.look); return planeToSpace(f.M, tip.x - x, tip.y - y, tip.d - d); };
 
   // The tip under a spot of the screen
   function put(sx, sy, depth) {
@@ -126,8 +133,12 @@ export function createSpaceBrush({ getFrame, getMarks, getClaims = () => [], hos
     tip = { sx, sy, x, y, d };
   }
 
-  const hold = () => { anchor = planeToSpace(getFrame().M, tip.x, tip.y, tip.d); };
-  const anchorSeen = (f) => { const [x, y, d] = spaceToPlane(f.M, anchor); return { x, y, d }; };
+  const hold = () => { anchor = tipIn(getFrame()); };
+  const anchorSeen = (f) => {
+    const at = middle(f.look);
+    const [x, y, d] = spaceToPlane(f.M, anchor).map((v, i) => v + at[i]);
+    return { x, y, d: way === 'free' ? facingDepth(f.look, d) : d };
+  };
   // How deep the plane lies under a spot, or null when it is seen from the side there
   function under(sx, sy) {
     const f = getFrame();
@@ -212,7 +223,7 @@ export function createSpaceBrush({ getFrame, getMarks, getClaims = () => [], hos
     hoverTo(e, sx, sy);
     if (way === 'free' && !ownDepth) {
       const joined = marksAt(getMarks(), tip.sx, tip.sy, f.camera, e.pointerType === 'touch' ? JOIN_TOUCH_PX : JOIN_PX)[0];
-      put(tip.sx, tip.sy, joined ? (joined.z - f.camera.camDist) * SPACE_UNIT : 0);
+      put(tip.sx, tip.sy, joined ? (joined.z - f.camera.camDist) * SPACE_UNIT : facingDepth(f.look, middle(f.look)[2]));
       hold();
     }
     const style = host.getToolState();
@@ -282,7 +293,7 @@ export function createSpaceBrush({ getFrame, getMarks, getClaims = () => [], hos
     // Z of the tip: 0 = in the middle, 1 = as deep as a wall is away from it
     get depth() {
       const f = getFrame();
-      const p = tip ? planeToSpace(f.M, tip.x, tip.y, tip.d) : anchor;
+      const p = tip ? tipIn(f) : anchor;
       const { z } = axesOf(f.name, f.M);
       return (p[0] * z[0] + p[1] * z[1] + p[2] * z[2]) / unitOf(f);
     },

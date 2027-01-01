@@ -42,14 +42,14 @@ export function parseCoordsFromSearch(search) {
 }
 
 // `turn`: the volume is open and turned like this (a quaternion)
-export function formatCoordsQuery({ x, y, z, s, f, turn }) {
+export function formatCoordsQuery({ x, y, z, s, f, turn, eye }) {
   const cz = clamp(Number.isFinite(z) ? z : 0, Z_MIN, Z_MAX);
   const zoom = 2 ** cz;
   const xyDec = clamp(Math.ceil(Math.log10(Math.max(1, zoom * 16))), 0, 4);
   const sx = cleanNum(clamp(Number.isFinite(x) ? x : 0, WORLD_MIN, WORLD_MAX), xyDec);
   const sy = cleanNum(clamp(Number.isFinite(y) ? y : 0, WORLD_MIN, WORLD_MAX), xyDec);
   const sz = cleanNum(cz, 3);
-  const r = turn ? `&r=${turn.map((n) => cleanNum(n, 5)).join('_')}` : '';
+  const r = (turn ? `&r=${turn.map((n) => cleanNum(n, 5)).join('_')}` : '') + (eye ? `&e=${eye.map((n) => cleanNum(n, 5)).join('_')}` : '');
   if (typeof s === 'string' && s && s !== 'flat') {
     const sf = Number.isInteger(f) && f >= 0 ? f : 0;
     return `?s=${encodeURIComponent(s)}&f=${sf}&x=${sx}&y=${sy}&z=${sz}${r}`;

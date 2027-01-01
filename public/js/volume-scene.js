@@ -144,7 +144,7 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
 
   // Z-Axis lines run from the wall towards the middle of the open volume, deeper the closer up they were drawn. The more it
   // closes, the more they lie where the flat faces show them (castDive in face-cast.js).
-  function paintLines(ctx, l, face, plane, lines, facing, inkAlpha) {
+  function paintLines(ctx, l, face, lines, facing, inkAlpha) {
     const { k, view, pivot, open } = l;
     const mine = lines.filter((line) => line.face === face.index && !isHidden(line));
     if (mine.length === 0) return;
@@ -167,7 +167,7 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
         const flat = [0, 3, 6].map((r) => l.M[r] * p[0] + l.M[r + 1] * p[1] + l.M[r + 2] * p[2]);
         let at = flat;
         if (open > 0 && deep) {
-          const wall = onPlane({ ...plane, C: plane.C.map((c) => c * (1 - (deep.from + (deep.to - deep.from) * t))) }, (u - pivot.x) * k, (v - pivot.y) * k);
+          const wall = onPlane(planeOf(l, face, 1 - (deep.from + (deep.to - deep.from) * t)), (u - pivot.x) * k, (v - pivot.y) * k);
           at = flat.map((n, j) => lerp(n, wall[j], open));
         }
         const [x, y, w] = toScreen(l, at);
@@ -188,6 +188,7 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
       const alpha = smooth((facing - 0.12) / 0.3) * l.open;
       if (alpha < 0.02) continue;
       const { u, v } = cornerSpot(face, size * 0.75);
+      if (toScreen(l, onPlane(plane, u * l.wall, v * l.wall))[2] < 0.1) continue; // behind the eye
       const at = pieceAt(l, plane, u * l.wall, v * l.wall);
       for (const key of ['ux', 'uy', 'vx', 'vy']) at[key] *= l.wall;
       ctx.globalAlpha = alpha * 0.85;
@@ -253,7 +254,7 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
             ctx.strokeStyle = `rgba(${edge}, ${((near ? 0.62 : 0.72) * frame).toFixed(3)})`;
             ctx.stroke();
           }
-          if (lines.length > 0) paintLines(ctx, l, face, plane, lines, facing, ink);
+          if (lines.length > 0) paintLines(ctx, l, face, lines, facing, ink);
         }
       };
 

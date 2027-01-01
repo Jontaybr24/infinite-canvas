@@ -1,4 +1,4 @@
-// The small shape in the corner and the Free | Face switch below it. Free: dragging it turns the volume
+// The small shape in the corner and the Face | Free | Fly switch below it. Free and Fly: dragging it turns the volume
 // along with it. Face: only the small shape turns and lights up the face it will snap to; letting go brings
 // that face to the screen. The faces are numbered like a spindown die. Dragging the ring rolls the shape, a click on one of its faces picks that face.
 
@@ -17,7 +17,7 @@ const CLICK_PX = 4;
 const SETTLE_MS = 260;
 const ARROWS = { ArrowLeft: [0, 1, 0], ArrowRight: [0, -1, 0], ArrowUp: [1, 0, 0], ArrowDown: [-1, 0, 0] };
 
-export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach = null }) {
+export function createVolumeSpinner({ onTurn, onRelease, onFace, onMode, onReach = null }) {
   const box = document.createElement('div');
   box.className = 'volume-box ui-adaptive hidden';
   box.setAttribute('role', 'group');
@@ -28,14 +28,18 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
   canvas.setAttribute('role', 'img');
   const toggle = document.createElement('div');
   toggle.className = 'volume-mode';
-  const modes = [[true, 'Free', 'Free: see all faces around you and turn them any way you like (T)'], [false, 'Face', 'Face: draw on one face, square in front of you (T)']].map(([free, text, title]) => {
+  const modes = [
+    ['face', 'Face', 'Face: draw on one face, square in front of you (T)'],
+    ['free', 'Free', 'Free: see all faces around you and turn them any way you like (T)'],
+    ['fly', 'Fly', 'Fly: move through the shape and look any way. W A S D or the arrow keys fly, F lands on the nearest face'],
+  ].map(([mode, text, title]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = text;
     b.title = title;
-    b.addEventListener('click', (e) => { if (e.detail > 0) b.blur(); if (state && state.free !== free) onFree(free); });
+    b.addEventListener('click', (e) => { if (e.detail > 0) b.blur(); if (state && state.mode !== mode) onMode(mode); });
     toggle.append(b);
-    return [free, b];
+    return [mode, b];
   });
   box.append(canvas, toggle);
   document.body.append(box);
@@ -44,7 +48,7 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
   if (onReach) for (const type of ['pointerenter', 'pointerdown', 'focusin']) box.addEventListener(type, () => onReach());
 
   const ctx = canvas.getContext('2d');
-  let state = null; // { solid, face, free, live }: live = the way the big shape is turned, when it is in sight
+  let state = null; // { solid, face, mode, free, live, canFly }: free = all faces are in sight, live = the way the big shape is turned, when it is in sight
   let q = null; // the way the small one is turned
   let settle = null; // { from, at }: on its way to goal()
   let drag = null;
@@ -207,9 +211,10 @@ export function createVolumeSpinner({ onTurn, onRelease, onFace, onFree, onReach
       box.classList.toggle('hidden', !next);
       if (!next) { drag = settle = null; return; }
       if (drag && (drag.free !== next.free || drag.solid !== next.solid)) drag = null;
-      for (const [free, b] of modes) {
-        b.classList.toggle('active', free === next.free);
-        b.setAttribute('aria-pressed', String(free === next.free));
+      for (const [mode, b] of modes) {
+        b.classList.toggle('active', mode === next.mode);
+        b.setAttribute('aria-pressed', String(mode === next.mode));
+        if (mode === 'fly') b.hidden = !next.canFly;
       }
       if (!q || !old || old.solid !== next.solid) { q = goal(); settle = null; }
       else if (Boolean(old.live) !== Boolean(next.live) || (!next.live && !drag && old.face !== next.face)) glide();

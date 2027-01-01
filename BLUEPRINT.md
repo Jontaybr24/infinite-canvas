@@ -60,12 +60,13 @@ public/js/solid-state.js  which shape and face is open, its sheet, a camera per 
 public/js/solid-controller.js loads the volume and All Shapes on first use, and passes keys, taps and links to them
 public/shared/volume-math.js  the volume: walls that show every canvas of a shape around the same X, Y, Z; drawings nested by size
 public/shared/volume-look.js  how the open volume is seen: perspective, planes, and where 3D drawings lie in it
-public/js/volume-view.js  Free | Face inside the volume: turns, landing, the flight to Origin   volume-scene.js paints it
+public/js/volume-view.js  Face | Free | Fly inside the volume: turns, landing, the flight to Origin   volume-scene.js paints it
+public/js/volume-fly.js   Fly: where the eye is, looking around, held keys, the nearest face
 public/js/volume-gl.js    puts the pictures of the walls on planes in perspective (WebGL 2; without it the volume is seen straight on)
 public/js/volume-ends.js  both ends of a flight are the flat canvas itself, so nothing moves when a turn lands
 public/js/volume-layers.js  the pictures on its walls: loading, sorting into sheets of glass, painting bit by bit
 public/js/volume-controls.js  pointer, wheel and keys there   leave-guard.js asks before zooming out leaves the canvas
-public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Free | Face switch
+public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Face | Free | Fly switch
 public/js/face-number.js  the numbers on the faces of both, like on a spindown die (`faceNumber` in solid-state.js)
 public/js/space-view.js   All Shapes: the six shapes in the dark, flights out of and into a canvas   space-scene.js paints it
 src/outer.js              the zoom level of the outermost layer of every sheet, shown on the faces in All Shapes
