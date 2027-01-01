@@ -632,6 +632,29 @@ const parts = {
     const mine = await ask(cleo, 'GET', `/api/canvases/${main}/my-spaces`);
     check(mine.spaces.length === 1 && mine.spaces[0].outer === null, 'the space that lay in it goes back to its owner', mine.spaces);
     check((await ask(ann, 'POST', `/api/spaces/${outer.id}/restore`)).status >= 400, 'its owner cannot bring it back');
+
+    // Who runs the site may have many: a list, one tap to remove, and Undo for each
+    for (const x of [0, 9000]) await settle(m, main, { x, y: 0, z: 1 });
+    await m.goto(`${base}/?my-space=1`);
+    const count = (n) => m.waitForFunction((k) => document.querySelectorAll('.space-mine').length === k, n, { timeout: 15000 });
+    await count(2);
+    await m.click('input[value="Place a New Space"]');
+    await m.waitForSelector('.place-dock[data-kind="free"]', { timeout: 20000 });
+    await m.waitForTimeout(700);
+    await m.click('input[value="Place Here"]');
+    await m.waitForTimeout(900);
+    await m.goto(`${base}/?my-space=1`);
+    await count(3);
+    await m.look('guests-10-many');
+    await m.click('.space-mine input[value="Open"]');
+    await m.waitForSelector('.space-look');
+    await m.look('guests-11-one-of-many');
+    await m.click('input[value="‹ All My Spaces"]');
+    await count(3);
+    for (const left of [2, 1, 0]) { await m.click('.space-mine input[value="Remove"]'); await count(left); }
+    await m.look('guests-12-all-removed');
+    for (const left of [1, 2]) { await m.click('.space-gone input[value="Undo"]'); await count(left); }
+    check(await m.locator('.space-gone').count() === 1, 'many spaces are placed, removed and brought back from a list');
     for (const p of [ann, guest, cleo, m]) await p.done();
   },
 

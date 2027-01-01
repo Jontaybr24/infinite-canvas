@@ -52,7 +52,9 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
     const { method } = req;
     const answer = (status, data) => { sendJson(req, res, status, data, NO_STORE); return true; };
     const fail = (out) => answer(out.status, { error: out.error, reason: out.reason, ...(out.check ? { check: out.check } : {}) });
+    const unlimited = auth.isMaster(req);
     const tooFast = () => {
+      if (unlimited) return false;
       const rate = changeLimiter.consume(auth.getOrCreateVisitorSession(req, res), auth.getIpKey(req), nowFn());
       if (!rate.ok) answer(429, { error: 'Too many changes at once. Please wait a moment.', retryAfter: rate.retryAfter });
       return !rate.ok;
@@ -75,7 +77,7 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
         if (!user) return answer(401, { error: 'Sign in to have a space of your own.' });
         const mainId = spaces.mainOf(root.id);
         const show = (s) => ({ ...spaces.publicSpace(s, user.id), ...(s.outerId === null ? {} : { way: spaces.inside(s, user.id).trail }) });
-        return answer(200, { spaces: spaces.mine(mainId, user.id).map(show), invited: spaces.invited(mainId, user.id).map(show), unlocked: spaces.unlockedFor(mainId, user.id) });
+        return answer(200, { spaces: spaces.mine(mainId, user.id).map(show), invited: spaces.invited(mainId, user.id).map(show), unlocked: spaces.unlockedFor(mainId, user.id), ...(unlimited ? { unlimited } : {}) });
       }
       if (isList) return answer(200, { spaces: spaces.list(root.id).map((s) => spaces.publicSpace(s, user?.id ?? null)) });
       if (method !== (ask ? 'GET' : 'POST')) return false;
@@ -83,7 +85,7 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
       if (!user) return answer(401, { error: 'Sign in to have a space of your own.' });
 
       if (ask) {
-        const rate = (ask === 'free' ? searchLimiter : checkLimiter).consume(auth.getOrCreateVisitorSession(req, res), auth.getIpKey(req), nowFn());
+        const rate = unlimited ? { ok: true } : (ask === 'free' ? searchLimiter : checkLimiter).consume(auth.getOrCreateVisitorSession(req, res), auth.getIpKey(req), nowFn());
         if (!rate.ok) return answer(429, { error: 'Too fast', retryAfter: rate.retryAfter });
         const get = (k) => url.searchParams.get(k);
         const num = (k) => (get(k) === null ? NaN : Number(get(k)));
@@ -107,7 +109,7 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
       await spaces.prepare(root.id, spot);
       const now = rootBy(root.id);
       if (!now) return answer(404, { error: 'Canvas not found' });
-      const out = spaces.create(now, spot, { userId: user.id, ipKey: auth.getIpKey(req) }, limits, nowFn());
+      const out = spaces.create(now, spot, { userId: user.id, ipKey: auth.getIpKey(req), unlimited }, limits, nowFn());
       if (!out.ok) return fail(out);
       news.changed(out.space);
       return answer(201, { space: spaces.publicSpace(out.space, user.id) });
@@ -138,7 +140,7 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
     if (what === 'members') out = name ? spaces.removeMember(space, name) : spaces.addMember(space, body?.username);
     else if (what === 'place') out = spaces.move(space, rootBy(target.id) ?? target, spot, user.id);
     else if (what === 'out') out = { ok: true, space: spaces.sendOut(space) };
-    else if (what === 'restore') out = spaces.restore(space, nowFn(), limits);
+    else if (what === 'restore') out = spaces.restore(space, nowFn(), limits, unlimited);
     else if (method === 'PATCH') out = spaces.update(space, { isPublic: body?.isPublic, bg: body?.bg });
     else out = { ok: true, space: spaces.release(space, nowFn()) };
     if (!out.ok) return fail(out);

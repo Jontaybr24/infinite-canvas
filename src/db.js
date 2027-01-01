@@ -172,7 +172,8 @@ CREATE TABLE IF NOT EXISTS spaces (
   removed_at INTEGER, removed_by_mod INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_spaces_one_each ON spaces(main_id, owner_id, solid) WHERE removed_at IS NULL;
+DROP INDEX IF EXISTS idx_spaces_one_each; -- until v2.0.1; src/spaces.js says how many somebody may have
+CREATE INDEX IF NOT EXISTS idx_spaces_person ON spaces(main_id, owner_id, solid);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_spaces_home ON spaces(home_id);
 CREATE INDEX IF NOT EXISTS idx_spaces_outer ON spaces(outer_id, lies_on, face);
 

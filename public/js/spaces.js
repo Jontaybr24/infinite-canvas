@@ -58,7 +58,7 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
 
   function paintName(ctx, s, poly, top, vw, vh) {
     ctx.font = '600 12px system-ui, sans-serif';
-    const label = s.role === 'owner' ? 'My Space' : s.name;
+    const label = s.role !== 'owner' ? s.name : list.some((o) => o !== s && o.role === 'owner') ? `My Space ${s.id}` : 'My Space';
     const w = ctx.measureText(label).width + 16;
     const y0 = Math.min(...poly.map((p) => p[1]));
     const corner = poly.filter((p) => p[1] < y0 + 2).reduce((m, p) => Math.min(m, p[0]), Infinity);

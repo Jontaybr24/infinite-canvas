@@ -349,7 +349,7 @@ GET  /api/canvases/:id/spaces            {spaces:[{id, home, outer, name, owner,
 POST /api/canvases/:id/spaces {solid, on, face, x, y, z}   account needed -> 201 | 401 | 409 {reason, check?}; :id may be a space (whitelist or public)
 GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way
 GET  /api/canvases/:id/spaces/free?...   {place}: the nearest free one
-GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked}
+GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked, unlimited?}   unlimited: the master, as many spaces as they like and no 429
 PATCH /api/spaces/:id {isPublic, bg} | DELETE /api/spaces/:id   its owner only; DELETE can be undone for 10 minutes:
 POST /api/spaces/:id/restore | /place {root, on, face, x, y, z} (moves it) | /out (also the owner of the space it lies in)
 POST /api/spaces/:id/members {username} | DELETE /api/spaces/:id/members/:username

@@ -2113,6 +2113,7 @@ body.placing .stage:active { cursor: grabbing !important; }
 .space-person { display: flex; align-items: center; gap: 8px; }
 .space-person span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .space-person .report-btn { min-width: 44px; padding: 0 10px; }
+.space-mine small { display: block; overflow: hidden; text-overflow: ellipsis; opacity: 0.75; }
 .space-panel .account-inline-form { display: flex; gap: 6px; }
 .space-panel .account-inp { flex: 1; min-width: 0; min-height: 44px; font-size: 16px; }
 .space-give { border-color: rgba(244, 63, 94, 0.4); }

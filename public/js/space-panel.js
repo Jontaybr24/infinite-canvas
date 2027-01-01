@@ -1,4 +1,4 @@
-// "My Spaces": where the person's space lies, its background, who may draw in it, the guests in it, and giving it
+// "My Spaces": a list for somebody who has several, and for each where it lies, its background, who may draw in it, the guests in it, and giving it
 // back. Loaded on first use. Everything is saved at once; inside the space the canvas shows it while a color is picked.
 
 import { ANGLES, MAX_COLORS } from '../shared/backgrounds.js';
@@ -41,27 +41,32 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast 
   panel.append(head, main);
   document.body.append(panel);
 
-  let mine = null;
+  let all = [];
+  let unlimited = false; // may have as many as they like
+  let mine = null; // the one whose settings are shown; null: the list, or nothing yet
   let invited = [];
   let guests = [];
   let inside = null; // { used, room }
-  let gone = null; // given back a moment ago
+  let gone = []; // given back a moment ago, the last one at the end
   let timer = 0;
   let colors = [];
   let type = 'none';
   let angle = 90;
 
-  const call = async (method, path, body) => {
-    const res = await api(method, `/api/spaces/${mine?.id ?? gone?.id}${path}`, body);
+  const call = async (method, path, body, id = mine.id) => {
+    const res = await api(method, `/api/spaces/${id}${path}`, body);
     if (!res.ok) onToast(res.data?.error || 'No connection. Please try again.', 3000);
     return res.ok ? res.data : null;
   };
 
-  async function load() {
+  // `id`: the one to show; null: the list. Without it the one shown now, or the one the person is in
+  async function load(id = mine?.id ?? spaces.here?.id) {
     const res = await api('GET', `/api/canvases/${rootId}/my-spaces`);
     if (open !== self) return;
     if (!res.ok) { main.textContent = ''; main.append(el('p', 'account-empty', res.data?.error || 'No connection. Please try again.')); return; }
-    [mine = null] = res.data.spaces;
+    all = res.data.spaces;
+    unlimited = Boolean(res.data.unlimited);
+    mine = all.find((s) => s.id === id) ?? (hasList() ? null : all[0] ?? null);
     invited = res.data.invited;
     guests = [];
     inside = null;
@@ -76,6 +81,32 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast 
       angle = bg?.angle ?? 90;
     }
     render();
+  }
+
+  // ---- several spaces ----
+  const hasList = () => unlimited || all.length > 1;
+  async function giveBack(s) {
+    if (timer) { clearTimeout(timer); await save(); }
+    if (!await call('DELETE', '', undefined, s.id)) return;
+    gone.push(s);
+    load(null);
+  }
+  function renderList() {
+    main.append(wide('Place a New Space', () => { close(); onPlace(null); }, 'primary'));
+    if (all.length === 0) main.append(el('p', 'account-empty', 'You have no spaces on this canvas. You can place as many as you like.'));
+    for (const s of all) {
+      const marks = s.sheets.reduce((n, sheet) => n + sheet.strokeCount, 0);
+      const where = s.outer === null ? 'Not on the canvas' : s.way.length > 0 ? `In ${s.way.at(-1).name}` : `X ${Math.round(s.x)}, Y ${Math.round(s.y)}`;
+      const row = el('div', 'space-person space-mine');
+      const words = el('span', '', `Space ${s.id}${spaces.here?.id === s.id ? ' (you are here)' : ''}`);
+      words.append(el('small', '', `${where} · ${marks === 1 ? '1 mark' : `${marks} marks`}`));
+      const settings = wide('Open', () => load(s.id));
+      settings.setAttribute('aria-label', `Open the settings of Space ${s.id}`);
+      const remove = wide('Remove', () => { remove.disabled = true; giveBack(s).finally(() => { remove.disabled = false; }); }, 'space-give');
+      remove.setAttribute('aria-label', `Remove Space ${s.id}`);
+      row.append(words, settings, remove);
+      main.append(row);
+    }
   }
 
   // ---- background ----
@@ -167,18 +198,22 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast 
 
   function render() {
     main.textContent = '';
-    if (gone) {
+    if (gone.length > 0) {
+      const last = gone.at(-1);
+      const many = gone.length > 1;
       const box = el('div', 'space-gone');
-      box.append(el('p', 'account-empty', 'You gave your space back. It will be deleted in 10 minutes.'), wide('Undo', async () => {
-        const data = await call('POST', '/restore');
-        if (data) { gone = null; onToast(data.space.outer === null ? 'Your space is back. Something else lies at its old place, so please place it again.' : 'Your space is back.', 4000); load(); }
+      box.append(el('p', 'account-empty', many ? `You removed ${gone.length} spaces. Each is deleted after 10 minutes. Undo brings back the last one.` : hasList() ? 'You removed a space. It will be deleted in 10 minutes.' : 'You gave your space back. It will be deleted in 10 minutes.'), wide('Undo', async () => {
+        const data = await call('POST', '/restore', undefined, last.id);
+        if (data) { gone = gone.filter((s) => s !== last); onToast(data.space.outer === null ? 'Your space is back. Something else lies at its old place, so please place it again.' : 'Your space is back.', 4000); load(mine?.id ?? null); }
       }, 'primary'));
       main.append(box);
     }
-    if (!mine) {
+    if (!mine && hasList()) renderList();
+    else if (!mine) {
       main.append(el('p', 'account-empty', 'A space is a small canvas of your own inside this one. Everybody can look into it, but only you and the people you invite can draw there, and it needs no ink.'));
-      main.append(wide(gone ? 'Place a New Space' : 'Place My Space', () => { close(); onPlace(null); }, gone ? '' : 'primary'));
+      main.append(wide(gone.length > 0 ? 'Place a New Space' : 'Place My Space', () => { close(); onPlace(null); }, gone.length > 0 ? '' : 'primary'));
     } else {
+      if (hasList()) main.append(wide('‹ All My Spaces', async () => { if (timer) { clearTimeout(timer); await save(); } load(null); }), title(`Space ${mine.id}`));
       const isHere = spaces.here?.id === mine.id;
       const row = el('div', 'space-kinds two');
       if (!isHere) row.append(wide('Go There', () => onGo(mine), 'primary'));
@@ -217,10 +252,7 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast 
       give.addEventListener('click', async () => {
         if (!sure) { give.value = 'Really? This deletes everything in it'; sure = setTimeout(() => { sure = 0; give.value = 'Give Back This Space'; }, 4000); return; }
         clearTimeout(sure);
-        clearTimeout(timer);
-        timer = 0;
-        const old = mine;
-        if (await call('DELETE', '')) { gone = old; load(); }
+        giveBack(mine);
       });
       main.append(give);
     }

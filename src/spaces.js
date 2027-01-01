@@ -205,18 +205,19 @@ function createSpaces(dbCtx) {
     return seen.ok ? seen : { ...refuse(409, 'This place is not free.', 'taken'), check: seen };
   }
 
-  function create(outerRoot, spot, { userId, ipKey }, limits, nowMs) {
+  // `unlimited`: the site's owner has as many spaces as they like. Only the room of the canvas ends that.
+  function create(outerRoot, spot, { userId, ipKey, unlimited = false }, limits, nowMs) {
     const mainId = mainOf(outerRoot.id);
     return dbCtx.tx(() => {
       if (!unlockedFor(mainId, userId).includes(spot.solid)) return refuse(403, 'You have not unlocked this shape yet.', 'locked');
-      if (sql.ofPerson.all(mainId, userId).some((s) => s.solid === spot.solid)) return refuse(409, 'You already have this space on this canvas.', 'one');
-      if (sql.people.get(mainId, ipKey, userId).n >= MAX_PER_NETWORK) return refuse(409, 'Too many people from your network have a space here.', 'network');
+      if (!unlimited && sql.ofPerson.all(mainId, userId).some((s) => s.solid === spot.solid)) return refuse(409, 'You already have this space on this canvas.', 'one');
+      if (!unlimited && sql.people.get(mainId, ipKey, userId).n >= MAX_PER_NETWORK) return refuse(409, 'Too many people from your network have a space here.', 'network');
       if (sql.used.get(mainId).own >= limits.SPACES_MAX_BYTES * 0.98) return refuse(409, 'There is no room for new spaces on this canvas right now.', 'room');
       const may = mayPlace(outerRoot, spot, userId);
       if (!may.ok) return may;
       const main = stmts.getCanvasById.get(mainId);
       const home = Number(sql.insertHome.run(`${cap(spot.solid)} Space`, main.state, nowMs, main.closes_at, null, null, limits.SPACE_MAX_BYTES).lastInsertRowid);
-      const old = sql.gone.get(mainId, userId, spot.solid); // the one given back before cannot return any more
+      const old = unlimited ? null : sql.gone.get(mainId, userId, spot.solid); // the one given back before cannot return any more
       if (old) sql.setRemoved.run(0, 0, old.id);
       const id = Number(sql.insert.run(mainId, home, userId, ipKey, spot.solid, outerRoot.id, spot.on, spot.face, spot.x, spot.y, spot.z, 0, null, nowMs).lastInsertRowid);
       sql.setHome.run(id, home);
@@ -243,12 +244,12 @@ function createSpaces(dbCtx) {
   const release = (space, nowMs, byMod = false) => { sql.setRemoved.run(nowMs, byMod ? 1 : 0, space.id); return byId(space.id); };
 
   // Undoes a release. When something else lies there by now, the space goes to its owner's list.
-  function restore(space, nowMs, limits) {
+  function restore(space, nowMs, limits, unlimited = false) {
     if (space.removedAt === null) return { ok: true, space };
     if (space.byMod) return refuse(403, 'This space was removed by a moderator.', 'moderated');
     return dbCtx.tx(() => {
       if (nowMs - space.removedAt > limits.UNDO_WINDOW_MS) return refuse(409, 'It is too late to bring this space back.', 'late');
-      if (sql.ofPerson.all(space.mainId, space.ownerId).some((s) => s.solid === space.solid)) return refuse(409, 'You already have a new one.', 'one');
+      if (!unlimited && sql.ofPerson.all(space.mainId, space.ownerId).some((s) => s.solid === space.solid)) return refuse(409, 'You already have a new one.', 'one');
       sql.setRemoved.run(null, 0, space.id);
       if (space.outerId !== null && (byHome(space.outerId)?.removedAt ?? null) === null && check(space.outerId, space, space.id).ok) return { ok: true, space: byId(space.id) };
       return { ok: true, space: sendOut(space) };

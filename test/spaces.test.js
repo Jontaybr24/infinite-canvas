@@ -1,9 +1,13 @@
 // Spaces: who may look, draw, erase and place there, where one fits, and who pays.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { closeCanvas, updateCanvas } from '../src/canvases.js';
 import { createCanvasImporter, exportCanvas } from '../src/canvas-file.js';
+import { openDb } from '../src/db.js';
 import { spacesFor } from '../src/spaces.js';
 import { removeStrokes, restoreStrokes } from '../src/strokes.js';
 import { line, mark3d, site } from './helpers/space-site.js';
@@ -239,6 +243,47 @@ test('the owner pays with room, strangers with ink, and nobody uses up the room 
   assert.equal((await guest.draw(long(960), space.home)).reason, 'space_full');
   assert.equal(count(db, "SELECT COUNT(*) AS n FROM canvases WHERE state = 'closed'"), 0);
 }));
+
+test('the master has as many spaces as they like, everybody else one', () => site(async ({ app, visitor }) => {
+  const [master, ann] = [await visitor(), await visitor('ann')];
+  for (const name of ['bob', 'cem']) assert.equal((await (await visitor(name)).place(spot(name === 'bob' ? -5000 : -9000))).status, 201);
+  await ann.place(spot(-13000));
+  await master.call('POST', '/api/auth/login', { username: 'master', password: 'pw' });
+  // Faster than others may, and although three people of this network have one
+  const made = [];
+  for (let i = 0; i < 25; i++) {
+    const res = await master.place(spot(5000 + i * 3000));
+    assert.equal(res.status, 201, res.error);
+    made.push(res.space);
+  }
+  const mine = await master.mine();
+  assert.deepEqual([mine.spaces.length, mine.unlimited], [25, true]);
+  assert.equal((await master.place(spot(5000))).reason, 'taken', 'but never on top of each other');
+  assert.equal((await master.place(spot(0, 0, { z: 2 }), made[0].home)).status, 201, 'also inside one of them');
+
+  for (const s of made.slice(0, 20)) assert.equal((await master.call('DELETE', `/api/spaces/${s.id}`)).status, 200);
+  for (const s of made.slice(0, 2)) assert.equal((await master.call('POST', `/api/spaces/${s.id}/restore`)).status, 200);
+  assert.equal((await master.place(spot(5000 + 5 * 3000))).status, 201);
+  assert.equal((await master.call('POST', `/api/spaces/${made[7].id}/restore`)).status, 200, 'a new one does not end the undo of others');
+  assert.equal((await master.mine()).spaces.length, 10);
+
+  const own = await ann.mine();
+  assert.deepEqual([own.spaces.length, own.unlimited], [1, undefined]);
+  assert.equal((await ann.place(spot(-20000))).reason, 'one');
+  assert.ok(app);
+}));
+
+test('a database from before, in which everybody had one space at most, lets the master have more', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-spaces-old-'));
+  try {
+    const old = openDb(dir);
+    old.db.exec('CREATE UNIQUE INDEX idx_spaces_one_each ON spaces(main_id, owner_id, solid) WHERE removed_at IS NULL');
+    old.db.close();
+    const now = openDb(dir);
+    assert.equal(count(now.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'idx_spaces_one_each'"), 0);
+    now.db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('reports and hidden drawings in a space reach the moderators of its canvas', () => site(async ({ app, canvas, visitor }) => {
   const [ann, guest] = [await visitor('ann'), await visitor()];
