@@ -71,7 +71,7 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
       if (!root) return answer(404, { error: 'Canvas not found' });
       const ask = m[3];
       const isList = !ask && method === 'GET';
-      const user = auth.getAccount(req, dbCtx, !isList || m[2] === 'my-spaces');
+      const user = auth.getAccount(req, !isList || m[2] === 'my-spaces');
       if (user && m[2] === 'my-spaces') spaces.room.saw(user.id, nowFn());
       if (m[2] === 'my-spaces') {
         if (!isList) return false;
@@ -125,7 +125,7 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
     const allowed = what === '' ? ['PATCH', 'DELETE'] : what === 'members' && name ? ['DELETE'] : name ? [] : ['POST'];
     if (!allowed.includes(method)) return false;
     if (!auth.checkSameOrigin(req)) return answer(403, { error: 'Origin mismatch' });
-    const user = auth.getAccount(req, dbCtx);
+    const user = auth.getAccount(req);
     if (!user) return answer(401, { error: 'Sign in required' });
     if (tooFast()) return true;
     const body = method === 'DELETE' ? null : await readJsonBody(req, limits.BODY_MAX_BYTES);

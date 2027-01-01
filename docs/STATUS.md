@@ -177,6 +177,7 @@
   - From outside a space is a body (`public/js/space-body.js`), turned a little while it is small and straight when one enters. In the volume it is a picture of that body on the wall.
   - First start saves the old database as `data/backups/pre-2.1-<time>-canvas.db`. Tests: `test/space-unlocks.test.js`, part `unlocks` of `scripts/e2e.mjs`.
   - Known: from outside, marks of the 3D brush only show on faces that have a drawing of their own. The server still takes marks for other shapes inside a space when they do not come from the page.
+  - Staying signed in (owner's wish): sign-ins moved from memory to the table `sign_ins` (`src/sign-ins.js`, `test/sign-ins.test.js`). Restarts sign nobody out any more; 30 days after the last visit for everybody (`SIGN_IN_MS`, renewed by `/api/me` and the dashboards at most once a day). A new MASTER_PASSWORD ends the master's sign-ins.
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.

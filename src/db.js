@@ -111,6 +111,14 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 
+-- who: a moderator's or artist's id; for the owner a mark that changes with the password
+CREATE TABLE IF NOT EXISTS sign_ins (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  who TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS user_bookmarks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

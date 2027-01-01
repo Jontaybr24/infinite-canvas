@@ -204,6 +204,7 @@ const RELEASE_NOTES = [
       '- Seen from Outside: spaces are solid shapes now, with the drawings on every side you can see. Zoom in and they turn to face you.',
       '- More Room: your spaces share up to 50 MB. The share gets smaller as more people come, but 2 MB are always yours, and nothing you have drawn is ever taken away.',
       '- Ink on the Big Canvas: how much you get depends on how many people usually draw at the same time.',
+      '- Stay Signed In: you stay signed in for 30 days after your last visit.',
     ].join('\n'),
   },
 ];

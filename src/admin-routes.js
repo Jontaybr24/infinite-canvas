@@ -111,7 +111,7 @@ export function createAdminHandler({
         password = body?.password;
       }
       const ipKey = auth.getIpKey(req);
-      const result = auth.attemptMasterLogin(req, res, password, ipKey, username, dbCtx);
+      const result = auth.attemptMasterLogin(req, res, password, ipKey, username);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);

@@ -194,6 +194,7 @@ export function createRouter({
     setBaseHeaders(res, isAdminRoute || isModRoute);
 
     try {
+      if ((isAdminRoute || isModRoute) && req.method === 'GET') auth.keepSignedIn(req, res);
       if (isAdminRoute) {
         await handleAdmin(req, res, pathname);
         return;
@@ -250,7 +251,7 @@ export function createRouter({
         canvas.timeRange = bounds && bounds.minAt != null
           ? { minAt: bounds.minAt, maxAt: bounds.maxAt }
           : null;
-        if (space) canvas.space = spacesFor(dbCtx).inside(space, auth.getAccount(req, dbCtx, false)?.id ?? null, limits, nowFn());
+        if (space) canvas.space = spacesFor(dbCtx).inside(space, auth.getAccount(req, false)?.id ?? null, limits, nowFn());
         sendJson(req, res, 200, { canvas }, { 'Cache-Control': 'no-store' });
         return;
       }
@@ -514,7 +515,7 @@ export function createRouter({
         const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
         const sessionId = auth.getOrCreateVisitorSession(req, res);
         const painterKey = auth.getOrCreatePainterKey(req, res);
-        const user = auth.getAccount(req, dbCtx);
+        const user = auth.getAccount(req);
         const wantSign = user && (body?.signArt !== undefined ? Boolean(body.signArt) : Boolean(user.signArt));
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
@@ -599,7 +600,7 @@ export function createRouter({
           strokeId: Number(m[1]),
           sessionId,
           ipKey: auth.getIpKey(req),
-          userId: auth.getAccount(req, dbCtx)?.id ?? null,
+          userId: auth.getAccount(req)?.id ?? null,
           isMaster,
           nowMs: nowFn(),
           limits,

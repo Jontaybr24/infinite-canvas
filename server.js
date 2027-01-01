@@ -30,7 +30,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   });
 
   const dbCtx = openDb(config.dataDir);
-  const auth = createAuth(config, nowFn);
+  const auth = createAuth(config, nowFn, dbCtx);
   const events = createEventHub(config.limits, (cid) => resolveRootId(dbCtx, cid));
   const rateLimiter = createRateLimiter(config.limits);
   const safety = createSafetyManager(dbCtx, config.limits);

@@ -65,7 +65,8 @@ export const LIMITS = Object.freeze({
   CLOSING_SOON_RATIO: 0.9,
   CLOSING_SOON_MS: 24 * 60 * 60 * 1000,
 
-  MASTER_COOKIE_MS: 12 * 60 * 60 * 1000,
+  SIGN_IN_MS: 30 * 24 * 60 * 60 * 1000, // signed in until this long after the last visit
+  SIGN_IN_RENEW_MS: 24 * 60 * 60 * 1000,
   LOGIN_MAX_TRIES: 5,
   LOGIN_WINDOW_MS: 15 * 60 * 1000,
   TITLE_MAX_LEN: 120,

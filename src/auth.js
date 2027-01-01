@@ -7,9 +7,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { chosenMasterName, masterName } from './master-init.js';
 import { plainName } from './names.js';
+import { createSignIns } from './sign-ins.js';
 
 const scrypt = promisify(crypto.scrypt); // off the main thread: hashing takes tens of milliseconds
-const MAX_KEYS = 5000; // sessions and failed tries kept before the outdated ones are swept
+const MAX_KEYS = 5000; // networks with failed tries kept before the outdated ones are swept
 
 export function loadOrCreateSecret(dataDir) {
   if (!dataDir || dataDir === ':memory:') {
@@ -182,13 +183,20 @@ export function checkSameOrigin(req) {
   }
 }
 
-export function createAuth(config, nowFn) {
+export function createAuth(config, nowFn, dbCtx) {
   const secret = loadOrCreateSecret(config.dataDir);
   const masterEnabled = config.masterPassword.length > 0;
   const masterDigest = masterEnabled ? sha256(config.masterPassword) : null;
-  const masterTokens = new Map(); // sha256Hex -> expiresAt
-  const modTokens = new Map(); // sha256Hex -> { modId, username, expiresAt }
-  const userTokens = new Map(); // sha256Hex -> { userId, expiresAt }
+  // Changes with the password, and tells nothing about it without the server's secret
+  const ownerMark = masterEnabled
+    ? crypto.createHmac('sha256', secret).update(`owner:${config.masterPassword}`).digest('hex') : null;
+  const signIns = createSignIns({
+    db: dbCtx.db,
+    limits: config.limits,
+    nowFn,
+    readCookies: parseCookies,
+    setCookie: (req, res, cookie) => appendSetCookie(res, cookie + (isSecureRequest(req, config.trustProxy) ? '; Secure' : '')),
+  });
   // Failed tries by network, each kept with the name it was for: getting into one account never
   // forgives failed tries on another. The master password has a list of its own.
   const tries = { master: new Map(), account: new Map(), invite: new Map(), register: new Map() };
@@ -234,20 +242,7 @@ export function createAuth(config, nowFn) {
     return crypto.createHmac('sha256', secret).update(`painter:${pid}`).digest('hex').slice(0, 32);
   }
 
-  function isMaster(req) {
-    if (!masterEnabled) return false;
-    const cookies = parseCookies(req);
-    const token = cookies.master;
-    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) return false;
-    const hash = sha256(token).toString('hex');
-    const exp = masterTokens.get(hash);
-    if (!exp) return false;
-    if (nowFn() >= exp) {
-      masterTokens.delete(hash);
-      return false;
-    }
-    return true;
-  }
+  const isMaster = (req) => masterEnabled && signIns.who(req, 'master') === ownerMark;
 
   function sweep(map, isOld) {
     if (map.size < MAX_KEYS) return;
@@ -299,29 +294,18 @@ export function createAuth(config, nowFn) {
   }
 
   // Password alone, until the owner has chosen a name; then the name is needed here as well.
-  function attemptMasterLogin(req, res, password, ipKey, username, dbCtx) {
-    const chosen = dbCtx ? chosenMasterName(dbCtx) : null;
+  function attemptMasterLogin(req, res, password, ipKey, username) {
+    const chosen = chosenMasterName(dbCtx);
     const result = checkMasterPassword(chosen && plainName(username) !== chosen ? null : password, ipKey);
     if (result.ok) createMasterSession(req, res);
     return result;
   }
 
-  function createMasterSession(req, res) {
-    const nowMs = nowFn();
-    const token = crypto.randomBytes(32).toString('hex');
-    const maxAgeSec = Math.floor(config.limits.MASTER_COOKIE_MS / 1000);
-    sweep(masterTokens, (expiresAt) => expiresAt <= nowMs);
-    masterTokens.set(sha256(token).toString('hex'), nowMs + config.limits.MASTER_COOKIE_MS);
-    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
-    appendSetCookie(
-      res,
-      `master=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${secure}`,
-    );
-  }
+  const createMasterSession = (req, res) => signIns.start(req, res, 'master', ownerMark);
 
   // Name and password against the owner, the moderators and/or the artists. Tries count before the slow check
   // runs, so sending many at once gives no extra ones.
-  async function attemptAccountLogin(req, res, username, password, ipKey, dbCtx, kinds) {
+  async function attemptAccountLogin(req, res, username, password, ipKey, kinds) {
     const lock = checkAuthLockout(ipKey, 'account');
     if (lock.locked) return lockedAnswer(lock);
     const name = plainName(username);
@@ -348,93 +332,25 @@ export function createAuth(config, nowFn) {
       if (!await verifyPassword(password, row.password_hash)) continue;
       forgiveTries(ipKey, 'account', name);
       if (kind === 'mod') {
-        createModSession(req, res, row);
+        signIns.start(req, res, 'mod', row.id);
         return { ok: true, kind, moderator: { id: row.id, username: row.username } };
       }
-      createUserSession(req, res, row);
+      signIns.start(req, res, 'user', row.id);
       return { ok: true, kind, user: formatPublicUser(row) };
     }
     return { ok: false, status: 401, error: 'Wrong name or password' };
   }
 
   // The one sign-in page. Staff access opens only for an exact plain name together with its password.
-  async function signIn(req, res, username, password, ipKey, dbCtx) {
-    return attemptAccountLogin(req, res, username, password, ipKey, dbCtx, masterEnabled ? ['master', 'mod', 'user'] : ['user']);
+  async function signIn(req, res, username, password, ipKey) {
+    return attemptAccountLogin(req, res, username, password, ipKey, masterEnabled ? ['master', 'mod', 'user'] : ['user']);
   }
 
-  function logoutMaster(req, res) {
-    const cookies = parseCookies(req);
-    const token = cookies.master;
-    if (typeof token === 'string' && /^[0-9a-f]{64}$/.test(token)) {
-      masterTokens.delete(sha256(token).toString('hex'));
-    }
-    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
-    appendSetCookie(
-      res,
-      `master=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`,
-    );
+  function getModerator(req) {
+    const id = signIns.who(req, 'mod');
+    const row = id && dbCtx.stmts.getModeratorById.get(Number(id));
+    return row && row.revoked_at == null ? { id: row.id, username: row.username } : null;
   }
-
-  function createModSession(req, res, modRow) {
-    const nowMs = nowFn();
-    const token = crypto.randomBytes(32).toString('hex');
-    const hash = sha256(token).toString('hex');
-    const maxAgeSec = Math.floor(config.limits.MASTER_COOKIE_MS / 1000);
-    sweep(modTokens, (entry) => entry.expiresAt <= nowMs);
-    modTokens.set(hash, {
-      modId: modRow.id,
-      username: modRow.username,
-      expiresAt: nowMs + config.limits.MASTER_COOKIE_MS,
-    });
-    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
-    appendSetCookie(
-      res,
-      `mod=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${secure}`,
-    );
-  }
-
-  function getModerator(req, dbCtx) {
-    const cookies = parseCookies(req);
-    const token = cookies.mod;
-    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) return null;
-    const hash = sha256(token).toString('hex');
-    const entry = modTokens.get(hash);
-    if (!entry) return null;
-    if (nowFn() >= entry.expiresAt) {
-      modTokens.delete(hash);
-      return null;
-    }
-    if (dbCtx) {
-      const row = dbCtx.stmts.getModeratorById.get(entry.modId);
-      if (!row || row.revoked_at != null) {
-        modTokens.delete(hash);
-        return null;
-      }
-      return { id: row.id, username: row.username };
-    }
-    return { id: entry.modId, username: entry.username };
-  }
-
-  function logoutMod(req, res) {
-    const cookies = parseCookies(req);
-    const token = cookies.mod;
-    if (typeof token === 'string' && /^[0-9a-f]{64}$/.test(token)) {
-      modTokens.delete(sha256(token).toString('hex'));
-    }
-    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
-    appendSetCookie(
-      res,
-      `mod=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`,
-    );
-  }
-
-  function revokeModSessions(modId) {
-    for (const [hash, entry] of modTokens) {
-      if (entry.modId === modId) modTokens.delete(hash);
-    }
-  }
-
-  const USER_SESSION_MS = 7 * 24 * 3600_000;
 
   function formatPublicUser(row) {
     if (!row) return null;
@@ -447,63 +363,25 @@ export function createAuth(config, nowFn) {
     };
   }
 
-  function createUserSession(req, res, userRow) {
-    const nowMs = nowFn();
-    const token = crypto.randomBytes(32).toString('hex');
-    const hash = sha256(token).toString('hex');
-    sweep(userTokens, (entry) => entry.expiresAt <= nowMs);
-    userTokens.set(hash, { userId: userRow.id, expiresAt: nowMs + USER_SESSION_MS });
-    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
-    appendSetCookie(
-      res,
-      `ic_user=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(USER_SESSION_MS / 1000)}${secure}`,
-    );
-  }
-
-  function getUser(req, dbCtx) {
-    const cookies = parseCookies(req);
-    const token = cookies.ic_user;
-    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) return null;
-    const hash = sha256(token).toString('hex');
-    const entry = userTokens.get(hash);
-    if (!entry) return null;
-    if (nowFn() >= entry.expiresAt) {
-      userTokens.delete(hash);
-      return null;
-    }
-    if (!dbCtx) return { id: entry.userId };
-    const row = dbCtx.stmts.getUserById.get(entry.userId);
-    if (!row) {
-      userTokens.delete(hash);
-      return null;
-    }
-    return formatPublicUser(row);
-  }
-
-  function logoutUser(req, res) {
-    const cookies = parseCookies(req);
-    const token = cookies.ic_user;
-    if (typeof token === 'string' && /^[0-9a-f]{64}$/.test(token)) {
-      userTokens.delete(sha256(token).toString('hex'));
-    }
-    const secure = isSecureRequest(req, config.trustProxy) ? '; Secure' : '';
-    appendSetCookie(res, `ic_user=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+  function getUser(req) {
+    const id = signIns.who(req, 'user');
+    return id ? formatPublicUser(dbCtx.stmts.getUserById.get(Number(id))) : null;
   }
 
   // Name and dashboard of the signed-in owner or moderator, for the menus of the public pages
-  function getStaff(req, dbCtx) {
+  function getStaff(req) {
     if (isMaster(req)) return { name: chosenMasterName(dbCtx) || 'Master', home: '/master' };
-    const mod = masterEnabled ? getModerator(req, dbCtx) : null;
+    const mod = masterEnabled ? getModerator(req) : null;
     return mod ? { name: mod.username, home: '/mod' } : null;
   }
 
   // The account things on the canvas belong to. The owner and the moderators sign in without an artist account,
   // so they get one of their own the first time they need it (`create`). Nobody can sign in to it, and it shows a
   // public name, never the one they sign in with.
-  function getAccount(req, dbCtx, create = false) {
-    const user = getUser(req, dbCtx);
+  function getAccount(req, create = false) {
+    const user = getUser(req);
     if (user) return user;
-    const mod = isMaster(req) ? null : masterEnabled && getModerator(req, dbCtx);
+    const mod = isMaster(req) ? null : masterEnabled && getModerator(req);
     if (!mod && !isMaster(req)) return null;
     const { stmts } = dbCtx;
     const key = `staff_account:${mod ? mod.id : 'owner'}`;
@@ -535,15 +413,18 @@ export function createAuth(config, nowFn) {
     signIn,
     getStaff,
     formatPublicUser,
-    logoutMaster,
-    createModSession,
+    logoutMaster: (req, res) => signIns.stop(req, res, 'master'),
+    createModSession: (req, res, row) => signIns.start(req, res, 'mod', row.id),
     getModerator,
-    logoutMod,
-    revokeModSessions,
-    createUserSession,
+    logoutMod: (req, res) => signIns.stop(req, res, 'mod'),
+    revokeModSessions: (modId) => signIns.stopAll('mod', modId),
+    createUserSession: (req, res, row) => signIns.start(req, res, 'user', row.id),
+    keepSignedIn(req, res) {
+      for (const kind of ['master', 'mod', 'user']) signIns.keep(req, res, kind);
+    },
     getUser,
     getAccount,
-    logoutUser,
+    logoutUser: (req, res) => signIns.stop(req, res, 'user'),
     checkAuthLockout,
     recordAuthFailure,
     checkSameOrigin,

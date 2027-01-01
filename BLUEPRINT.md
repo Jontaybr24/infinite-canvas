@@ -47,6 +47,7 @@ src/contributors.js       smart spatial+scale+time drawing grouping & anonymous/
 src/posts.js              Master fresh-visit announcements & What's New user-facing patch notes
 src/budget.js             session + IP limits (IPv6 /64 + IPv4-mapped normalized)
 src/auth.js               master, moderator & user auth (scrypt), anonymous pid cookie, scoped IPv6 lockouts, origin check
+src/sign-ins.js           who is signed in: hashed tokens in the database, renewed while somebody keeps coming back
 src/events.js             root-routed SSE hub (stroke, sheet, remove, restore, flags, status, closed, started, live painter count)
 src/routes.js             public routing, static files, dispatch to user, master & moderator routes
 src/user-routes.js        optional public accounts (/login, /signup, /api/me, /api/auth/*, /api/bookmarks)
@@ -326,8 +327,9 @@ returning both canvas bytes and spent ink. Long fast strokes are automatically s
   The 18+ question is asked only when a visitor turns Safe Mode off (under-18 keeps it on). First visits
   display unseen Master fresh-visit announcements (`posts`). `/whats-new` presents user-facing patch notes with per-person
   unread tracking. `manifest.webmanifest`, `sw.js`, and 192/512 PNG icons make the app installable as a web app (PWA).
-- Cookies (`master`, `mod`, `uid`, `sid`, `pid`): random 32-byte tokens, stored hashed in memory for portal/user sessions,
-  HttpOnly, SameSite=Strict/Lax, Path=/, Secure on https. Logout deletes them. Every write needs an `Origin` equal to `Host`.
+- Cookies (`master`, `mod`, `ic_user`, `sid`, `pid`): HttpOnly, SameSite=Strict/Lax, Path=/, Secure on https. Sign-ins
+  (`src/sign-ins.js`) are random 32-byte tokens, hashed in the `sign_ins` table, so a restart signs nobody out. They end
+  30 days after the last visit, on sign-out, when a moderator is revoked, and the master's when MASTER_PASSWORD changes. Every write needs an `Origin` equal to `Host`.
 - No public page, script, robots.txt, sitemap or API answer may mention `/admin`, `/master`, or `/mod`. All portal
   answers: `X-Robots-Tag: noindex`, `Cache-Control: no-store`. Logged-out visits (other than login and invite pages)
   are 404, not a redirect. Portal JS is served only to signed-in Master/Moderators.

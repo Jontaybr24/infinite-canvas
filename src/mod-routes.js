@@ -141,7 +141,7 @@ export function createModHandler({
         password = body?.password;
       }
       const ipKey = auth.getIpKey(req);
-      const result = await auth.attemptAccountLogin(req, res, username, password, ipKey, dbCtx, ['mod']);
+      const result = await auth.attemptAccountLogin(req, res, username, password, ipKey, ['mod']);
       if (!result.ok) {
         const hdrs = result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {};
         sendJson(req, res, result.status, { error: result.error, retryAfter: result.retryAfter }, hdrs);
@@ -275,7 +275,7 @@ export function createModHandler({
         sendJson(req, res, 403, { error: 'Origin mismatch' });
         return;
       }
-      const mod = auth.getModerator(req, dbCtx);
+      const mod = auth.getModerator(req);
       if (!mod && !auth.isMaster(req)) {
         sendJson(req, res, 404, { error: 'Not found' });
         return;
@@ -286,7 +286,7 @@ export function createModHandler({
     }
 
     // Authenticated Moderator (or Master) gate -> 404 when unauthenticated
-    const mod = auth.getModerator(req, dbCtx);
+    const mod = auth.getModerator(req);
     const isMaster = auth.isMaster(req);
     if (!mod && !isMaster) {
       sendJson(req, res, 404, { error: 'Not found' });
