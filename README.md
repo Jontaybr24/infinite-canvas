@@ -97,7 +97,7 @@ Or in Docker:
 docker exec infinite-canvas node scripts/backup.js
 ```
 
-The first start of v1.0 on an older database makes it smaller and saves a copy first as `data/backups/pre-1.0-<time>-canvas.db`. It needs free disk space of about three times the database, once. To go back to an older version, put that copy back as `canvas.db`.
+The first start of v1.0 on an older database makes it smaller and saves a copy first as `data/backups/pre-1.0-<time>-canvas.db`. It needs free disk space of about three times the database, once. The first start of v2.0 also saves a copy, as `pre-2.0-<time>-canvas.db`. To go back to an older version, put that copy back as `canvas.db`.
 
 Since v1.9 old marks are packed in the background, which makes the database about five times smaller. The first start saves a copy first as `data/backups/pre-1.9-<time>-canvas.db` and then packs for a few minutes while the site runs. Older versions cannot read packed marks: to go back, put that copy back.
 

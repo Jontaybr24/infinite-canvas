@@ -41,9 +41,12 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
 - **3D marks on faces.** Every flat face shows the marks in the air as seen from that face's side (`src/face-cast.js`), so the opposite
   face shows them mirrored. They are pictures of the mark: the eraser and moderators work on the real one.
   Far from 0, 0 a mark belongs to an X, Y of its own (`ax`, `ay`, shared with its neighbors), and every face shows it around there, as the volume does.
-- **Claimed spaces.** The same part of every face of one shape and the body between them (`public/shared/claims.js`), so the walls close to a
-  body of their own in Free. Sizes 64 to 1024 (inner radius); 1440 around 0, 0 stay free for everybody; one per account and canvas, so everybody
-  gets the same share. A place with marks of others cannot be claimed, because the owner may erase everything in it.
+- **Spaces. (v2.0, instead of claimed spaces)** A space is a small shape with canvases of its own that lies on a face, or inside another
+  space (at most 5 deep). `z` (0 to 12) is the zoom at which its front face is 256 px wide; inside, that face reaches `FACE_UNIT` to each side
+  of 0, 0, so zooming in on it goes through without a jump (`goInside`, `goOutside` in `public/shared/spaces.js`). It keeps a circle around
+  itself free; marks made more than 3 zoom steps further out are background and do not count. On the big canvas the middle (1440) stays free.
+  From outside one sees its front face, in the volume on the wall. Only the owner and the people they invite draw there; a public one is open
+  to everybody, who pay with ink. All members may place spaces in it.
 - One face unit (the inner radius of a face) is 720 canvas pixels (`FACE_UNIT` in `space-layout.js`).
 - Never more than `MAX_LAYER_GAP` zoom steps of tiles are asked for at once, or a far jump freezes the page.
 

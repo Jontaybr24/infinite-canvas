@@ -643,7 +643,7 @@ async function openSpaces() {
 }
 async function placeSpace(moving) {
   const [{ startPlacing }, { api }] = await Promise.all([import('./space-place.js'), import('./space-panel.js')]);
-  if (spaces.here && !spaces.here.place) { showToast('You cannot place a space in here.'); return; }
+  if (spaces.here && !spaces.here.place) { showToast('You cannot place a space inside this one. Go out to the canvas first.'); return; }
   if (solidCtrl && solidCtrl.isLifted) await solidCtrl.openFace(...Object.values(faceInFront()).slice(0, 2));
   const rootId = currentCanvas.id;
   travel.setPaused(true);

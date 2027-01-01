@@ -32,8 +32,9 @@ src/space-strokes.js      3D brush strokes: save, load around a point, sort by v
 src/reports.js            dashboard numbers and the contributors list, worked out in a worker thread on a big canvas
 src/canvas-file.js        one canvas as a file: export, and import as a closed canvas
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
-src/claims.js             claimed spaces: who may draw and erase there, what is in the way, finding a free place
-src/claim-routes.js       their public API   (moderators: list and release in moderation-api.js)
+src/spaces.js             spaces: who may draw, place and erase there, what is in the way, finding a free place, moving, giving back, purging
+src/space-routes.js       their public API, and the news to open pages   (moderators: list, send out, delete in moderation-api.js)
+src/clear-canvas.js       removes a canvas with all its sheets and everything that belongs to their marks
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
 src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
@@ -100,9 +101,12 @@ public/js/depth-glints.js breathing depth glints + HUD jump pill
 public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
 public/js/nsfw-filter.js  cluster orchestration: words first (so only the word is hidden), then shapes per artist
 public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask for Review, the answer
-public/shared/claims.js   what belongs to a claimed space: its part of every face and the body between them, its background
-public/js/claims.js       claimed spaces on screen: backgrounds, outlines, what the person may draw or erase
-public/js/claim-mode.js   "Claim a Space": the frame, what is in its way, Next Free Spot   claim-panel.js "My Space"
+public/shared/spaces.js   the geometry of a space: its size, what it touches, and the way in and out without a jump
+public/shared/backgrounds.js  the paper of a space: one color, a gradient or a circle of colors
+public/js/spaces.js       spaces on screen: where they lie, what is seen of them from outside, what a person may do in the one they are in
+public/js/space-travel.js going in and out   space-crumb.js the way back, top left   space-paper.js paints the paper
+public/js/space-pictures.js   the picture of a space from outside, made like those of All Shapes
+public/js/space-place.js  placing and moving: the frame, what is in its way, Next Free Spot   space-panel.js "My Spaces"
 public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
@@ -188,8 +192,10 @@ posts(id INTEGER PK, kind 'announcement'|'patch', version NULL, title, body, sho
 users(id INTEGER PK, username UNIQUE, display_name, password_hash, credit_by_default, created_at)
 user_bookmarks(id INTEGER PK, user_id REFERENCES users(id), label, canvas_id NULL, url, created_at)
 strokes_space(id PK, view JSON, cx, cy, cz, radius, ax, ay) + strokes_space_rt (3D R*Tree): place of a 3D brush stroke; ax, ay = the X, Y it belongs to
-claims(id PK, root_id, solid, x, y, r, user_id NULL on an import, ip_key, bg JSON, created_at) UNIQUE (root_id, user_id)
-claim_guests(claim_id, user_id)
+canvases.space_id: a space has a canvas of its own (its home, parent_id NULL) with sheets like the big one
+spaces(id PK, main_id, home_id, owner_id NULL on an import, ip_key, solid, outer_id NULL when it lies nowhere, lies_on, face, x, y, z,
+       is_public, bg JSON, guest_bytes, created_at, removed_at, removed_by_mod)
+space_members(space_id, user_id)
 flag_reviews(id INTEGER PK, root_id, canvas_id, painter_key, stroke_ids, state 'pending'|'approved'|'denied'|'gone',
              created_at, decided_at NULL, decided_by NULL, seen_at NULL)
 drawing_reports(id INTEGER PK, root_id, canvas_id, state 'pending'|'dismissed'|'hidden'|'gone', created_at,
@@ -337,17 +343,19 @@ GET  /api/canvases/:id/my-hidden         the caller's own hidden drawings and re
 POST /api/canvases/:id/my-hidden/review {ids} | /my-hidden/seen
 GET  /api/strokes/:id/outline            the frame around the whole drawing of one mark {canvasId, solid, face, x, y, z, bbox, view?}
 POST /api/reports {strokeId, reason: nudity|hate|gore|harassment|other, note?}   -> 201 {ok} | 400 | 403 | 404 | 429
-DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces); in a claimed space everything, by its people
-GET  /api/canvases/:id/claims            {claims:[{id, solid, x, y, r, bg, owner, role?, guests? (owner only)}]}
-POST /api/canvases/:id/claims {solid, x, y, r, bg?}   account needed; one per account and canvas -> 201 | 401 | 409 {reason, check?}
-GET  /api/canvases/:id/claims/check?solid=&x=&y=&r=   {ok, reason?, marks, faces, space}: is this place free, and what is in the way
-GET  /api/canvases/:id/claims/free?solid=&x=&y=&r=    {place}: the nearest free one
-PATCH /api/claims/:id {bg} | DELETE /api/claims/:id   its owner only
-POST /api/claims/:id/guests {username} | DELETE /api/claims/:id/guests/:username
-                                         changes: 1.5/s per browser, then 429; everybody gets the event `claims` {claim, people?} or {gone: id}
+DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces); in a space everything, by its owner and the people they invite
+GET  /api/canvases/:id/spaces            {spaces:[{id, home, outer, name, owner, solid, on, face, x, y, z, isPublic, bg, sheets, role?, draw, place}]}
+POST /api/canvases/:id/spaces {solid, on, face, x, y, z}   account needed -> 201 | 401 | 409 {reason, check?}; :id may be a space (whitelist or public)
+GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way
+GET  /api/canvases/:id/spaces/free?...   {place}: the nearest free one
+GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked}
+PATCH /api/spaces/:id {isPublic, bg} | DELETE /api/spaces/:id   its owner only; DELETE can be undone for 10 minutes:
+POST /api/spaces/:id/restore | /place {root, on, face, x, y, z} (moves it) | /out (also the owner of the space it lies in)
+POST /api/spaces/:id/members {username} | DELETE /api/spaces/:id/members/:username
+                                         changes: 1.5/s per browser, then 429; events `spaces` {space} or {gone: id} outside, `space` inside
 GET  /api/canvases/:id/dives?solid=      Z-Axis strokes of one shape, joined from their slices
 GET  /api/canvases/:sheetId/space?x=&y=&z=&dist=   3D marks near a point; with face=&x=&y=&r= those seen on that face
-GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, claims, status, closed, started; 25 s heartbeat
+GET  /api/events?canvas=:id              SSE: stroke, sheet, remove, restore, flags, spaces, space, status, closed, started; 25 s heartbeat
 GET  /api/posts                          active Master announcements & What's New patch notes
 GET  /api/me                             optional signed-in account profile & bookmarks (or {user:null})
 POST /api/auth/signup | login | logout   optional public account auth (scrypt + isolated rate limit)
@@ -370,7 +378,7 @@ POST /master/api/canvases/import         (such a file becomes a closed canvas of
 POST /master/api/strokes/remove | restore | mark-safe | mark-nsfw  (and /mod/api/strokes/*, /admin/api/strokes/*)
 ```
 GET  /master/api/strokes/:id/drawing     every mark of the same drawing by the same artist (and /mod/...)
-GET  /master/api/canvases/:id/claims | DELETE /master/api/claims/:id   claimed spaces: list, give back to everybody (and /mod/...)
+GET  /master/api/canvases/:id/spaces | POST /master/api/spaces/:id/out | DELETE /master/api/spaces/:id   list, take off, delete for good (and /mod/...)
 GET  /master/api/canvases/:id/reviews | POST /master/api/reviews/:id {decision:'approve'|'deny'}  (and /mod/...)
 GET  /master/api/canvases/:id/reports | POST /master/api/reports/:id {decision:'hide'|'dismiss', marks?}  (and /mod/...)
 Public answers never include session_id or ip_key. JSON POSTs need `Content-Type: application/json`. Headers: CSP `default-src 'self'` (no inline

@@ -160,7 +160,14 @@
   - Fixed: a line with a corner was saved as a wide arc, on the flat canvas as well, so 3D marks left the spot the guides had shown. Points that are left out to save room made the smoothing cut corners; `public/shared/keep-turns.js` keeps a point on both sides of every sharp turn. Marks saved before stay as they are.
   - Looking around in Fly has no limit and no fixed horizon; every drag turns the view by its full length. Free never had a limit. The test that asked for a level horizon now asks for this instead.
   - `public/js/zoom-shapes.js`: a shape for every whole Z, in Free and Fly always, on a face with the Guides button (off at first, remembered on the device). They sit around the middle of the view and their size follows the shorter side of the screen, so they are not the same on two different screens.
-- Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
+- v2.0.0 (owner's wish, by Claude Opus 5.6): Spaces, instead of claimed spaces. Design: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md`.
+  - A space is a small shape with canvases of its own on a face of the big canvas or inside another space (`src/spaces.js`, `src/space-routes.js`, `public/shared/spaces.js`, `public/js/space*.js`). Tap it or zoom in to go inside; zoom out, O or "‹ Canvas" leads out. Everybody can look; the owner and the people they invite draw without ink; a public one is open to all, with ink. Spaces can be moved, given back (10 minutes to undo) and carry over in canvas files.
+  - Limits: everybody has one Flat space, 8 MB each, 700 MB for all spaces of a canvas, 2,000 on one canvas, 3 per network.
+  - A space deleted by a moderator cannot be brought back; spaces that lie in it go back to their owners at once, otherwise when the 10 minutes are over.
+  - Claimed spaces are gone from the code and the database (the live canvas had none); their drawings stay. Their tests were replaced by `test/spaces.test.js` and `test/spaces-math.test.js`.
+  - First start saves the old database as `data/backups/pre-2.0-<time>-canvas.db`.
+  - Measured with 2,000 spaces on one canvas: 1.4 ms to place one, 3 ms to check a place, 22 ms for the list, 60 MB more memory while they were made; the page scrolls at 60 frames a second without a graphics card.
+- Next (v2.1, same design): unlock the other shapes with ink, a room that grows with use, public ink by the number of people, and the other shapes as bodies seen from outside.
 
 ## Remaining
 - Real phones and other browsers than Chrome have not been tried.
@@ -185,7 +192,7 @@
 - Per owner direction (`v0.9.2`–`v1.0.0`), expanded zoom range symmetrically to `2^-12..2^12` (`-11..+11` draw range), kept `public/shared/background.js` untouched, added 3D Turning Solids (`BLUEPRINT-3D.md`), anonymous drawing stats, Gallery Contributors, Master fresh-visit posts & `/whats-new`, 18+ prompt, PWA install support, optional user accounts/bookmarks/artwork credit, and unified flowing ASCII infinity sign-in screens.
 
 ## Known Problems
-- **Claimed spaces:** a 3D mark that is only partly in a space counts as inside. A mark of others that passes in front of a space in 3D is not shown on the faces there. Three spaces per network and canvas: a school or a family behind one address may need a moderator's help. People who want to move or resize a space give it back and claim again.
+- **Spaces:** three per network and canvas: a school or a family behind one address may need a moderator's help. Spaces do not show in All Shapes, because the middle of a canvas is always free of them.
 - **KYS:** about 4 of 10 handwritten "KYS" are found (8 of 12 upright hands), "kill yourself" nearly always.
 - **Reports:** the list shows the oldest 200 open ones; clearing cookies lets one network raise a count (at most 30 reports an hour per network).
 - **Volume:** it repaints while it waits for the server, which costs battery offline.

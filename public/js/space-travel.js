@@ -70,6 +70,7 @@ export function createSpaceTravel({ camera, renderer, spaces, fetchCanvas, open,
       const canvas = await getNow(space.home);
       if (!canvas) { spaces.load(); return; }
       const uncover = cover();
+      toast(''); // what was said about it outside
       open(canvas, { solid: space.solid, face: 0, view: goInside(camera.getCoords(), space) });
       uncover();
     } finally { going = false; lastZ = camera.z; }

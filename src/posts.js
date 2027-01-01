@@ -164,6 +164,23 @@ const RELEASE_NOTES = [
       '- Safe Mode: it finds more rude drawings.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.0.0',
+    title: 'Your Own Space',
+    showOnVisit: false,
+    body: [
+      'With an account you can now put a small canvas of your own on the big one. It takes the place of Claim a Space:',
+      '- My Spaces: it is in the menu. Pick a free place, zoom in or out to choose the size, and it is yours.',
+      '- Go Inside: tap a space or zoom in on it. Zoom out or press the button at the top left to come back.',
+      '- No Ink: you draw in your own space without using ink. So do the people you invite.',
+      '- Everybody Can Look: others see your drawings from outside and inside, but they cannot draw there.',
+      '- Public: open your space to everybody. They can draw in it and put their own spaces inside.',
+      '- Move It: take your space to another place, with everything in it.',
+      '- Backgrounds: give it a color, a gradient or a circle of colors.',
+      'This is the first step: every account has one flat space. More shapes come later.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

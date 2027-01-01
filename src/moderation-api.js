@@ -33,6 +33,8 @@ export function createModerationApi({ dbCtx, safety, reviews, drawingReports, fl
     if (m && method === (m[2] ? 'POST' : 'DELETE')) {
       const space = spaces.byId(Number(m[1]));
       const found = space && space.removedAt === null;
+      const within = found && !m[2] ? spaces.list(space.homeId) : []; // this cannot be undone, so they go back to their owners now
+      for (const s of within) spaceNews.changed(spaces.sendOut(s), s);
       if (found) spaceNews.changed(m[2] ? spaces.sendOut(space) : spaces.release(space, nowFn(), true), space);
       sendJson(req, res, found ? 200 : 404, found ? { ok: true } : { error: 'This space does not exist anymore.' });
       return true;

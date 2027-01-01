@@ -2079,6 +2079,7 @@ body.reporting .stage { cursor: pointer !important; }
 .space-crumb button.space-name { padding: 0; cursor: default; }
 .space-crumb button.space-name.own { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .space-rule { opacity: 0.75; }
+@media (max-width: 600px) { .space-crumb .space-rule { padding: 0 0 4px 10px; } }
 .reporting .space-crumb, .in-volume .space-crumb .space-rule { display: none; }
 body.placing .volume-box { display: none; }
 body.placing .stage { cursor: grab !important; }

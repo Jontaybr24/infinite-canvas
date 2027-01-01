@@ -551,6 +551,90 @@ const parts = {
     await p.done();
   },
 
+  // A space that is open to everybody, on a phone, with a space inside it, and the moderator who looks after both
+  async guests() {
+    const ask = (p, method, url, body) => p.evaluate(async ([m, u, b]) => { const r = await fetch(u, { method: m, headers: { 'Content-Type': 'application/json' }, ...(m === 'GET' ? {} : { body: JSON.stringify(b || {}) }) }); return { status: r.status, ...(await r.json().catch(() => ({}))) }; }, [method, url, body]);
+    const inside = (p) => p.evaluate(() => document.body.classList.contains('inside-space'));
+    const tag = Date.now().toString(36);
+    const join = (p, name) => ask(p, 'POST', '/api/auth/register', { username: `${name}-${tag}`, displayName: name, password: 'long enough', signArt: false });
+    const ann = await visit('/');
+    await join(ann, 'Ann');
+    const main = (await ask(ann, 'GET', '/api/state')).canvas.id;
+    const settle = async (p, root, near) => {
+      const spot = { solid: 'flat', on: 'flat', face: 0, ...near };
+      const free = (await ask(p, 'GET', `/api/canvases/${root}/spaces/free?${new URLSearchParams(spot)}`)).place;
+      return ask(p, 'POST', `/api/canvases/${root}/spaces`, { ...spot, ...free });
+    };
+    const outer = (await settle(ann, main, { x: 0, y: 0, z: 1 })).space;
+    check(outer?.home > 0, 'a space is placed', outer);
+    check((await ask(ann, 'PATCH', `/api/spaces/${outer.id}`, { isPublic: true, bg: { type: 'radial', colors: ['#fef3c7', '#93c5fd'] } })).status === 200, 'and opened to everybody');
+
+    // A guest without an account, on a phone
+    const guest = await visit(`/?space=${outer.home}`, { w: 390, h: 780, touch: true });
+    await guest.look('guests-1-phone-inside');
+    check(await inside(guest) && /Anyone can draw here/.test(await guest.textContent('.space-crumb')), 'the link leads a guest inside');
+    const fits = await guest.evaluate(() => [...document.querySelectorAll('.space-crumb, .space-crumb > *, .coords-pill')].every((n) => { const b = n.getBoundingClientRect(); return b.width === 0 || (b.left >= 0 && b.right <= innerWidth); }));
+    check(fits, 'the way back fits on a phone');
+    await guest.drag([120, 380], [260, 470]);
+    await guest.waitForTimeout(900);
+    check(countPosts(guest, '/strokes') === 1 && !/Room/.test(await guest.textContent('.ink-meter')), 'a guest draws there, with ink', guest.posts);
+    await guest.look('guests-2-phone-drawn');
+
+    // Somebody places a space inside it
+    const cleo = await visit('/', { w: 390, h: 780, touch: true });
+    await join(cleo, 'Cleo');
+    await cleo.goto(`${base}/?space=${outer.home}&my-space=1`);
+    await cleo.waitForSelector('.space-panel input[value="Place My Space"]', { timeout: 15000 });
+    await cleo.look('guests-3-phone-panel');
+    await cleo.click('input[value="Place My Space"]');
+    await cleo.waitForSelector('.place-dock[data-kind="free"]', { timeout: 20000 });
+    await cleo.waitForTimeout(700);
+    await cleo.look('guests-4-phone-place');
+    await cleo.click('input[value="Place Here"]');
+    await cleo.waitForTimeout(900);
+    const inner = (await ask(cleo, 'GET', `/api/canvases/${outer.home}/spaces`)).spaces?.[0];
+    check(inner && inner.home !== outer.home, 'a space lies inside a space', inner);
+    await cleo.look('guests-5-phone-placed');
+    await cleo.touchscreen.tap(195, 390);
+    await cleo.waitForFunction((n) => document.querySelector('.space-out')?.textContent.includes(n), 'Ann', { timeout: 8000 });
+    await cleo.waitForTimeout(700);
+    await cleo.drag([120, 380], [260, 470]);
+    await cleo.waitForTimeout(900);
+    check(countPosts(cleo, '/strokes') === 1, 'its owner draws in it');
+    await cleo.look('guests-6-phone-nested');
+    await cleo.click('.space-out');
+    await cleo.waitForTimeout(1800);
+    check(await inside(cleo) && /Canvas/.test(await cleo.textContent('.space-out')), 'one step out leads to the space around it');
+    await cleo.click('.space-out');
+    await cleo.waitForTimeout(1800);
+    check(!await inside(cleo), 'and another one to the canvas', await cleo.place());
+    await cleo.look('guests-7-phone-canvas');
+
+    // The moderator finds both, looks inside, and deletes the outer one
+    const m = await visit('/', { context: await browser.newContext({ viewport: { width: 1280, height: 700 } }) });
+    await ask(m, 'POST', '/master/login', { password });
+    await m.goto(`${base}/master/canvas/${main}`);
+    await m.waitForTimeout(2500);
+    await m.click('#mod-spaces-btn');
+    await m.waitForSelector('.space-row');
+    check(await m.locator('.space-row').count() === 2, 'the moderator sees both spaces', await m.locator('.space-row').count());
+    await m.look('guests-8-moderator');
+    await m.locator('.space-row:has-text("Ann") button:has-text("Go Inside")').first().click();
+    await m.waitForTimeout(2500);
+    await m.look('guests-9-moderator-inside');
+    await guest.drag([120, 560], [260, 580]);
+    await guest.waitForTimeout(600);
+    const row = m.locator('.space-row').filter({ has: m.locator('strong', { hasText: 'Ann' }) });
+    await row.locator('button:has-text("Delete")').click();
+    await row.locator('button:has-text("Sure?")').click();
+    await guest.waitForTimeout(2000);
+    check(!await inside(guest), 'a deleted space leads people out');
+    const mine = await ask(cleo, 'GET', `/api/canvases/${main}/my-spaces`);
+    check(mine.spaces.length === 1 && mine.spaces[0].outer === null, 'the space that lay in it goes back to its owner', mine.spaces);
+    check((await ask(ann, 'POST', `/api/spaces/${outer.id}/restore`)).status >= 400, 'its owner cannot bring it back');
+    for (const p of [ann, guest, cleo, m]) await p.done();
+  },
+
   async leaving() {
     const p = await visit('/?s=octahedron&f=1&x=0&y=0&z=-11.5');
     await p.mouse.move(600, 400);

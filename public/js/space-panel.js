@@ -18,7 +18,7 @@ function el(tag, className, words = '') {
   return node;
 }
 const title = (words) => el('span', 'family-title', words);
-const size = (bytes) => (bytes < 100_000 ? 'less than 0.1 MB' : `${(bytes / 1_000_000).toFixed(1)} MB`);
+const size = (bytes) => (bytes < 100_000 ? 'less than 0.1 MB' : `${Number((bytes / 1_048_576).toFixed(1))} MB`);
 
 export async function api(method, path, body) {
   const res = await fetch(path, {
