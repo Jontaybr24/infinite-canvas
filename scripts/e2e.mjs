@@ -781,6 +781,20 @@ const parts = {
   },
 
   async phone() {
+    // Quick pinches without a pause between them lead out, from a face and from Free
+    for (const free of [false, true]) {
+      const q = await visit('/?s=cube&f=0&x=0&y=0&z=-10', { w: 390, h: 800, touch: true });
+      const line = await q.context().newCDPSession(q);
+      const send = (type, gap) => line.send('Input.dispatchTouchEvent', { type, touchPoints: gap ? [{ x: 195 - gap, y: 330, id: 0 }, { x: 195 + gap, y: 330, id: 1 }] : [] });
+      if (free) { await q.click('.volume-mode button:has-text("Free")'); await q.waitForTimeout(1800); }
+      let n = 0;
+      const isOut = () => q.evaluate(() => document.body.classList.contains('in-space'));
+      for (; n < 8 && !await isOut(); n++) { await send('touchStart', 140); for (let gap = 125; gap >= 35; gap -= 15) await send('touchMove', gap); await send('touchEnd'); await q.waitForTimeout(90); }
+      check(n > 1 && await isOut(), `quick pinches lead out to all shapes${free ? ' from Free' : ''}`, `${n}`);
+      const kept = await q.evaluate(() => ['.stage', '.toolbar-wrap'].map((s) => { const e = new Event('gesturestart', { bubbles: true, cancelable: true }); document.querySelector(s).dispatchEvent(e); return e.defaultPrevented; }));
+      check(kept.every(Boolean), 'Safari does not get the pinch', kept);
+      await q.done();
+    }
     const p = await visit('/?s=dodecahedron&f=0&x=20000&y=20000&z=1', { w: 390, h: 800, touch: true });
     const cdp = await p.context().newCDPSession(p);
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });

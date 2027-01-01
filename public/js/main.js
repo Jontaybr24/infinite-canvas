@@ -771,7 +771,7 @@ input = createInput(stageEl, camera, renderer, {
   onToggleBrushes: () => toolbar.toggleBrushes(),
   onFree: goFree,
   onAllShapes: showAllShapes,
-  onZoomOutPastEnd: (factor) => ensureSolidController().then((c) => c.pastEnd(factor)),
+  onZoomOutPastEnd: (factor, isNew) => ensureSolidController().then((c) => c.pastEnd(factor, isNew)),
   onOrigin: goOrigin,
   onStepSize: (dir) => {
     toolbar.stepSize(dir);

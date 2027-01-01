@@ -167,10 +167,11 @@
   - Claimed spaces are gone from the code and the database (the live canvas had none); their drawings stay. Their tests were replaced by `test/spaces.test.js` and `test/spaces-math.test.js`.
   - First start saves the old database as `data/backups/pre-2.0-<time>-canvas.db`.
   - Measured with 2,000 spaces on one canvas: 1.4 ms to place one, 3 ms to check a place, 22 ms for the list, 60 MB more memory while they were made; the page scrolls at 60 frames a second without a graphics card.
+- v2.0.1 (reported from iPhones, by Claude Opus 5.6): zooming out into All Shapes. Quick pinches without a pause counted as one, so the "zoom out once more" never came true; every pinch is a try of its own now. Safari can no longer take a pinch for its own zoom or its tabs (`public/js/own-pinch.js`), fingers that went away without a word are forgotten, and text fields have 16 px on touch screens, because Safari enlarges the page for smaller ones. Checked in Playwright's WebKit with an iPhone screen, not on a real iPhone.
 - Next (v2.1, same design): unlock the other shapes with ink, a room that grows with use, public ink by the number of people, and the other shapes as bodies seen from outside.
 
 ## Remaining
-- Real phones and other browsers than Chrome have not been tried.
+- Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.
 
 ## Measured v0.1.2.0 Benchmarks (on copy of live 90.00%-full, 351,122-stroke, 46-sheet Canvas #3)
 - **Full Zoom (`z = -12..+12`) × 46 faces (`1,150` levels):** BEFORE `17,687.2 ms` (`165.49 MB`, `1,150` reqs) → AFTER warm **`709.3 ms` (`24.9×` faster)** / cold **`2,896.6 ms`** (`6.1×` faster) / client `tileStore` **`2,282.2 ms`** (`7.8×` faster, `42.74 MB`, `601` reqs).

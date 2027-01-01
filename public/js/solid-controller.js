@@ -84,7 +84,7 @@ export function createSolidController({
           stageEl, camera, renderer, solidState, dives, getFilter, spaces, onChange: later, onLeave: onBeforeLift, onLand: landed, onMove,
           layers, painter,
           onTurn: (q) => { if (parts && volume.isFree) parts.spinner.follow(q); },
-          onPastEnd: (factor) => guard.push(factor),
+          onPastEnd: (factor, isNew) => guard.push(factor, isNew),
         });
         const air = sa.createSpaceAir({ view: volume, renderer, solidState, host: spaceHost, onChange: later });
         volume.setExtra(air);
@@ -164,7 +164,7 @@ export function createSolidController({
     showAll,
     setFree: () => setMode('free'),
     // Zooming out past the outermost layer: first a warning, the next time out to all shapes
-    async pastEnd(factor) { (await load()).guard.push(factor); },
+    async pastEnd(factor, isNew) { (await load()).guard.push(factor, isNew); },
     // Out of this face and into the first one, at 0, 0, 0
     async goOrigin() {
       const { space, volume } = await load();

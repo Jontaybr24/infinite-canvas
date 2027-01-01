@@ -508,11 +508,11 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     hold() { inertia = zoomGoal = null; if (fly) fly.stop(); }, // stands still while somebody paints
     touch: redraw,
     forgetCard: scene.forget,
-    zoom(factor, sx, sy, instant = false) {
+    zoom(factor, sx, sy, instant = false, isNew = false) {
       if (!on || flight) return;
       const from = zoomGoal ? zoomGoal.z : camera.z;
       const z = from + Math.log2(factor);
-      if (!flies && factor < 1 && camera.z <= Z_MIN + 0.003 && onPastEnd) { onPastEnd(factor); return; }
+      if (!flies && factor < 1 && camera.z <= Z_MIN + 0.003 && onPastEnd) { onPastEnd(factor, isNew); return isNew; }
       if (instant) { zoomGoal = null; zoomTo(clamp(z, Z_MIN, Z_MAX), sx, sy); } else { zoomGoal = { z: clamp(z, Z_MIN, Z_MAX), sx, sy }; moved(); }
     },
     // Looks at a drawing in the air the way its artist did.

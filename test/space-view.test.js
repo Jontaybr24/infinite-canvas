@@ -387,6 +387,17 @@ test('leaving a canvas takes a second try, and moving around at the outermost la
   now += 20_000;
   guard.push(0.7);
   assert.equal(seen.filter((s) => s === 'left').length, 1, 'a warning from long ago does not count');
+  // Quick pinches, one after the other without a pause
+  seen.length = 0;
+  now += 20_000;
+  guard.push(0.9, true);
+  guard.push(0.8);
+  assert.deepEqual(seen, ['warn']);
+  now += 120;
+  guard.push(0.95, true);
+  assert.equal(seen.includes('left'), false, 'a small one is not enough');
+  guard.push(0.8);
+  assert.equal(seen.at(-1), 'left');
 });
 
 // The volume straight in front, as the 3D brush asks for it. One wall is FACE_UNIT away on the canvas.

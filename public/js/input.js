@@ -2,6 +2,7 @@
 
 import { keepTurns } from '../shared/keep-turns.js';
 import { encodePoints, simplifyPoints, toBase64 } from '../shared/codec.js';
+import { keepPinch } from './own-pinch.js';
 import { leanMark } from '../shared/lean.js';
 import { brushCursorDiameter } from './brush-cursor.js';
 import { ZOOM_MIN } from './camera.js';
@@ -241,7 +242,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
   // Zooming out further than the canvas goes leaves it, after a warning. Never in the middle of a stroke.
   function leftByZoomingOut(factor) {
     if (!opts.onZoomOutPastEnd || factor >= 1 || mode === 'draw' || camera.zoom > ZOOM_MIN * 1.002) return false;
-    opts.onZoomOutPastEnd(factor); // only warns at first, so everything else goes on
+    opts.onZoomOutPastEnd(factor, Boolean(pinchState?.isNew)); // only warns at first, so everything else goes on
+    if (pinchState) pinchState.isNew = false;
     return isLiftedNow();
   }
 
@@ -258,6 +260,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
     if (e.button === 2) {
       // right-button pan
     }
+    // The first finger: others that are still noted here left without a word, as when Safari showed its tabs
+    if (e.isPrimary && e.pointerType === 'touch') for (const id of [...pointers.keys()]) onPointerCancel({ pointerId: id });
     canvasEl.setPointerCapture(e.pointerId);
     const rect = canvasEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -278,6 +282,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       }
       mode = 'pinch';
       startPinch();
+      pinchState.isNew = true;
       updateCursor();
       return;
     }
@@ -367,7 +372,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       camera.panByScreen(cx - pinchState.cx, cy - pinchState.cy);
       if (leftByZoomingOut(dist / pinchState.dist)) return;
       camera.zoomAtScreen(dist / pinchState.dist, cx, cy, vw, vh);
-      pinchState = { cx, cy, dist };
+      pinchState = { cx, cy, dist, isNew: pinchState.isNew };
       renderer.scheduleDraw(true);
       if (opts.onCameraChange) opts.onCameraChange();
       return;
@@ -693,6 +698,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   canvasEl.addEventListener('pointermove', onPointerMove);
   canvasEl.addEventListener('pointerup', onPointerUp);
   canvasEl.addEventListener('pointercancel', onPointerCancel);
+  const letPinchGo = keepPinch(canvasEl);
   canvasEl.addEventListener('pointerleave', onPointerLeave);
   canvasEl.addEventListener('wheel', onWheel, { passive: false });
   canvasEl.addEventListener('contextmenu', onContextMenu);
@@ -747,6 +753,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
       canvasEl.removeEventListener('pointermove', onPointerMove);
       canvasEl.removeEventListener('pointerup', onPointerUp);
       canvasEl.removeEventListener('pointercancel', onPointerCancel);
+      letPinchGo();
       canvasEl.removeEventListener('pointerleave', onPointerLeave);
       canvasEl.removeEventListener('wheel', onWheel);
       canvasEl.removeEventListener('contextmenu', onContextMenu);

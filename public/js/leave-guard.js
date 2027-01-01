@@ -13,9 +13,10 @@ export function createLeaveGuard({ onWarn, onLeave, clock = () => performance.no
 
   return {
     // For every bit of zooming out past the end; `factor` < 1. Returns true when it left.
-    push(factor) {
+    // `isNew`: fingers came down for this, so it is another try however fast it follows the one before.
+    push(factor, isNew = false) {
       const now = clock();
-      if (now - last > PAUSE_MS) { sum = 1; ready = now - warnedAt < ARMED_MS; }
+      if (isNew || now - last > PAUSE_MS) { sum = 1; ready = now - warnedAt < ARMED_MS; }
       last = now;
       sum = Math.min(1, sum * factor);
       if (sum > ENOUGH) return false;

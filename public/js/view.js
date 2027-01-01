@@ -232,7 +232,7 @@ const input = createInput(stageEl, camera, renderer, {
   isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
   onFree: goFree,
   onAllShapes: showAllShapes,
-  onZoomOutPastEnd: (factor) => ensureSolidController().then((c) => c.pastEnd(factor)),
+  onZoomOutPastEnd: (factor, isNew) => ensureSolidController().then((c) => c.pastEnd(factor, isNew)),
   onOrigin: goOrigin,
   onTap(x, y) {
     const space = spaces.at(x, y);

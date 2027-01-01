@@ -181,6 +181,16 @@ const RELEASE_NOTES = [
       'This is the first step: every account has one flat space. More shapes come later.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.0.1',
+    title: 'Zooming Out on iPhones',
+    showOnVisit: false,
+    body: [
+      '- All Shapes: quick pinches now take you out of the canvas. Before, you could get stuck at the outermost layer.',
+      '- Safari: a pinch moves the canvas and no longer the page around it.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

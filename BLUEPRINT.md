@@ -104,6 +104,7 @@ public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask
 public/shared/spaces.js   the geometry of a space: its size, what it touches, and the way in and out without a jump
 public/shared/backgrounds.js  the paper of a space: one color, a gradient or a circle of colors
 public/js/spaces.js       spaces on screen: where they lie, what is seen of them from outside, what a person may do in the one they are in
+public/js/own-pinch.js    keeps Safari from taking a pinch for the page or its tabs
 public/js/space-travel.js going in and out   space-crumb.js the way back, top left   space-paper.js paints the paper
 public/js/space-pictures.js   the picture of a space from outside, made like those of All Shapes
 public/js/space-place.js  placing and moving: the frame, what is in its way, Next Free Spot   space-panel.js "My Spaces"
