@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS spaces (
   bg TEXT,
   guest_bytes INTEGER NOT NULL DEFAULT 0,            -- marks by strangers, which the big canvas pays for
   created_at INTEGER NOT NULL,
-  removed_at INTEGER
+  removed_at INTEGER, removed_by_mod INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_spaces_one_each ON spaces(main_id, owner_id, solid) WHERE removed_at IS NULL;

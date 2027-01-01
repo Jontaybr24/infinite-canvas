@@ -54,7 +54,7 @@ function createSpaces(dbCtx) {
     setHome: db.prepare('UPDATE canvases SET space_id = ? WHERE id = ?'),
     place: db.prepare('UPDATE spaces SET outer_id = ?, lies_on = ?, face = ?, x = ?, y = ?, z = ? WHERE id = ?'),
     empty: db.prepare('UPDATE spaces SET outer_id = NULL WHERE outer_id = ?'),
-    setRemoved: db.prepare('UPDATE spaces SET removed_at = ? WHERE id = ?'),
+    setRemoved: db.prepare('UPDATE spaces SET removed_at = ?, removed_by_mod = ? WHERE id = ?'),
     set: db.prepare('UPDATE spaces SET is_public = ?, bg = ? WHERE id = ?'),
     // The big canvas pays for strangers in public spaces
     used: db.prepare(`SELECT COALESCE(SUM(MAX(0, c.total_bytes - s.guest_bytes)), 0) AS own, COALESCE(SUM(s.guest_bytes), 0) AS guests
@@ -66,7 +66,7 @@ function createSpaces(dbCtx) {
 
   const shape = (r) => r && {
     id: r.id, mainId: r.main_id, homeId: r.home_id, ownerId: r.owner_id, owner: r.owner ?? null, solid: r.solid, outerId: r.outer_id, on: r.lies_on, face: r.face,
-    x: r.x, y: r.y, z: r.z, isPublic: r.is_public === 1, bg: r.bg ? JSON.parse(r.bg) : null, guestBytes: r.guest_bytes, createdAt: r.created_at, removedAt: r.removed_at,
+    x: r.x, y: r.y, z: r.z, isPublic: r.is_public === 1, bg: r.bg ? JSON.parse(r.bg) : null, guestBytes: r.guest_bytes, createdAt: r.created_at, removedAt: r.removed_at, byMod: r.removed_by_mod === 1,
   };
   const byId = (id) => shape(sql.byId.get(id)) ?? null;
   const byHome = (homeId) => shape(sql.byHome.get(homeId)) ?? null;
@@ -216,7 +216,7 @@ function createSpaces(dbCtx) {
       const main = stmts.getCanvasById.get(mainId);
       const home = Number(sql.insertHome.run(`${cap(spot.solid)} Space`, main.state, nowMs, main.closes_at, null, null, limits.SPACE_MAX_BYTES).lastInsertRowid);
       const old = sql.gone.get(mainId, userId, spot.solid); // the one given back before cannot return any more
-      if (old) sql.setRemoved.run(0, old.id);
+      if (old) sql.setRemoved.run(0, 0, old.id);
       const id = Number(sql.insert.run(mainId, home, userId, ipKey, spot.solid, outerRoot.id, spot.on, spot.face, spot.x, spot.y, spot.z, 0, null, nowMs).lastInsertRowid);
       sql.setHome.run(id, home);
       return { ok: true, space: byId(id) };
@@ -238,15 +238,17 @@ function createSpaces(dbCtx) {
     return byId(space.id);
   }
 
-  const release = (space, nowMs) => { sql.setRemoved.run(nowMs, space.id); return byId(space.id); };
+  // Its owner can bring it back for a while, unless a moderator took it away
+  const release = (space, nowMs, byMod = false) => { sql.setRemoved.run(nowMs, byMod ? 1 : 0, space.id); return byId(space.id); };
 
   // Undoes a release. When something else lies there by now, the space goes to its owner's list.
   function restore(space, nowMs, limits) {
     if (space.removedAt === null) return { ok: true, space };
+    if (space.byMod) return refuse(403, 'This space was removed by a moderator.', 'moderated');
     return dbCtx.tx(() => {
       if (nowMs - space.removedAt > limits.UNDO_WINDOW_MS) return refuse(409, 'It is too late to bring this space back.', 'late');
       if (sql.ofPerson.all(space.mainId, space.ownerId).some((s) => s.solid === space.solid)) return refuse(409, 'You already have a new one.', 'one');
-      sql.setRemoved.run(null, space.id);
+      sql.setRemoved.run(null, 0, space.id);
       if (space.outerId !== null && (byHome(space.outerId)?.removedAt ?? null) === null && check(space.outerId, space, space.id).ok) return { ok: true, space: byId(space.id) };
       return { ok: true, space: sendOut(space) };
     });

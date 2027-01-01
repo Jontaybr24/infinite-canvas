@@ -256,6 +256,8 @@ test('reports and hidden drawings in a space reach the moderators of its canvas'
   assert.equal((await master.call('POST', `/admin/api/spaces/${space.id}/out`)).status, 200);
   assert.equal((await guest.spaces()).length, 0);
   assert.equal((await master.call('DELETE', `/admin/api/spaces/${space.id}`)).status, 200);
+  assert.equal((await ann.call('POST', `/api/spaces/${space.id}/restore`)).reason, 'moderated');
+  assert.equal((await ann.draw(line([[0, 0], [30, 9]]), space.home)).status, 409);
 }));
 
 test('spaces travel with a canvas file, and a file that breaks off leaves nothing', () => site(async ({ app, canvas, visitor }) => {
