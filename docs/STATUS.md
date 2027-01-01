@@ -157,6 +157,11 @@
 - Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
 
 ## Remaining
+- **First after the reset, before the spaces (owner's wishes, 2027-01-01):**
+  1. Bug: 3D marks do not land where the guides show them. Seen on Cube, Face 3, Free view, far from the middle (X 12240.1, Y -415216.7, Z +3.11, mode Y + Z at Z -182; and X 12216.4, Y -415199.7, Z +2.34, mode X + Z at Z -177). Reproduce there first, and write a failing test. Cause not known yet.
+  2. Turning the camera has no limit anymore: it never locks at an angle (Free; check Fly too).
+  3. A guide shape at every 1 unit of zoom. People pass through them as they zoom; they are for lining up 3D drawings.
+  4. A switch in Face view that shows or hides the 3D shapes.
 - Real phones and other browsers than Chrome have not been tried.
 
 ## Measured v0.1.2.0 Benchmarks (on copy of live 90.00%-full, 351,122-stroke, 46-sheet Canvas #3)
