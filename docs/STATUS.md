@@ -170,7 +170,13 @@
 - v2.0.1 (reported from iPhones, by Claude Opus 5.6): zooming out into All Shapes. Quick pinches without a pause counted as one, so the "zoom out once more" never came true; every pinch is a try of its own now. Safari can no longer take a pinch for its own zoom or its tabs (`public/js/own-pinch.js`), fingers that went away without a word are forgotten, and text fields have 16 px on touch screens, because Safari enlarges the page for smaller ones. Checked in Playwright's WebKit with an iPhone screen, not on a real iPhone.
 - v2.0.2 (owner's wish, by Claude Opus 5.6): the master places and removes as many spaces as they like: no "one each", no limit per network, no limit on changes per second. What stays are the limits that protect the disk and the page: 8 MB a space, 700 MB for all spaces of a canvas, 2,000 directly on one canvas. My Spaces shows a list with Open and Remove for everybody who has several; Undo brings them back one by one, the last first. `idx_spaces_one_each` is gone from the database; v2.0.1 and older cannot open a database in which somebody has two spaces.
 - v2.0.3 (reported by the owner, by Claude Opus 5.6): My Spaces said "Sign in" to the master and to moderators who had no space yet, so they never got to the button that places one. Their account is made when the list opens now. Whoever was signed out meanwhile (a restart does that) gets a Sign In button there.
-- Next (v2.1, same design): unlock the other shapes with ink, a room that grows with use, public ink by the number of people, and the other shapes as bodies seen from outside.
+- v2.1.0 (owner's wish, same design, by Claude Opus 5.6): the other shapes.
+  - Shapes open one after the other with ink (`src/space-unlocks.js`). Ink is added up per account and sheet in `ink_by_person` with every mark, undo, removal and restore; the marks from before are counted once at the first start (2.4 s for 284,000 marks). Only marks made while signed in count. Ink in the spaces of others counts once (the design left that open). The master has all shapes.
+  - Room (`src/space-room.js`): the share depends only on how many people have spaces, not on what they use at the moment (the design said "half the room that is neither used nor guaranteed"), so it does not change with every mark. The spaces of the master can take everything that is not promised to others. The moderators' list shows how full it is, with a warning from 80%.
+  - Public ink (`src/ink-pace.js`): people are counted by network, so that nobody lowers the ink of all others by clearing cookies.
+  - From outside a space is a body (`public/js/space-body.js`), turned a little while it is small and straight when one enters. In the volume it is a picture of that body on the wall.
+  - First start saves the old database as `data/backups/pre-2.1-<time>-canvas.db`. Tests: `test/space-unlocks.test.js`, part `unlocks` of `scripts/e2e.mjs`.
+  - Known: from outside, marks of the 3D brush only show on faces that have a drawing of their own. The server still takes marks for other shapes inside a space when they do not come from the page.
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.
@@ -195,7 +201,7 @@
 - Per owner direction (`v0.9.2`–`v1.0.0`), expanded zoom range symmetrically to `2^-12..2^12` (`-11..+11` draw range), kept `public/shared/background.js` untouched, added 3D Turning Solids (`BLUEPRINT-3D.md`), anonymous drawing stats, Gallery Contributors, Master fresh-visit posts & `/whats-new`, 18+ prompt, PWA install support, optional user accounts/bookmarks/artwork credit, and unified flowing ASCII infinity sign-in screens.
 
 ## Known Problems
-- **Spaces:** three per network and canvas: a school or a family behind one address may need a moderator's help. Spaces do not show in All Shapes, because the middle of a canvas is always free of them.
+- **Spaces:** people from three accounts per network and canvas: a school or a family behind one address may need a moderator's help. Spaces do not show in All Shapes, because the middle of a canvas is always free of them.
 - **KYS:** about 4 of 10 handwritten "KYS" are found (8 of 12 upright hands), "kill yourself" nearly always.
 - **Reports:** the list shows the oldest 200 open ones; clearing cookies lets one network raise a count (at most 30 reports an hour per network).
 - **Volume:** it repaints while it waits for the server, which costs battery offline.

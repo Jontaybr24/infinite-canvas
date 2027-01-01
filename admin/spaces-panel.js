@@ -62,6 +62,9 @@ export function createSpacesPanel({ btn, drawer, body, closeBtn, canvasId, viewe
     body.textContent = '';
     if (!res || !res.ok) { say('Could not load the spaces.'); return; }
     if (res.data.spaces.length === 0) say('Nobody has a space here.');
+    const { used, max } = res.data;
+    const mb = (n) => `${Number((n / 1_048_576).toFixed(1))} MB`;
+    if (used > 0) say(`All spaces: ${mb(used)} of ${mb(max)}.${used >= max * 0.8 ? ' Almost full: soon nobody new can have a space here. Delete some, or start a new canvas.' : ''}`);
     body.append(...res.data.spaces.map(row));
   }
 

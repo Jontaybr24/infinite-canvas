@@ -33,6 +33,8 @@ src/reports.js            dashboard numbers and the contributors list, worked ou
 src/canvas-file.js        one canvas as a file: export, and import as a closed canvas
 src/safety-scan.js        start-up rescan after a detector change, in a worker thread so start-up never waits
 src/spaces.js             spaces: who may draw, place and erase there, what is in the way, finding a free place, moving, giving back, purging
+src/space-unlocks.js      the ink of each account, and the shapes it opens   src/space-room.js  how much room the spaces of one person may take up
+src/ink-pace.js           public ink by the number of people who usually draw
 src/space-routes.js       their public API, and the news to open pages   (moderators: list, send out, delete in moderation-api.js)
 src/clear-canvas.js       removes a canvas with all its sheets and everything that belongs to their marks
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
@@ -106,8 +108,8 @@ public/shared/backgrounds.js  the paper of a space: one color, a gradient or a c
 public/js/spaces.js       spaces on screen: where they lie, what is seen of them from outside, what a person may do in the one they are in
 public/js/own-pinch.js    keeps Safari from taking a pinch for the page or its tabs
 public/js/space-travel.js going in and out   space-crumb.js the way back, top left   space-paper.js paints the paper
-public/js/space-pictures.js   the picture of a space from outside, made like those of All Shapes
-public/js/space-place.js  placing and moving: the frame, what is in its way, Next Free Spot   space-panel.js "My Spaces"
+public/js/space-pictures.js   the pictures on a space from outside, made like those of All Shapes   space-body.js the turned body they are on
+public/js/space-place.js  placing and moving: the frame, what is in its way, Next Free Spot   space-panel.js "My Spaces"   space-shapes.js its shapes and the way to the next one
 public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
@@ -197,6 +199,8 @@ canvases.space_id: a space has a canvas of its own (its home, parent_id NULL) wi
 spaces(id PK, main_id, home_id, owner_id NULL on an import, ip_key, solid, outer_id NULL when it lies nowhere, lies_on, face, x, y, z,
        is_public, bg JSON, guest_bytes, created_at, removed_at, removed_by_mod)
 space_members(space_id, user_id)
+ink_by_person(sheet_id, user_id, ink)     ink of the marks that are there, by account (0: without one, only in spaces)
+space_unlocks(main_id, user_id, solid, price, created_at)   ink_hours(hour, person)   users.seen_at
 flag_reviews(id INTEGER PK, root_id, canvas_id, painter_key, stroke_ids, state 'pending'|'approved'|'denied'|'gone',
              created_at, decided_at NULL, decided_by NULL, seen_at NULL)
 drawing_reports(id INTEGER PK, root_id, canvas_id, state 'pending'|'dismissed'|'hidden'|'gone', created_at,
@@ -262,6 +266,9 @@ removal, restore, or flag change), so moderation and format upgrades take effect
 | Ink tank (session) | 1,500,000 px², refills fully over 60 min |
 | Ink cost | screen-space length x width at draw zoom + 200 (scale-invariant across zoom) |
 | Session per day | 600 strokes, 300 KB (0.6% of a canvas) |
+| Public ink by people | 15,000,000 an hour divided by the networks that drew per hour in the last 7 days (hours without anybody left out), 300,000 to 3,000,000 each; the tank and the limits per day move along. Before 24 such hours: the values above |
+| Spaces | 700 MB a canvas; one person 2 MB for sure plus an even share of half the rest, 50 MB at most; the unused part of the 2 MB is lent out after 90 days without a visit |
+| Shapes for spaces | Flat is free, then one after the other: 500,000 ink x faces x (1 + empty faces / all faces of one's spaces); own spaces count twice, a face counts as used from 20,000 ink |
 | IP per day | 3x the session limits, own ink tank also 3x (stops clearing cookies) |
 | Rate | 4 strokes/s, burst 10; request body 16 KB (public), 512 KB (signed-in moderation writes) |
 | Reports | 10 per visitor, 30 per IP, refilling over an hour; 20 waiting per visitor; note 200 characters |
@@ -349,7 +356,7 @@ GET  /api/canvases/:id/spaces            {spaces:[{id, home, outer, name, owner,
 POST /api/canvases/:id/spaces {solid, on, face, x, y, z}   account needed -> 201 | 401 | 409 {reason, check?}; :id may be a space (whitelist or public)
 GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way
 GET  /api/canvases/:id/spaces/free?...   {place}: the nearest free one
-GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked, unlimited?}   unlimited: the master, as many spaces as they like and no 429
+GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked, next?: {solid, have, price, least}, used, room, unlimited?}   unlimited: the master, as many spaces as they like and no 429
 PATCH /api/spaces/:id {isPublic, bg} | DELETE /api/spaces/:id   its owner only; DELETE can be undone for 10 minutes:
 POST /api/spaces/:id/restore | /place {root, on, face, x, y, z} (moves it) | /out (also the owner of the space it lies in)
 POST /api/spaces/:id/members {username} | DELETE /api/spaces/:id/members/:username

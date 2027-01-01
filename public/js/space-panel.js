@@ -3,6 +3,7 @@
 
 import { ANGLES, MAX_COLORS } from '../shared/backgrounds.js';
 import { button } from './space-place.js';
+import { nextShape, ownName, shapeButtons } from './space-shapes.js';
 
 const SAVE_MS = 700;
 const START_COLORS = ['#fde68a', '#fca5a5', '#a5b4fc', '#99f6e4'];
@@ -18,7 +19,7 @@ function el(tag, className, words = '') {
   return node;
 }
 const title = (words) => el('span', 'family-title', words);
-const size = (bytes) => (bytes < 100_000 ? 'less than 0.1 MB' : `${Number((bytes / 1_048_576).toFixed(1))} MB`);
+const size = (bytes) => (bytes < 100_000 ? (bytes > 0 ? 'less than 0.1 MB' : '0 MB') : `${Number((bytes / 1_048_576).toFixed(1))} MB`);
 
 export async function api(method, path, body) {
   const res = await fetch(path, {
@@ -27,7 +28,7 @@ export async function api(method, path, body) {
   return { ok: Boolean(res && res.ok), status: res ? res.status : 0, data: res ? await res.json().catch(() => null) : null };
 }
 
-// `onPlace(space or null)` starts placing, `onGo(space)` goes into one, `onEdit(space)` shows changes before they are saved,
+// `onPlace(space or null, shape)` starts placing, `onGo(space)` goes into one, `onEdit(space)` shows changes before they are saved,
 // `onSignIn()` leads to the sign-in page and back
 export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast, onSignIn }) {
   if (open) { open.close(); return null; }
@@ -44,6 +45,9 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast,
 
   let all = [];
   let unlimited = false; // may have as many as they like
+  let shapes = ['flat']; // open to this person
+  let next = null; // and the one after them
+  let room = null; // { used, room } of all their spaces
   let mine = null; // the one whose settings are shown; null: the list, or nothing yet
   let invited = [];
   let guests = [];
@@ -67,6 +71,9 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast,
     if (!res.ok) { main.textContent = ''; main.append(el('p', 'account-empty', res.status === 401 ? 'You are not signed in anymore.' : res.data?.error || 'No connection. Please try again.')); if (res.status === 401) main.append(wide('Sign In', onSignIn, 'primary')); return; }
     all = res.data.spaces;
     unlimited = Boolean(res.data.unlimited);
+    shapes = res.data.unlocked;
+    next = res.data.next ?? null;
+    room = res.data;
     mine = all.find((s) => s.id === id) ?? (hasList() ? null : all[0] ?? null);
     invited = res.data.invited;
     guests = [];
@@ -85,7 +92,8 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast,
   }
 
   // ---- several spaces ----
-  const hasList = () => unlimited || all.length > 1;
+  const hasList = () => unlimited || all.length > 1 || shapes.length > 1;
+  const nameOf = (s) => ownName(s, all);
   async function giveBack(s) {
     if (timer) { clearTimeout(timer); await save(); }
     if (!await call('DELETE', '', undefined, s.id)) return;
@@ -93,21 +101,24 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast,
     load(null);
   }
   function renderList() {
-    main.append(wide('Place a New Space', () => { close(); onPlace(null); }, 'primary'));
-    if (all.length === 0) main.append(el('p', 'account-empty', 'You have no spaces on this canvas. You can place as many as you like.'));
+    const free = unlimited ? shapes : shapes.filter((solid) => !all.some((s) => s.solid === solid));
+    if (free.length > 0) main.append(title('Place a New Space'), shapeButtons(free, (solid) => { close(); onPlace(null, solid); }));
+    if (all.length === 0) main.append(el('p', 'account-empty', unlimited ? 'You have no spaces on this canvas. You can place as many as you like.' : 'You have no spaces on this canvas.'));
+    else main.append(title('Your Spaces'));
     for (const s of all) {
       const marks = s.sheets.reduce((n, sheet) => n + sheet.strokeCount, 0);
       const where = s.outer === null ? 'Not on the canvas' : s.way.length > 0 ? `In ${s.way.at(-1).name}` : `X ${Math.round(s.x)}, Y ${Math.round(s.y)}`;
       const row = el('div', 'space-person space-mine');
-      const words = el('span', '', `Space ${s.id}${spaces.here?.id === s.id ? ' (you are here)' : ''}`);
+      const words = el('span', '', `${nameOf(s)}${spaces.here?.id === s.id ? ' (you are here)' : ''}`);
       words.append(el('small', '', `${where} · ${marks === 1 ? '1 mark' : `${marks} marks`}`));
       const settings = wide('Open', () => load(s.id));
-      settings.setAttribute('aria-label', `Open the settings of Space ${s.id}`);
+      settings.setAttribute('aria-label', `Open the settings of ${nameOf(s)}`);
       const remove = wide('Remove', () => { remove.disabled = true; giveBack(s).finally(() => { remove.disabled = false; }); }, 'space-give');
-      remove.setAttribute('aria-label', `Remove Space ${s.id}`);
+      remove.setAttribute('aria-label', `Remove ${nameOf(s)}`);
       row.append(words, settings, remove);
       main.append(row);
     }
+    if (all.length > 0) main.append(el('p', 'account-empty', `All your spaces: ${size(room.used)} of ${size(room.room)} used.`));
   }
 
   // ---- background ----
@@ -214,7 +225,7 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast,
       main.append(el('p', 'account-empty', 'A space is a small canvas of your own inside this one. Everybody can look into it, but only you and the people you invite can draw there, and it needs no ink.'));
       main.append(wide(gone.length > 0 ? 'Place a New Space' : 'Place My Space', () => { close(); onPlace(null); }, gone.length > 0 ? '' : 'primary'));
     } else {
-      if (hasList()) main.append(wide('‹ All My Spaces', async () => { if (timer) { clearTimeout(timer); await save(); } load(null); }), title(`Space ${mine.id}`));
+      if (hasList()) main.append(wide('‹ All My Spaces', async () => { if (timer) { clearTimeout(timer); await save(); } load(null); }), title(nameOf(mine)));
       const isHere = spaces.here?.id === mine.id;
       const row = el('div', 'space-kinds two');
       if (!isHere) row.append(wide('Go There', () => onGo(mine), 'primary'));
@@ -247,7 +258,7 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast,
           main.append(line);
         }
       }
-      if (inside) main.append(el('p', 'account-empty', `${size(inside.used)} of ${size(inside.room)} used.`));
+      if (inside) main.append(el('p', 'account-empty', inside.others > 0 ? `${size(inside.used)} used here, ${size(inside.used + inside.others)} of ${size(inside.room)} in all your spaces.` : `${size(inside.used)} of ${size(inside.room)} used.`));
       const give = button('Give Back This Space', 'space-give');
       let sure = 0;
       give.addEventListener('click', async () => {
@@ -257,6 +268,7 @@ export function openSpacePanel({ rootId, spaces, onPlace, onGo, onEdit, onToast,
       });
       main.append(give);
     }
+    if (next && !(mine && hasList())) main.append(nextShape(next));
     if (invited.length > 0) {
       main.append(title('You Are Invited'));
       for (const s of invited) { const { row } = personRow(s.name, 'Go There', () => onGo(s)); main.append(row); }

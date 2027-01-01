@@ -8,7 +8,9 @@ import { decodePoints, fromBase64 } from '../shared/codec.js';
 import { pointInPoly } from '../shared/solids.js';
 import { FACE_UNIT, getShape } from '../shared/space-layout.js';
 import { footOf, isBehind, radiusAt, touchesSpace } from '../shared/spaces.js';
-import { clipPoly, facePoly, paintPaper, trace } from './space-paper.js';
+import { faceAt, paintBody, turnAt } from './space-body.js';
+import { paintPaper, trace } from './space-paper.js';
+import { ownName } from './space-shapes.js';
 
 const SMALLEST_PX = 4; // smaller spaces are not worth a dot
 const PICTURE_PX = 40; // from here on a space shows what is in it,
@@ -29,12 +31,15 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
   let hidden = null; // the space that is being moved
   let pictures = null;
   let loading = null;
+  let screen = { k: 1, side: 800 }; // as it was painted last
 
   const loadPictures = () => { loading ||= import('./space-pictures.js').then((m) => { pictures = m.createSpacePictures({ getFilter, redraw }); redraw(); }).catch(() => { loading = null; }); };
   const on = (solid, face) => list.filter((s) => s.on === solid && s.face === face && s.id !== hidden);
   const active = () => on(solidState.solid, solidState.faceIndex);
   const isMine = (s) => Boolean(s.role);
 
+  const turnOf = (s) => (s.solid === 'flat' ? 0 : turnAt(radiusAt(s.z) * 2 * screen.k, screen.side));
+  const faceUnder = (s, x, y) => faceAt(s.solid, { cx: s.x, cy: s.y, r: radiusAt(s.z) }, turnOf(s), x, y);
   function set(next) { list = next; onChange(); }
 
   async function load(id = rootId) {
@@ -58,7 +63,7 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
 
   function paintName(ctx, s, poly, top, vw, vh) {
     ctx.font = '600 12px system-ui, sans-serif';
-    const label = s.role !== 'owner' ? s.name : list.some((o) => o !== s && o.role === 'owner') ? `My Space ${s.id}` : 'My Space';
+    const label = s.role !== 'owner' ? s.name : `My ${ownName(s, list.filter((o) => o.role === 'owner'))}`;
     const w = ctx.measureText(label).width + 16;
     const y0 = Math.min(...poly.map((p) => p[1]));
     const corner = poly.filter((p) => p[1] < y0 + 2).reduce((m, p) => Math.min(m, p[0]), Infinity);
@@ -106,9 +111,8 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
     // The space at a spot of the face on screen, or null. `zoom`: only if a line drawn at that zoom would be in its way
     at(x, y, zoom = null) {
       return active().find((s) => {
-        const r = radiusAt(s.z);
         if (Math.hypot(x - s.x, y - s.y) > footOf(s) || (zoom !== null && isBehind(1 / (8 * zoom), s.z))) return false;
-        return zoom !== null || pointInPoly((x - s.x) / r, (y - s.y) / r, getShape(s.solid).faces[0].poly);
+        return zoom !== null || faceUnder(s, x, y) !== null;
       }) || null;
     },
     // The space a new mark would go across, or null. Marks of the 3D brush are never in the way.
@@ -134,27 +138,22 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
       const seen = inSight(camera, vw, vh);
       if (seen.length === 0) return;
       const k = camera.zoom;
+      screen = { k, side: Math.min(vw, vh) };
       const sizeOf = (s) => radiusAt(s.z) * 2 * k;
       const shown = seen.filter((s) => sizeOf(s) >= PICTURE_PX).slice(0, MAX_PICTURES);
       if (shown.length > 0 && !pictures) loadPictures();
-      if (pictures) pictures.prepare(shown.map((space) => ({ space, px: sizeOf(space) * dpr })), now);
+      if (pictures) pictures.prepare(shown.map((space) => ({ space, px: sizeOf(space) * dpr, turn: turnOf(space) })), now);
       const half = Math.max(vw, vh) / 2 + MARGIN;
       ctx.save();
       ctx.translate(vw / 2, vh / 2);
       ctx.lineJoin = 'round';
       for (const s of seen) {
         const at = { cx: (s.x - camera.x) * k, cy: (s.y - camera.y) * k, r: radiusAt(s.z) * k };
-        const poly = clipPoly(facePoly(s.solid, 0, at.cx, at.cy, at.r), half);
-        if (poly.length < 3) continue;
-        if (!shown.includes(s) || !pictures || !pictures.paint(ctx, s, at, poly)) {
-          trace(ctx, poly);
-          ctx.fillStyle = '#f8fafc';
-          ctx.fill();
-          paintPaper(ctx, s, 0, { ...at, half });
-        }
-        trace(ctx, poly);
-        for (const [style, width] of [['rgba(255, 255, 255, 0.8)', 3.5], [isMine(s) ? '#0284c7' : '#64748b', 1.5]]) { ctx.strokeStyle = style; ctx.lineWidth = width; ctx.stroke(); }
-        if (sizeOf(s) >= NAMED_PX) paintName(ctx, s, poly, top, vw, vh);
+        const picture = shown.includes(s) && pictures ? (c, face, place, poly) => pictures.paint(c, s, face, place, poly) : null;
+        const faces = paintBody(ctx, s, at, { turn: turnOf(s), half, picture });
+        if (faces.length === 0) continue;
+        for (const [style, width] of [['rgba(255, 255, 255, 0.8)', 3.5], [isMine(s) ? '#0284c7' : '#64748b', 1.5]]) for (const poly of faces) { trace(ctx, poly); ctx.strokeStyle = style; ctx.lineWidth = width; ctx.stroke(); }
+        if (sizeOf(s) >= NAMED_PX) paintName(ctx, s, faces.flat(), top, vw, vh);
       }
       ctx.restore();
     },
@@ -171,7 +170,7 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
     // Color of the paper, or of the one of a space, at a spot of the face on screen, or null
     colorAt(x, y) {
       const s = list.length > 0 ? this.at(x, y) : null;
-      if (s) return s.bg ? backgroundColorAt(s.bg, (x - s.x) / radiusAt(s.z), (y - s.y) / radiusAt(s.z), cornerDist(s.solid)) : [248, 250, 252];
+      if (s) { const on = faceUnder(s, x, y); return s.bg ? backgroundColorAt(s.bg, on.u, on.v, cornerDist(s.solid)) : [248, 250, 252]; }
       if (!here?.bg || here.solid !== solidState.solid || !pointInPoly(x / FACE_UNIT, y / FACE_UNIT, getShape(here.solid).faces[solidState.faceIndex].poly)) return null;
       return backgroundColorAt(here.bg, x / FACE_UNIT, y / FACE_UNIT, cornerDist(here.solid));
     },

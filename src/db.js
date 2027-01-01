@@ -469,6 +469,7 @@ export function openDb(dataDir) {
   if (!spaceCols.has('ax')) db.exec('ALTER TABLE strokes_space ADD COLUMN ax REAL NOT NULL DEFAULT 0');
   if (!spaceCols.has('ay')) db.exec('ALTER TABLE strokes_space ADD COLUMN ay REAL NOT NULL DEFAULT 0');
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'seen_at')) { // v2.1
+    if (hadCanvasesTable && !needsSheetsMigration && dbPath !== ':memory:') backupBefore(db, dbPath, 'pre-2.1', 'the unlocking of shapes');
     db.exec('ALTER TABLE users ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0');
     db.prepare('UPDATE users SET seen_at = ?').run(Date.now());
     db.prepare('UPDATE canvases SET max_bytes = ? WHERE space_id IS NOT NULL AND max_bytes < ?').run(LIMITS.SPACE_MAX_BYTES, LIMITS.SPACE_MAX_BYTES);

@@ -3,6 +3,7 @@
 // playwright-core and a Chrome, whose places are given in PLAYWRIGHT_DIR (a node_modules folder) and CHROME.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -635,12 +636,12 @@ const parts = {
 
     // Who runs the site may have many: a list, one tap to remove, and Undo for each
     await m.goto(`${base}/?my-space=1`);
-    check(await m.waitForSelector('.space-panel input[value="Place a New Space"]', { timeout: 15000 }).then(() => true, () => false), 'My Spaces opens before there is a first one');
+    check(await m.waitForSelector('.space-panel .space-shapes', { timeout: 15000 }).then(() => true, () => false), 'My Spaces opens before there is a first one');
     for (const x of [0, 9000]) await settle(m, main, { x, y: 0, z: 1 });
     await m.goto(`${base}/?my-space=1`);
     const count = (n) => m.waitForFunction((k) => document.querySelectorAll('.space-mine').length === k, n, { timeout: 15000 });
     await count(2);
-    await m.click('input[value="Place a New Space"]');
+    await m.click('.space-shapes input[value="Cube"]');
     await m.waitForSelector('.place-dock[data-kind="free"]', { timeout: 20000 });
     await m.waitForTimeout(700);
     await m.click('input[value="Place Here"]');
@@ -666,6 +667,53 @@ const parts = {
     await m.waitForURL(/\/login\?next=/);
     check(true, 'whose sign-in has ended is led to the sign-in page');
     for (const p of [ann, guest, cleo, m]) await p.done();
+  },
+
+  // Ink opens the next shape: the message, the panel, placing it, and how it looks from outside, in the volume and inside
+  async unlocks() {
+    const p = await visit('/?x=5000&y=5000&z=3', { w: 390, h: 780, touch: true });
+    const name = `dora-${Date.now().toString(36)}`;
+    const main = await p.evaluate(async (username) => {
+      await fetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, displayName: 'Dora', password: 'long enough', signArt: false }) });
+      return (await (await fetch('/api/state')).json()).canvas.id;
+    }, name);
+    await p.goto(`${base}/?my-space=1&x=5000&y=5000&z=3`);
+    await p.waitForSelector('.space-next', { timeout: 15000 });
+    check(/Tetrahedron/.test(await p.textContent('.space-next')) && /0 of 4 million/.test(await p.textContent('.space-next')), 'the panel tells how far it is to the next shape', await p.textContent('.space-next'));
+    await p.look('unlocks-1-next');
+    await p.click('.space-x');
+    const db = new DatabaseSync(path.join(dir, 'canvas.db')); // as if she had been drawing for weeks
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare('INSERT INTO ink_by_person VALUES (?, (SELECT id FROM users WHERE username = ?), 3999900)').run(main, name);
+    db.close();
+    await p.drag([120, 300], [260, 420]);
+    await p.waitForSelector('text=You unlocked the Tetrahedron!', { timeout: 5000 });
+    check(true, 'the mark that is enough opens it');
+    await p.look('unlocks-2-toast');
+    await p.goto(`${base}/?my-space=1`);
+    await p.waitForSelector('.space-shapes input[value="Tetrahedron"]', { timeout: 15000 });
+    await p.look('unlocks-3-panel');
+    await p.click('.space-shapes input[value="Tetrahedron"]');
+    await p.waitForSelector('.place-dock[data-kind="free"]', { timeout: 20000 });
+    await p.waitForTimeout(700);
+    await p.look('unlocks-4-place');
+    await p.click('input[value="Place Here"]');
+    await p.waitForTimeout(1200);
+    await p.look('unlocks-5-outside');
+    await p.touchscreen.tap(195, 390);
+    await p.waitForFunction(() => document.body.classList.contains('inside-space'), null, { timeout: 8000 });
+    await p.waitForTimeout(900);
+    await p.drag([150, 330], [250, 430]);
+    await p.waitForTimeout(900);
+    check(countPosts(p, '/strokes') === 2 && /tetrahedron/i.test(await p.textContent('.coords-pill')), 'one goes in and draws on its front', p.posts);
+    await p.look('unlocks-6-inside');
+    await p.click('.space-out');
+    await p.waitForTimeout(2500);
+    await p.look('unlocks-7-drawn');
+    await p.getByText('Free', { exact: true }).click();
+    await p.waitForTimeout(2500);
+    await p.look('unlocks-8-volume');
+    await p.done();
   },
 
   async leaving() {

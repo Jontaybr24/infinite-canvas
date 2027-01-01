@@ -191,6 +191,21 @@ const RELEASE_NOTES = [
       '- Safari: a pinch moves the canvas and no longer the page around it.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.1.0',
+    title: 'Unlock All Six Shapes',
+    showOnVisit: false,
+    body: [
+      'Your flat space was only the first. Now you can have one of every shape:',
+      '- New Shapes: Tetrahedron, Cube, Octahedron, Dodecahedron and Icosahedron open one after the other as you draw.',
+      '- What Counts: the ink of every mark you make on this canvas while you are signed in. In your own spaces it counts twice.',
+      '- Fill Your Faces: the more faces of your spaces you use, the less the next shape takes. My Spaces shows how far you are.',
+      '- Seen from Outside: spaces are solid shapes now, with the drawings on every side you can see. Zoom in and they turn to face you.',
+      '- More Room: your spaces share up to 50 MB. The share gets smaller as more people come, but 2 MB are always yours, and nothing you have drawn is ever taken away.',
+      '- Ink on the Big Canvas: how much you get depends on how many people usually draw at the same time.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

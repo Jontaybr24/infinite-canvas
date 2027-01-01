@@ -2113,6 +2113,11 @@ body.placing .stage:active { cursor: grabbing !important; }
 .space-person { display: flex; align-items: center; gap: 8px; }
 .space-person span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .space-person .report-btn { min-width: 44px; padding: 0 10px; }
+.space-kinds.space-shapes { grid-template-columns: repeat(3, 1fr); }
+.space-shapes .report-btn { font-size: 12px; }
+.space-next { display: flex; flex-direction: column; gap: 8px; }
+.space-bar { height: 8px; border-radius: 4px; overflow: hidden; background: rgba(148, 163, 184, 0.35); }
+.space-bar i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, #0284c7, #38bdf8); }
 .space-mine small { display: block; overflow: hidden; text-overflow: ellipsis; opacity: 0.75; }
 .space-panel .account-inline-form { display: flex; gap: 6px; }
 .space-panel .account-inp { flex: 1; min-width: 0; min-height: 44px; font-size: 16px; }

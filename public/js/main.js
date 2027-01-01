@@ -15,6 +15,7 @@ import { createFaceShapes } from './zoom-shapes.js';
 import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
 import { connectEvents, deleteStroke, fetchCanvas, fetchSpaces, fetchState, postStroke } from './net.js';
 import { createSpaces } from './spaces.js';
+import { shapeName } from './space-shapes.js';
 import { createSpaceCrumb } from './space-crumb.js';
 import { createSpaceTravel } from './space-travel.js';
 import { createStrokeOutbox } from './stroke-outbox.js';
@@ -335,7 +336,7 @@ function currentInk() {
 
 function tickInkMeter() {
   const own = spaces.here?.role; // no ink in there, only room
-  toolbar.setInkRatio(own ? 1 - Math.min(1, (spaces.here.used || 0) / spaces.here.room) : currentInk() / meState.inkMax, Boolean(own));
+  toolbar.setInkRatio(own ? 1 - Math.min(1, ((spaces.here.used || 0) + (spaces.here.others || 0)) / Math.max(1, spaces.here.room)) : currentInk() / meState.inkMax, Boolean(own));
   pruneOwnStrokes();
 }
 
@@ -505,6 +506,7 @@ async function handleStrokeComplete(payload, line = 0) {
         renderer.onFlags(res.data.flagUpdates, null);
       }
     }
+    if (res.data.unlocked) showToast(`You unlocked the ${res.data.unlocked.map(shapeName).join(' and the ')}! Place it from My Spaces.`, 7000);
     own.id = res.data.stroke.id;
     own.at = Date.now();
     own.sheetId = sheetId;
@@ -641,14 +643,14 @@ async function openSpaces() {
     updateAdaptiveContrast();
   } catch { showToast('No connection. Please try again.'); }
 }
-async function placeSpace(moving) {
+async function placeSpace(moving, solid = 'flat') {
   const [{ startPlacing }, { api }] = await Promise.all([import('./space-place.js'), import('./space-panel.js')]);
   if (spaces.here && !spaces.here.place) { showToast('You cannot place a space inside this one. Go out to the canvas first.'); return; }
   if (solidCtrl && solidCtrl.isLifted) await solidCtrl.openFace(...Object.values(faceInFront()).slice(0, 2));
   const rootId = currentCanvas.id;
   travel.setPaused(true);
   startPlacing({
-    stageEl, camera, renderer, solidState, spaces, rootId, moving, solid: moving?.solid ?? 'flat', hold: (on) => input.setHandMode(on),
+    stageEl, camera, renderer, solidState, spaces, rootId, moving, solid: moving?.solid ?? solid, hold: (on) => input.setHandMode(on),
     save: (spot) => (moving ? api('POST', `/api/spaces/${moving.id}/place`, { root: rootId, ...spot }) : api('POST', `/api/canvases/${rootId}/spaces`, spot)),
     isLifted: () => Boolean(solidCtrl && solidCtrl.isLifted),
     onMove() {

@@ -4,7 +4,8 @@
 
 import { OPEN_CENTER, SPACE_Z_MAX, SPACE_Z_MIN, cleanSpot, radiusAt, reachesMiddle, spacesOverlap } from '../shared/spaces.js';
 import { glideView } from '../shared/volume-math.js';
-import { clipPoly, facePoly, trace } from './space-paper.js';
+import { facesSeen, turnAt } from './space-body.js';
+import { clipPoly, trace } from './space-paper.js';
 
 const ASK_MS = 160; // the server is asked once the canvas has stood still this long
 const GLIDE_MS = 550;
@@ -125,13 +126,13 @@ export function startPlacing({ stageEl, camera, renderer, solidState, spaces, ro
         ctx.setLineDash([]);
       }
     }
-    const poly = clipPoly(facePoly(solid, 0, 0, 0, radiusAt(p.z) * k), Math.max(vw, vh));
-    trace(ctx, poly);
+    const r = radiusAt(p.z) * k;
+    const faces = facesSeen(solid, { cx: 0, cy: 0, r }, turnAt(r * 2, Math.min(vw, vh))).map((f) => clipPoly(f.poly, Math.max(vw, vh))).filter((f) => f.length > 2);
     ctx.globalAlpha = 0.16;
     ctx.fillStyle = COLORS[kind];
-    ctx.fill();
+    for (const poly of faces) { trace(ctx, poly); ctx.fill(); }
     ctx.globalAlpha = 1;
-    for (const [color, width] of [['#ffffff', 7], [COLORS[kind], 3.5]]) { ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); }
+    for (const [color, width] of [['#ffffff', 7], [COLORS[kind], 3.5]]) for (const poly of faces) { trace(ctx, poly); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); }
     for (const box of seen && seen.key.startsWith(`${p.on}|${p.face}|`) ? seen.marks : []) {
       const [x0, y0, x1, y1] = [(box[0] - camera.x) * k, (box[1] - camera.y) * k, (box[2] - camera.x) * k, (box[3] - camera.y) * k];
       const w = vw / 2 + 20, h = vh / 2 + 20;
