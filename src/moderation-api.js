@@ -25,7 +25,8 @@ export function createModerationApi({ dbCtx, safety, reviews, drawingReports, fl
     let m = path.match(/^\/api\/canvases\/(\d+)\/spaces$/);
     if (m && method === 'GET') {
       const list = spaces.all(Number(m[1]));
-      sendJson(req, res, 200, { spaces: list.map((s) => ({ ...spaces.publicSpace(s), members: spaces.members(s).length, createdAt: s.createdAt, way: spaces.chain(s).slice(0, -1).map(spaces.nameOf) })) });
+      const { used, max } = spaces.room.of(Number(m[1]), null, limits, nowFn());
+      sendJson(req, res, 200, { used, max, spaces: list.map((s) => ({ ...spaces.publicSpace(s), members: spaces.members(s).length, createdAt: s.createdAt, way: spaces.chain(s).slice(0, -1).map(spaces.nameOf) })) });
       return true;
     }
 

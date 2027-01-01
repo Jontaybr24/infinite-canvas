@@ -23,6 +23,8 @@ export function* clearCanvas(dbCtx, rootId, last = () => {}) {
       db.prepare(`DELETE FROM drawing_report_people WHERE report_id IN ${reports}`).run(id);
       for (const table of ['user_bookmarks', 'flag_reviews', 'drawing_reports']) db.prepare(`DELETE FROM ${table} WHERE canvas_id = ?`).run(id);
     }
+    for (const id of sheets) db.prepare('DELETE FROM ink_by_person WHERE sheet_id = ?').run(id);
+    db.prepare('DELETE FROM space_unlocks WHERE main_id = ?').run(rootId);
     for (const id of sheets) db.prepare('DELETE FROM canvases WHERE id = ?').run(id);
   });
 }

@@ -63,6 +63,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   };
   findOldDives(dbCtx);
   anchorOldMarks(dbCtx);
+  spacesFor(dbCtx).unlocks.countOld();
   // One-time seed of initial user-facing What's New patch notes.
   seedInitialPostsIfNeeded(dbCtx, nowFn());
   publishReleaseNotes(dbCtx, nowFn());

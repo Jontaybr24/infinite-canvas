@@ -17,8 +17,12 @@ export const LIMITS = Object.freeze({
   TILE_MIN_EXTENT_PX: 0.5,
 
   DEFAULT_CANVAS_MAX_MB: 50,
-  SPACE_MAX_BYTES: 8 * 1024 * 1024, // one space,
-  SPACES_MAX_BYTES: 700 * 1024 * 1024, // and all spaces of a canvas
+  SPACES_MAX_BYTES: 700 * 1024 * 1024, // all spaces of a canvas,
+  SPACE_MAX_BYTES: 50 * 1024 * 1024, // those of one person at most,
+  SPACE_SURE_BYTES: 2 * 1024 * 1024, // and in any case (src/space-room.js)
+  SPACE_QUIET_MS: 90 * 24 * 60 * 60 * 1000, // after so long without a visit the unused part of it is lent out
+  UNLOCK_FACE_INK: 500_000, // price of a shape for each of its faces, twice that while one's spaces are empty
+  FACE_USED_INK: 20_000, // from here on a face counts as used
   STROKE_MAX_POINTS: 2000,
   STROKE_MAX_BYTES: 8 * 1024,
   STROKE_ROW_OVERHEAD_BYTES: 48,
@@ -33,6 +37,12 @@ export const LIMITS = Object.freeze({
   INK_REFILL_MS: 60 * 60 * 1000,
   INK_REFILL_PER_SEC: 1_500_000 / 3600,
   INK_BASE_COST: 200,
+
+  PACE_ALL_INK: 15_000_000, // ink per hour for everybody together (src/ink-pace.js),
+  PACE_MIN_INK: 300_000, // and what one person gets of it
+  PACE_MAX_INK: 3_000_000,
+  PACE_HOURS: 7 * 24,
+  PACE_LEAST_HOURS: 24, // hours with drawings before that starts
 
   SESSION_DAY_STROKES: 600,
   SESSION_DAY_BYTES: 300 * 1024,

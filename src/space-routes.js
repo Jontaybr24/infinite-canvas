@@ -72,12 +72,16 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
       const ask = m[3];
       const isList = !ask && method === 'GET';
       const user = auth.getAccount(req, dbCtx, !isList || m[2] === 'my-spaces');
+      if (user && m[2] === 'my-spaces') spaces.room.saw(user.id, nowFn());
       if (m[2] === 'my-spaces') {
         if (!isList) return false;
         if (!user) return answer(401, { error: 'Sign in to have a space of your own.' });
         const mainId = spaces.mainOf(root.id);
-        const show = (s) => ({ ...spaces.publicSpace(s, user.id), ...(s.outerId === null ? {} : { way: spaces.inside(s, user.id).trail }) });
-        return answer(200, { spaces: spaces.mine(mainId, user.id).map(show), invited: spaces.invited(mainId, user.id).map(show), unlocked: spaces.unlockedFor(mainId, user.id), ...(unlimited ? { unlimited } : {}) });
+        const show = (s) => ({ ...spaces.publicSpace(s, user.id), ...(s.outerId === null ? {} : { way: spaces.trail(s) }) });
+        if (!unlimited && dbCtx.stmts.getCanvasById.get(mainId).state === 'open') dbCtx.tx(() => spaces.unlocks.open(mainId, user.id, limits, nowFn()));
+        const { mine, left } = spaces.room.of(mainId, user.id, limits, nowFn());
+        return answer(200, { spaces: spaces.mine(mainId, user.id).map(show), invited: spaces.invited(mainId, user.id).map(show), unlocked: spaces.unlockedFor(mainId, user.id, limits, unlimited), used: mine, room: mine + left,
+          ...(unlimited ? { unlimited } : { next: spaces.unlocks.next(mainId, user.id, limits) }) });
       }
       if (isList) return answer(200, { spaces: spaces.list(root.id).map((s) => spaces.publicSpace(s, user?.id ?? null)) });
       if (method !== (ask ? 'GET' : 'POST')) return false;

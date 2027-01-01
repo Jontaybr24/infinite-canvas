@@ -28,6 +28,7 @@ import { createAdminHandler } from './admin-routes.js';
 import { createModHandler } from './mod-routes.js';
 import { createUserHandler } from './user-routes.js';
 import { createSpaceHandler, createSpaceNews, tellState } from './space-routes.js';
+import { inkLimits } from './ink-pace.js';
 import { spacesFor } from './spaces.js';
 import { createFlagEvents } from './flag-events.js';
 import { createFlagReviews } from './flag-reviews.js';
@@ -219,7 +220,7 @@ export function createRouter({
         const isMaster = auth.isMaster(req);
         const row = getLatestCanvas(dbCtx);
         const canvas = formatRootCanvas(dbCtx, row, nowMs, limits);
-        const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, limits);
+        const me = getBudgetSnapshot(dbCtx, sessionId, ipKey, nowMs, isMaster, inkLimits(dbCtx, limits, nowMs));
         sendJson(req, res, 200, { canvas, me }, { 'Cache-Control': 'no-store' });
         return;
       }
@@ -249,7 +250,7 @@ export function createRouter({
         canvas.timeRange = bounds && bounds.minAt != null
           ? { minAt: bounds.minAt, maxAt: bounds.maxAt }
           : null;
-        if (space) canvas.space = spacesFor(dbCtx).inside(space, auth.getAccount(req, dbCtx, false)?.id ?? null);
+        if (space) canvas.space = spacesFor(dbCtx).inside(space, auth.getAccount(req, dbCtx, false)?.id ?? null, limits, nowFn());
         sendJson(req, res, 200, { canvas }, { 'Cache-Control': 'no-store' });
         return;
       }
@@ -582,6 +583,7 @@ export function createRouter({
           canvasId: sheetId,
           face: result.face,
           me: result.me,
+          ...(result.unlocked.length > 0 ? { unlocked: result.unlocked } : {}),
           ...(flagRes.updates.length > 0 ? { flagUpdates: flagRes.updates } : {}),
         };
         rememberPost(repeatKey, answer);

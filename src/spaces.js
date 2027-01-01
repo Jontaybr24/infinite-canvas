@@ -5,10 +5,13 @@ import { cleanBackground } from '../public/shared/backgrounds.js';
 import { padOf } from '../public/shared/brushes/meta.js';
 import { decodePoints } from '../public/shared/codec.js';
 import { sheetKey, spaceKey } from '../public/shared/solids.js';
+import { SHAPES } from '../public/shared/space-layout.js';
 import { MAX_DEPTH, MOST_FOOT, boxAround, footOf, isBehind, reachesMiddle, spacesOverlap, touchesSpace } from '../public/shared/spaces.js';
 import { getSheetsForRoot } from './canvases.js';
 import { clearCanvas } from './clear-canvas.js';
 import { castPoints, queryFaceCast } from './face-cast.js';
+import { createRoom } from './space-room.js';
+import { createUnlocks } from './space-unlocks.js';
 
 export const MAX_MEMBERS = 50;
 export const MAX_PER_NETWORK = 3; // people with a space from one network on one canvas
@@ -31,6 +34,8 @@ export function spacesFor(dbCtx) {
 
 function createSpaces(dbCtx) {
   const { db, stmts } = dbCtx;
+  const unlocks = createUnlocks(dbCtx);
+  const room = createRoom(dbCtx);
   const ALL = `SELECT s.*, COALESCE(NULLIF(u.display_name, ''), u.username) AS owner FROM spaces s LEFT JOIN users u ON u.id = s.owner_id`;
   const sql = {
     byId: db.prepare(`${ALL} WHERE s.id = ?`),
@@ -190,8 +195,8 @@ function createSpaces(dbCtx) {
 
   // ---- changes ----
 
-  // Shapes somebody may have here. All but the first wait for the unlocks (v2.1).
-  const unlockedFor = (_mainId, _userId) => ['flat'];
+  // Shapes somebody may have here
+  const unlockedFor = (mainId, userId, limits, unlimited = false) => (unlimited ? [...SHAPES] : unlocks.unlocked(mainId, userId, limits));
 
   function mayPlace(outerRoot, spot, userId, space = null) {
     const outer = byHome(outerRoot.id);
@@ -209,10 +214,10 @@ function createSpaces(dbCtx) {
   function create(outerRoot, spot, { userId, ipKey, unlimited = false }, limits, nowMs) {
     const mainId = mainOf(outerRoot.id);
     return dbCtx.tx(() => {
-      if (!unlockedFor(mainId, userId).includes(spot.solid)) return refuse(403, 'You have not unlocked this shape yet.', 'locked');
+      if (!unlockedFor(mainId, userId, limits, unlimited).includes(spot.solid)) return refuse(403, 'You have not unlocked this shape yet.', 'locked');
       if (!unlimited && sql.ofPerson.all(mainId, userId).some((s) => s.solid === spot.solid)) return refuse(409, 'You already have this space on this canvas.', 'one');
       if (!unlimited && sql.people.get(mainId, ipKey, userId).n >= MAX_PER_NETWORK) return refuse(409, 'Too many people from your network have a space here.', 'network');
-      if (sql.used.get(mainId).own >= limits.SPACES_MAX_BYTES * 0.98) return refuse(409, 'There is no room for new spaces on this canvas right now.', 'room');
+      if (!room.hasRoomFor(mainId, userId, limits, nowMs, unlimited)) return refuse(409, 'There is no room for new spaces on this canvas right now.', 'room');
       const may = mayPlace(outerRoot, spot, userId);
       if (!may.ok) return may;
       const main = stmts.getCanvasById.get(mainId);
@@ -307,20 +312,23 @@ function createSpaces(dbCtx) {
     };
   }
 
+  const trailOf = (way) => way.slice(0, -1).map((s) => ({ home: s.homeId, name: nameOf(s) }));
   // What the page needs to know to be inside: the way back, and what the person may do
-  function inside(space, userId = null) {
+  function inside(space, userId, limits, nowMs) {
     const way = chain(space);
     const home = stmts.getCanvasById.get(space.homeId);
+    const used = Math.max(0, home.total_bytes - space.guestBytes);
+    const all = room.of(space.mainId, space.ownerId, limits, nowMs);
     return {
-      ...publicSpace(space, userId), main: space.mainId, used: Math.max(0, home.total_bytes - space.guestBytes), room: home.max_bytes, guestBytes: space.guestBytes,
-      trail: way.slice(0, -1).map((s) => ({ home: s.homeId, name: nameOf(s) })),
+      ...publicSpace(space, userId), main: space.mainId, used, others: Math.max(0, all.mine - used), guestBytes: space.guestBytes, trail: trailOf(way),
+      room: all.mine + Math.min(all.left, Math.max(0, home.max_bytes - used)), // for all spaces of its owner together
     };
   }
 
   return {
     all: (mainId) => sql.all.all(mainId).map(shape),
     byId, byHome, list, mainOf, access, chain, check, prepare, findFree, create, move, sendOut, release, restore, update, addMember, removeMember, members, purge,
-    publicSpace, inside, nameOf, unlockedFor,
+    publicSpace, inside, nameOf, unlockedFor, unlocks, room, trail: (space) => trailOf(chain(space)),
     mine: (mainId, userId) => sql.ofPerson.all(mainId, userId).map(shape),
     invited: (mainId, userId) => sql.ofMember.all(mainId, userId).map(shape),
     used: (mainId) => sql.used.get(mainId),

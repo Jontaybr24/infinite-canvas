@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { LIMITS } from './config.js';
 import { markQueries } from './mark-queries.js';
 import { BLOCKS_SQL, marksOf } from './mark-store.js';
 import { createSpatialManager } from './spatial-index.js';
@@ -181,6 +182,31 @@ CREATE TABLE IF NOT EXISTS space_members (
   space_id INTEGER NOT NULL REFERENCES spaces(id),
   user_id INTEGER NOT NULL REFERENCES users(id),
   PRIMARY KEY (space_id, user_id)
+) WITHOUT ROWID;
+
+-- Ink of the marks on each sheet by account; 0: people without one, only in spaces (src/space-unlocks.js)
+CREATE TABLE IF NOT EXISTS ink_by_person (
+  sheet_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  ink REAL NOT NULL,
+  PRIMARY KEY (sheet_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_ink_person ON ink_by_person(user_id);
+
+CREATE TABLE IF NOT EXISTS space_unlocks (
+  main_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  solid TEXT NOT NULL,
+  price INTEGER NOT NULL,                            -- ink that was paid
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (main_id, user_id, solid)
+) WITHOUT ROWID;
+
+-- Networks that drew in an hour, for the last seven days (src/ink-pace.js)
+CREATE TABLE IF NOT EXISTS ink_hours (
+  hour INTEGER NOT NULL,
+  person INTEGER NOT NULL,
+  PRIMARY KEY (hour, person)
 ) WITHOUT ROWID;
 
 -- Marks by strangers in public spaces
@@ -442,6 +468,11 @@ export function openDb(dataDir) {
   const spaceCols = new Set(db.prepare('PRAGMA table_info(strokes_space)').all().map((c) => c.name));
   if (!spaceCols.has('ax')) db.exec('ALTER TABLE strokes_space ADD COLUMN ax REAL NOT NULL DEFAULT 0');
   if (!spaceCols.has('ay')) db.exec('ALTER TABLE strokes_space ADD COLUMN ay REAL NOT NULL DEFAULT 0');
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'seen_at')) { // v2.1
+    db.exec('ALTER TABLE users ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0');
+    db.prepare('UPDATE users SET seen_at = ?').run(Date.now());
+    db.prepare('UPDATE canvases SET max_bytes = ? WHERE space_id IS NOT NULL AND max_bytes < ?').run(LIMITS.SPACE_MAX_BYTES, LIMITS.SPACE_MAX_BYTES);
+  }
   db.exec(BLOCKS_SQL);
   const shortened = shortenPeople(db, dbPath);
   db.exec(`
@@ -561,7 +592,7 @@ export function openDb(dataDir) {
       WHERE s.id = ?
     `),
     getStrokesBySessionInTree: db.prepare(`
-      SELECT s.id, s.canvas_id, s.bytes, s.q, rt.minx, rt.maxx, rt.miny, rt.maxy
+      SELECT s.id, s.canvas_id, s.bytes, s.ink, s.user_id, s.q, rt.minx, rt.maxx, rt.miny, rt.maxy
       FROM strokes s
       JOIN strokes_rt rt ON rt.id = s.id
       JOIN canvases c ON c.id = s.canvas_id
