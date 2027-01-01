@@ -4,7 +4,8 @@
 // - Reports that share a mark with an open one join it, so a drawing has one open report with a count.
 // - Marks a moderator has judged after a report stay judged: a drawing comes back only with a mark in it
 //   that no moderator has judged yet.
-// - Who reported is kept as a keyed hash, only until a moderator answers.
+// - Who reported is kept as a keyed hash, only until a moderator answers. What stays is how many of somebody's
+//   reports were right, without which ones (report-trust.js).
 
 import { describeGroup } from './flagged.js';
 import { SIZES } from './drawings.js';
@@ -43,7 +44,7 @@ function mainPart(dbCtx, sheet, rows) {
   return part.map((r) => ({ ...r, view }));
 }
 
-export function createDrawingReports(dbCtx, safety, drawings, limits, onNew = () => {}) {
+export function createDrawingReports(dbCtx, safety, drawings, limits, trust, onNew = () => {}) {
   const { stmts } = dbCtx;
 
   // Where the drawing of one mark is, for the frame around it: the whole of it, and in `sizes` each smaller one
@@ -61,9 +62,12 @@ export function createDrawingReports(dbCtx, safety, drawings, limits, onNew = ()
     return { canvasId, ...whole, sizes };
   }
 
-  // `report` comes from cleanReport. The answer is the same whether or not it made a new entry.
-  function submit({ strokeId, reason, note, size = 'drawing' }, personKey, nowMs) {
+  // `report` comes from cleanReport, `who` is { person, net }. The answer is the same whatever became of it.
+  function submit({ strokeId, reason, note, size = 'drawing' }, who, nowMs) {
+    const personKey = who.person;
     const { ids: { [size]: ids }, canvasId, rootId } = drawings.find(strokeId);
+    const weight = trust.weigh(who, nowMs);
+    if (weight === 'drop') return { ok: true };
     let isNew = false;
     dbCtx.tx(() => {
       const open = new Set();
@@ -88,10 +92,10 @@ export function createDrawingReports(dbCtx, safety, drawings, limits, onNew = ()
         stmts.deleteReport.run(other);
       }
       for (const id of ids) stmts.addReportMark.run(id, target);
-      stmts.addReporter.run(target, personKey, reason, note, nowMs);
+      stmts.addReporter.run(target, personKey, reason, note, nowMs, who.net);
       isNew = open.size === 0;
     });
-    if (isNew) onNew();
+    if (isNew) onNew(weight === 'tell' && trust.mayAlarm(who, nowMs));
     return { ok: true };
   }
 
@@ -149,6 +153,7 @@ export function createDrawingReports(dbCtx, safety, drawings, limits, onNew = ()
     if ((Number.isInteger(marks) && ids.length > marks) || (Number.isInteger(newest) && ids.at(-1) > newest)) throw fail(409, 'This report has new marks. Please look again.', { reason: 'grown' });
     const res = decision === 'hide' ? safety.markStrokesNsfw(rp.canvas_id, ids) : { bySheet: [] };
     const state = decision === 'hide' ? 'hidden' : 'dismissed';
+    trust.learn(stmts.listReporters.all(rp.id), decision === 'hide', nowMs);
     settle(rp.id, state, nowMs, by);
     return { state, bySheet: res.bySheet };
   }

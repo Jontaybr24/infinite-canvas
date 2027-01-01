@@ -111,6 +111,14 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 
+-- How moderators answered somebody's reports; who is a keyed hash of a visitor or a network
+CREATE TABLE IF NOT EXISTS report_trust (
+  who TEXT PRIMARY KEY,
+  good REAL NOT NULL,
+  bad REAL NOT NULL,
+  at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- Devices of moderators and the owner that want a notification about reports; they go with their sign-in
 CREATE TABLE IF NOT EXISTS push_devices (
   sign_in TEXT PRIMARY KEY,
@@ -268,6 +276,7 @@ CREATE TABLE IF NOT EXISTS drawing_report_people (
   reason TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
+  net TEXT, -- their network, as a keyed hash
   PRIMARY KEY (report_id, person)
 ) WITHOUT ROWID;
 
@@ -472,6 +481,7 @@ export function openDb(dataDir) {
 
   // Idempotent migration for server-side safety flag columns on existing databases
   const strokeCols = new Set(db.prepare('PRAGMA table_info(strokes)').all().map((c) => c.name));
+  if (!db.prepare('PRAGMA table_info(drawing_report_people)').all().some((c) => c.name === 'net')) db.exec('ALTER TABLE drawing_report_people ADD COLUMN net TEXT');
   if (!strokeCols.has('flag')) db.exec('ALTER TABLE strokes ADD COLUMN flag TEXT');
   if (!strokeCols.has('flag_reason')) db.exec('ALTER TABLE strokes ADD COLUMN flag_reason TEXT');
   if (!strokeCols.has('flag_score')) db.exec('ALTER TABLE strokes ADD COLUMN flag_score REAL');
@@ -810,10 +820,10 @@ export function openDb(dataDir) {
     isReporter: db.prepare(`SELECT 1 FROM drawing_report_people WHERE report_id = ? AND person = ?`),
     countOpenReportsBy: db.prepare(`SELECT COUNT(*) AS cnt FROM drawing_report_people WHERE person = ?`),
     addReporter: db.prepare(`
-      INSERT OR IGNORE INTO drawing_report_people (report_id, person, reason, note, created_at) VALUES (?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO drawing_report_people (report_id, person, reason, note, created_at, net) VALUES (?, ?, ?, ?, ?, ?)
     `),
     moveReporters: db.prepare(`UPDATE OR REPLACE drawing_report_people SET report_id = ? WHERE report_id = ?`),
-    listReporters: db.prepare(`SELECT reason, note FROM drawing_report_people WHERE report_id = ? ORDER BY created_at ASC`),
+    listReporters: db.prepare(`SELECT reason, note, person, net FROM drawing_report_people WHERE report_id = ? ORDER BY created_at ASC`),
     forgetReporters: db.prepare(`DELETE FROM drawing_report_people WHERE report_id = ?`),
     // Z-Axis strokes, which the turning shapes show as lines going inward
     insertDive: db.prepare(`INSERT OR IGNORE INTO strokes_dive (id, sheet_id, dive) VALUES (?, ?, ?)`),

@@ -54,13 +54,13 @@ export function createReportNews({ dbCtx, auth, events, push, nowFn, limits, log
       return { reports: now.reports, reportsAt: pageOf(staff.home, now), pushKey: push.publicKey, notify: sql.has.get(auth.staffSignIn(req)) !== undefined };
     },
 
-    // The number may have changed; `isNew` when somebody reported something
-    changed(isNew = false) {
+    // The number may have changed; `isNew` when somebody reported something, `alarm` when it is worth a message
+    changed(isNew = false, alarm = isNew) {
       const now = waiting();
       if (!isNew && now.reports === told) return;
       told = now.reports;
-      events.emitToStaff('reports', { ...now, isNew });
-      if (!isNew || timer || closed || sql.devices.get() === undefined) return;
+      events.emitToStaff('reports', { ...now, isNew: alarm });
+      if (!alarm || timer || closed || sql.devices.get() === undefined) return;
       timer = setTimeout(() => { pushNow().catch((err) => log(`Notifications failed: ${err.message}`)); }, Math.max(0, pushedAt + PUSH_EVERY_MS - nowFn()));
       timer.unref();
     },

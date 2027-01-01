@@ -32,6 +32,7 @@ import { inkLimits } from './ink-pace.js';
 import { spacesFor } from './spaces.js';
 import { createFlagEvents } from './flag-events.js';
 import { createDrawingFinder } from './drawings.js';
+import { createReportTrust } from './report-trust.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { cleanReport, createDrawingReports } from './drawing-reports.js';
 import { createRateLimiter, getBudgetSnapshot } from './budget.js';
@@ -131,7 +132,7 @@ export function createRouter({
   const flagEvents = createFlagEvents(dbCtx, events);
   const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
   const drawings = createDrawingFinder(dbCtx);
-  const drawingReports = createDrawingReports(dbCtx, safetyMgr, drawings, limits, () => reportNews.changed(true));
+  const drawingReports = createDrawingReports(dbCtx, safetyMgr, drawings, limits, createReportTrust(dbCtx, limits), (alarm) => reportNews.changed(true, alarm));
   const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
   // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
   const outlineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 1 });
@@ -678,7 +679,7 @@ export function createRouter({
           sendJson(req, res, 429, { error: 'You have sent many reports. Please try again later.', reason: 'rate', retryAfter: allowed.retryAfter }, { 'Retry-After': String(allowed.retryAfter) });
           return;
         }
-        sendJson(req, res, 201, drawingReports.submit(report, auth.getReporterKey(painterKey), nowFn()));
+        sendJson(req, res, 201, drawingReports.submit(report, { person: auth.getReporterKey(painterKey), net: auth.getReporterKey(`net:${auth.getIpKey(req)}`) }, nowFn()));
         return;
       }
 

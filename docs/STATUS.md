@@ -182,6 +182,7 @@
   - A tap means one figure or word (`src/drawings.js`: real distance between the lines, or lying inside). `size` in `/api/reports` is `mark`, `part` or `drawing`; without it `drawing`, as older pages send. The moderators' Whole Drawing works the same way, a second press (More Around It) takes everything. Known limit: a large figure on a ground painted with a wide brush at the same zoom counts as one with it.
   - Moderators and the master see the number of waiting reports on the menu button (live over SSE `reports`, staff only), a message for new ones, a link `#reports` that opens the list, and can turn on notifications per device (`src/report-news.js`, `src/web-push.js`, `public/js/staff-news.js`). Checked with the example of RFC 8291 and a played push service; **not yet seen on a real phone**.
   - The service worker is now registered also when its script arrives after the page has loaded.
+- v2.2.1 (owner's wish: limit reporting so that a well-meaning visitor does not notice, by Claude Opus 5.6): the limits for everybody went up (20 an hour, 40 waiting), and `src/report-trust.js` hears visitors and networks less whose reports moderators keep dismissing. They are not told. Counts stay as keyed hashes in `report_trust`. Nothing of this is in What's New on purpose.
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.

@@ -331,15 +331,15 @@ test('reports are limited per visitor, per network and by how many are waiting',
     }
     const bob = person();
     for (let i = 0; i < REPORTS_PER_HOUR; i++) assert.equal((await bob.report(ids[i])).status, 201);
-    const refused = await bob.report(ids[10]);
+    const refused = await bob.report(ids[REPORTS_PER_HOUR]);
     assert.equal(refused.status, 429);
     assert.ok(refused.json.retryAfter > 60);
-    clock.now += 5 * 60_000; // a short break, long enough for the drawing limits to be forgotten, does not help much
+    clock.now += 150_000; // a short break, long enough for the drawing limits to be forgotten, does not help much
     await person().report(ids[0]);
-    assert.equal((await bob.report(ids[10])).status, 429);
+    assert.equal((await bob.report(ids[REPORTS_PER_HOUR])).status, 429);
 
     clock.now += 3600_000;
-    for (let i = 10; i < REPORT_MAX_OPEN; i++) assert.equal((await bob.report(ids[i])).status, 201);
+    for (let i = REPORTS_PER_HOUR; i < REPORT_MAX_OPEN; i++) assert.equal((await bob.report(ids[i])).status, 201);
     clock.now += 3600_000;
     const tooMany = await bob.report(ids[REPORT_MAX_OPEN]);
     assert.equal(tooMany.status, 429, 'too many waiting');
@@ -357,6 +357,26 @@ test('reports are limited per visitor, per network and by how many are waiting',
     while ((await person().report(ids[1])).status === 201) sent++;
     assert.equal(sent, REPORTS_PER_HOUR * IP_MULTIPLIER);
     assert.equal((await list()).length, REPORT_MAX_OPEN);
+  });
+});
+
+test('somebody whose reports are always dismissed is thanked as always, but no longer heard', async () => {
+  await withSite(async ({ db, draw, mod, list, person }) => {
+    const bob = person();
+    const answers = [];
+    const ids = [];
+    for (let i = 0; i < 9; i++) ids.push((await draw(person(), [[[i * 4000, 0], [i * 4000 + 50, 40]]]))[0]);
+    for (const id of ids) {
+      const r = await bob.report(id, 'other');
+      answers.push(JSON.stringify([r.status, r.json]));
+      for (const rp of await list()) assert.equal((await mod.post(`/mod/api/reports/${rp.reportId}`, { decision: 'dismiss' })).status, 200);
+    }
+    assert.equal(new Set(answers).size, 1, 'nothing in the answer tells');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM drawing_reports').get().n, 7, 'five, and then two a day');
+    assert.equal((await person().report(ids[8], 'other')).status, 201);
+    assert.equal((await list()).length, 1, 'others can still report the same drawing');
+    const kept = JSON.stringify(db.prepare('SELECT * FROM report_trust').all());
+    assert.ok(!kept.includes('127.0.0.1') && ![...bob.jar.values()].some((v) => kept.includes(v.split('.')[0])));
   });
 });
 

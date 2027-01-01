@@ -41,6 +41,7 @@ src/flag-events.js        broadcasts flag changes and tells only the artist (`my
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
 src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
 src/drawings.js           which marks belong to a tapped one: the mark, its figure or word, or everything by that hand around it
+src/report-trust.js       how much a report counts, by how moderators answered earlier ones of the same visitor or network
 src/report-news.js        moderators hear about reports: number in the menu, live message, notifications per device
 src/web-push.js           Web Push without a library (RFC 8291/8292), only to the push services of browsers
 src/moderation-api.js     mark-safe, mark-nsfw, whole drawing, review and report routes shared by both portals
@@ -276,7 +277,8 @@ removal, restore, or flag change), so moderation and format upgrades take effect
 | Shapes for spaces | Flat is free, then one after the other: 500,000 ink x faces x (1 + empty faces / all faces of one's spaces); own spaces count twice, a face counts as used from 20,000 ink |
 | IP per day | 3x the session limits, own ink tank also 3x (stops clearing cookies) |
 | Rate | 4 strokes/s, burst 10; request body 16 KB (public), 512 KB (signed-in moderation writes) |
-| Reports | 10 per visitor, 30 per IP, refilling over an hour; 20 waiting per visitor; note 200 characters |
+| Reports | 20 per visitor, 60 per IP, refilling over an hour; 40 waiting per visitor; note 200 characters |
+| Reports nobody needed (`src/report-trust.js`) | after 5 dismissed ones (15 per IP), if there are more than 4 of them for each right one: 2 a day (6 per IP) reach the list, without a notification; the others get the same thanks and are dropped. Answers fade by half in 30 days. One visitor sets off at most 3 notifications an hour |
 | SSE | 10 connections per IP, 2,000 total |
 
 A full tank paints roughly three quarters of one 1080p screen at zoom 1, so nobody can cover the canvas.
