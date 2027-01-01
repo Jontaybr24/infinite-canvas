@@ -88,3 +88,18 @@ test('hidden marks stay rows, and a failure on the way changes nothing', () => {
   assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM strokes WHERE canvas_id = ?').get(sheets[0]).n, 1);
   assert.equal(marksOf(ctx.db), marks);
 });
+
+test('a canvas counts what its marks really take up, and ends at nothing when all are gone', () => {
+  const { ctx, sheets, marks, ids, seal } = site();
+  ctx.db.prepare('UPDATE canvases SET bytes = 30 * 60, total_bytes = 30 * 60, stroke_count = 30').run();
+  const bytes = () => ctx.stmts.getCanvasById.get(sheets[0]).total_bytes;
+  seal(0);
+  const block = ctx.db.prepare('SELECT * FROM mark_blocks').get();
+  assert.equal(bytes(), block.bytes);
+  assert.ok(block.bytes >= block.data.length + block.sums.length);
+  const all = ids(marks.each(sheets[0]));
+  const rows = marks.byIds(all);
+  ctx.tx(() => marks.takeOut(all.slice(0, 7)));
+  ctx.tx(() => marks.takeOut(all));
+  assert.equal(bytes(), rows.reduce((n, r) => n + r.bytes, 0));
+});

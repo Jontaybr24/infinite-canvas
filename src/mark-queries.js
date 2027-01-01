@@ -50,9 +50,9 @@ export function markQueries(db, stmts) {
       .inBox(sheet, { minx, maxx, miny, maxy }, { qMin, qMax, limit: 320 }).map(copy) },
     listArtistRecentIds: { all(sheet, painterKey, limit) {
       const hot = stmts.listArtistRecentIds.all(sheet, painterKey, limit);
-      const person = hot.length < limit && idOf.get(painterKey)?.id;
-      if (!person) return hot;
-      return [...hot, ...marks.newestOf(sheet, person, limit).map((r) => ({ id: r.id }))].sort((a, b) => b.id - a.id).slice(0, limit);
+      const person = idOf.get(painterKey)?.id;
+      const since = hot.length < limit ? 0 : hot[limit - 1].id;
+      return [...hot, ...marks.newestOf(sheet, person, limit, since).map((r) => ({ id: r.id }))].sort((a, b) => b.id - a.id).slice(0, limit);
     } },
     listArtistStrokesAround: { all(sheet, painter, from, to) {
       const packed = [...marks.packed({ sheets: [sheet], person: painter, from, to })].filter((r) => painterOf(r) === String(painter));

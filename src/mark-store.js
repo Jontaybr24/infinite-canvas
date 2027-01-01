@@ -4,6 +4,7 @@
 import { canPack, packMarks, unpackMarks } from './mark-block.js';
 
 export const BLOCK_MARKS = 512;
+const LINE_BYTES = 160; // a line of mark_blocks and its indexes, without its texts
 const BLOCKS_IN_MEMORY = 24; // about 12 MB of unpacked marks
 
 export const BLOCKS_SQL = `
@@ -13,6 +14,7 @@ CREATE TABLE IF NOT EXISTS mark_blocks (
   first_id INTEGER NOT NULL,
   last_id INTEGER NOT NULL,
   n INTEGER NOT NULL,           -- marks that are still in it
+  bytes INTEGER NOT NULL,       -- what they take up, with their share of everything around them
   minx REAL NOT NULL, maxx REAL NOT NULL, miny REAL NOT NULL, maxy REAL NOT NULL,
   min_q REAL NOT NULL, max_q REAL NOT NULL,
   min_at INTEGER NOT NULL, max_at INTEGER NOT NULL,
@@ -27,7 +29,7 @@ CREATE INDEX IF NOT EXISTS idx_blocks_ids ON mark_blocks(last_id, first_id);
 
 const COLUMNS = ['id', 'canvas_id', 'session_id', 'ip_key', 'painter_key', 'user_id', 'author_name', 'brush', 'color',
   'opacity', 'width', 'seed', 'ox', 'oy', 'q', 'pts', 'extent', 'bytes', 'ink', 'created_at'];
-const META = 'id, canvas_id, first_id, last_id, max_q, min_at, max_at, sums, gone';
+const META = 'id, canvas_id, first_id, last_id, n, bytes, max_q, min_at, max_at, sums, gone';
 const isGone = (gone, i) => gone !== null && (gone[i >> 3] & (1 << (i & 7))) !== 0;
 
 // Marks added up by brush, painter and session
@@ -200,9 +202,15 @@ function createStore(db) {
     }
   }
 
+  // A canvas counts what its marks really take up, so that changes when they move in or out of a block
+  function count(canvasId, bytes) {
+    sql('UPDATE canvases SET bytes = MAX(0, bytes + ?) WHERE id = ?').run(bytes, canvasId);
+    sql('UPDATE canvases SET total_bytes = MAX(0, total_bytes + ?) WHERE id = (SELECT COALESCE(parent_id, id) FROM canvases WHERE id = ?)').run(bytes, canvasId);
+  }
+
   // Makes marks ordinary rows again, with their old ids. For a transaction that is about to change them.
   function takeOut(ids) {
-    let count = 0;
+    let moved = 0;
     for (const { meta, found } of find(rising(ids))) {
       const rows = open(meta);
       const gone = Buffer.alloc((rows.length + 7) >> 3);
@@ -213,12 +221,14 @@ function createStore(db) {
         sql('INSERT INTO strokes_rt (id, minx, maxx, miny, maxy, canvas_id) VALUES (?, ?, ?, ?, ?, ?)')
           .run(r.id, r.minx, r.maxx, r.miny, r.maxy, r.canvas_id);
         gone[i >> 3] |= 1 << (i & 7);
-        count++;
+        moved++;
       }
-      sql('UPDATE mark_blocks SET gone = ?, n = n - ? WHERE id = ?').run(gone, found.length, meta.id);
+      const share = Math.round(meta.bytes * found.length / meta.n);
+      count(meta.canvas_id, found.reduce((sum, i) => sum + rows[i].bytes, -share));
+      sql('UPDATE mark_blocks SET gone = ?, n = n - ?, bytes = bytes - ? WHERE id = ?').run(gone, found.length, share, meta.id);
       sql('DELETE FROM mark_blocks WHERE id = ? AND n <= 0').run(meta.id);
     }
-    return count;
+    return moved;
   }
 
   const PLAIN = `s.removed_at IS NULL AND s.flag IS NULL AND s.flag_override IS NULL
@@ -227,7 +237,9 @@ function createStore(db) {
 
   // The oldest plain marks of a sheet from before `before`, enough for one block; none if fewer than `least`
   function ripe(canvasId, before, least = BLOCK_MARKS) {
-    const rows = sql(`${HOT} WHERE s.canvas_id = ? AND s.created_at < ? AND ${PLAIN} ORDER BY s.id LIMIT ${BLOCK_MARKS}`).all(canvasId, before);
+    // By id along the sheet, so that only as many are read as are needed
+    const rows = sql(`${HOT.replace('strokes s JOIN', 'strokes s INDEXED BY idx_strokes_sheet CROSS JOIN')}
+      WHERE s.canvas_id = ? AND s.created_at < ? AND ${PLAIN} ORDER BY s.id LIMIT ${BLOCK_MARKS}`).all(canvasId, before);
     return rows.length < least ? [] : rows.filter(canPack); // a mark that cannot be read stays what it is
   }
 
@@ -242,10 +254,14 @@ function createStore(db) {
     const low = (key) => back.reduce((m, r) => Math.min(m, r[key]), Infinity);
     const high = (key) => back.reduce((m, r) => Math.max(m, r[key]), -Infinity);
     const people = new Set(back.flatMap((r) => [r.session_id, r.painter_key ?? r.session_id]));
-    sql(`INSERT INTO mark_blocks (canvas_id, first_id, last_id, n, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, sums, data)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(canvasId, back[0].id, back[back.length - 1].id, back.length,
+    const who = `,${[...people].join(',')},`;
+    const sums = JSON.stringify(sumsOf(back));
+    const bytes = data.length + who.length + sums.length + LINE_BYTES;
+    count(canvasId, bytes - rows.reduce((sum, r) => sum + r.bytes, 0));
+    sql(`INSERT INTO mark_blocks (canvas_id, first_id, last_id, n, bytes, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, sums, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(canvasId, back[0].id, back[back.length - 1].id, back.length, bytes,
       low('minx'), high('maxx'), low('miny'), high('maxy'), low('q'), high('q'), low('created_at'), high('created_at'),
-      `,${[...people].join(',')},`, JSON.stringify(sumsOf(back)), data);
+      who, sums, data);
     const ids = JSON.stringify(back.map((r) => r.id));
     sql('DELETE FROM strokes_rt WHERE id IN (SELECT value FROM json_each(?))').run(ids);
     sql('DELETE FROM strokes WHERE id IN (SELECT value FROM json_each(?))').run(ids);
@@ -258,11 +274,11 @@ function createStore(db) {
     return rows.length === 0 ? 0 : put(canvasId, rows, packMarks(rows));
   }
 
-  // The newest marks of a painter in blocks, at least `limit` if there are so many
-  function newestOf(canvasId, painter, limit) {
+  // The newest marks of a painter in blocks, later than `since`; at least `limit` if there are so many
+  function newestOf(canvasId, painter, limit, since = 0) {
     const out = [];
-    for (const meta of sql(`SELECT ${META} FROM mark_blocks WHERE canvas_id = ? AND instr(people, ?) > 0
-      ORDER BY last_id DESC LIMIT ?`).iterate(canvasId, `,${painter},`, limit)) {
+    for (const meta of sql(`SELECT ${META} FROM mark_blocks WHERE canvas_id = ? AND last_id > ? AND instr(people, ?) > 0
+      ORDER BY last_id DESC LIMIT ?`).iterate(canvasId, since, `,${painter},`, limit)) {
       for (const r of inside(meta)) if (r.painter_key === String(painter)) out.push(r);
       if (out.length >= limit) break;
     }
