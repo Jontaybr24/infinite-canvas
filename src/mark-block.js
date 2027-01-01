@@ -58,6 +58,12 @@ const readSteps = (pts) => {
   return out;
 };
 
+export function canPack(row) {
+  try {
+    return BRUSHES.includes(row.brush) && decodePoints(row.pts, row.ox, row.oy, row.q).length > 0 && row.width > 0;
+  } catch { return false; }
+}
+
 export function packMarks(rows) {
   const col = Object.fromEntries(COLUMNS.map((c) => [c, new Writer()]));
   const people = new Map();

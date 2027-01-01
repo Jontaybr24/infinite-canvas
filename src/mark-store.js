@@ -1,7 +1,7 @@
 // Old marks live in blocks (mark-block.js), all others as rows of `strokes`: new, removed, hidden, 3D and
 // reported ones. Whoever reads marks asks here and gets both; whoever changes one calls takeOut first.
 
-import { packMarks, unpackMarks } from './mark-block.js';
+import { canPack, packMarks, unpackMarks } from './mark-block.js';
 
 export const BLOCK_MARKS = 512;
 const BLOCKS_IN_MEMORY = 24; // about 12 MB of unpacked marks
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS mark_blocks (
   min_q REAL NOT NULL, max_q REAL NOT NULL,
   min_at INTEGER NOT NULL, max_at INTEGER NOT NULL,
   people TEXT NOT NULL,         -- ',4,17,': sessions and painters in it
+  sums TEXT NOT NULL,           -- for the statistics: [[brush, painter, session, marks, ink, first, last], ...]
   gone BLOB,                    -- one bit per mark that was taken out
   data BLOB NOT NULL
 );
@@ -26,8 +27,26 @@ CREATE INDEX IF NOT EXISTS idx_blocks_ids ON mark_blocks(last_id, first_id);
 
 const COLUMNS = ['id', 'canvas_id', 'session_id', 'ip_key', 'painter_key', 'user_id', 'author_name', 'brush', 'color',
   'opacity', 'width', 'seed', 'ox', 'oy', 'q', 'pts', 'extent', 'bytes', 'ink', 'created_at'];
-const META = 'id, canvas_id, first_id, last_id, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, gone';
+const META = 'id, canvas_id, first_id, last_id, max_q, min_at, max_at, sums, gone';
 const isGone = (gone, i) => gone !== null && (gone[i >> 3] & (1 << (i & 7))) !== 0;
+
+// Marks added up by brush, painter and session
+export function sumsOf(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const painter = r.painter_key ?? r.session_id;
+    const key = `${r.brush} ${painter} ${r.session_id}`;
+    const g = groups.get(key);
+    if (!g) groups.set(key, [r.brush, painter, r.session_id, 1, r.ink, r.created_at, r.created_at]);
+    else {
+      g[3] += 1;
+      g[4] += r.ink;
+      g[5] = Math.min(g[5], r.created_at);
+      g[6] = Math.max(g[6], r.created_at);
+    }
+  }
+  return [...groups.values()];
+}
 
 const caches = new WeakMap(); // database -> store
 
@@ -87,7 +106,7 @@ function createStore(db) {
     for (let at = 0; at < ids.length; at += 500) {
       const part = ids.slice(at, at + 500);
       const marks = part.length === 1 ? '?' : 'SELECT value FROM json_each(?)';
-      rows.push(...sql(`${HOT} WHERE s.id IN (${marks})`).all(part.length === 1 ? part[0] : JSON.stringify(part)));
+      rows.push(...sql(`${HOT.replace('JOIN', 'LEFT JOIN')} WHERE s.id IN (${marks})`).all(part.length === 1 ? part[0] : JSON.stringify(part)));
     }
     return rows;
   }
@@ -140,8 +159,8 @@ function createStore(db) {
     return rows.sort((a, b) => a.id - b.id);
   }
 
-  function* each(canvasId) {
-    for (let id = 0; ;) {
+  function* each(canvasId, id = 0) {
+    for (;;) {
       const rows = after(canvasId, id);
       if (rows.length === 0) return;
       yield* rows;
@@ -149,14 +168,31 @@ function createStore(db) {
     }
   }
 
-  // Marks in blocks only, for whoever reads `strokes` himself. `where`: { sheets, person, from, to }
-  function* packed({ sheets = null, person = null, from = null, to = null } = {}) {
-    const metas = sql(`SELECT ${META} FROM mark_blocks
+  // Exactly like SELECT ... WHERE id > ? ORDER BY id LIMIT ?
+  function chunk(canvasId, id, limit, { removed = false } = {}) {
+    const out = [];
+    for (let rows = after(canvasId, id, limit); rows.length > 0; rows = after(canvasId, rows[rows.length - 1].id, limit)) {
+      for (const r of rows) {
+        if (removed || r.removed_at == null) out.push(r);
+        if (out.length === limit) return out;
+      }
+    }
+    return out;
+  }
+
+  // Blocks that may hold marks of these sheets, this person and this time
+  function blocks({ sheets = null, person = null, from = null, to = null } = {}) {
+    return sql(`SELECT ${META} FROM mark_blocks
       WHERE (:sheets IS NULL OR canvas_id IN (SELECT value FROM json_each(:sheets)))
         AND (:person IS NULL OR instr(people, :person) > 0)
         AND (:from IS NULL OR max_at >= :from) AND (:to IS NULL OR min_at <= :to) ORDER BY first_id`)
       .all({ sheets: sheets && JSON.stringify(sheets), person: person === null ? null : `,${person},`, from, to });
-    for (const meta of metas) {
+  }
+
+  // Their marks, without those in `strokes`
+  function* packed(where = {}) {
+    const { person = null, from = null, to = null } = where;
+    for (const meta of blocks(where)) {
       for (const r of inside(meta)) {
         if (person !== null && r.session_id !== String(person) && r.painter_key !== String(person)) continue;
         if ((from === null || r.created_at >= from) && (to === null || r.created_at <= to)) yield r;
@@ -188,27 +224,33 @@ function createStore(db) {
   // Packs the oldest plain marks of a sheet from before `before` into one block; for a transaction.
   // Does nothing for fewer than `least`. Returns how many it packed.
   function seal(canvasId, before, least = BLOCK_MARKS) {
-    const rows = sql(`${HOT} WHERE s.canvas_id = ? AND s.created_at < ? AND s.removed_at IS NULL
+    const found = sql(`${HOT} WHERE s.canvas_id = ? AND s.created_at < ? AND s.removed_at IS NULL
       AND s.flag IS NULL AND s.flag_override IS NULL
       AND NOT EXISTS (SELECT 1 FROM strokes_space WHERE id = s.id) AND NOT EXISTS (SELECT 1 FROM strokes_dive WHERE id = s.id)
       AND NOT EXISTS (SELECT 1 FROM drawing_report_marks WHERE stroke_id = s.id)
       ORDER BY s.id LIMIT ${BLOCK_MARKS}`).all(canvasId, before);
-    if (rows.length === 0 || rows.length < least) return 0;
+    if (found.length === 0 || found.length < least) return 0;
+    const rows = found.filter(canPack); // a mark that cannot be read stays what it is
+    if (rows.length === 0) return 0;
     const data = packMarks(rows);
     const back = unpackMarks(data); // read again before the rows go: what counts is what comes out
     if (back.length !== rows.length || back.some((r, i) => r.id !== rows[i].id)) throw new Error('A block does not hold its marks');
     const low = (key) => back.reduce((m, r) => Math.min(m, r[key]), Infinity);
     const high = (key) => back.reduce((m, r) => Math.max(m, r[key]), -Infinity);
     const people = new Set(back.flatMap((r) => [r.session_id, r.painter_key ?? r.session_id]));
-    sql(`INSERT INTO mark_blocks (canvas_id, first_id, last_id, n, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, data)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(canvasId, back[0].id, back[back.length - 1].id, back.length,
+    sql(`INSERT INTO mark_blocks (canvas_id, first_id, last_id, n, minx, maxx, miny, maxy, min_q, max_q, min_at, max_at, people, sums, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(canvasId, back[0].id, back[back.length - 1].id, back.length,
       low('minx'), high('maxx'), low('miny'), high('maxy'), low('q'), high('q'), low('created_at'), high('created_at'),
-      `,${[...people].join(',')},`, data);
+      `,${[...people].join(',')},`, JSON.stringify(sumsOf(back)), data);
     const ids = JSON.stringify(back.map((r) => r.id));
     sql('DELETE FROM strokes_rt WHERE id IN (SELECT value FROM json_each(?))').run(ids);
     sql('DELETE FROM strokes WHERE id IN (SELECT value FROM json_each(?))').run(ids);
     return back.length;
   }
 
-  return { byIds, inBox, after, each, packed, takeOut, seal, forget: () => unpacked.clear() };
+  // What a block adds up to; `exact` counts mark by mark, as is always done when some were taken out
+  const sums = (meta, exact = false, keep = () => true) => (meta.gone === null && !exact
+    ? JSON.parse(meta.sums) : sumsOf([...inside(meta)].filter(keep)));
+
+  return { byIds, inBox, after, each, chunk, blocks, packed, sums, inside, takeOut, seal, forget: () => unpacked.clear() };
 }

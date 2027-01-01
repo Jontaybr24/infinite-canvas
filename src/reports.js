@@ -7,6 +7,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { fileURLToPath } from 'node:url';
 import { createContributorsAnalyzer } from './contributors.js';
 import { REPORT_SQL } from './db.js';
+import { markQueries } from './mark-queries.js';
 import { computeDrawingStats } from './stats.js';
 
 const SMALL_DB_STROKES = 5000; // quick enough to do right away
@@ -16,7 +17,7 @@ const IDLE_MS = 120_000;
 if (!isMainThread && workerData && workerData.reports) {
   const db = new DatabaseSync(workerData.dbPath, { readOnly: true });
   db.exec('PRAGMA busy_timeout = 5000;');
-  const stmts = Object.fromEntries(Object.entries(REPORT_SQL).map(([name, sql]) => [name, db.prepare(sql)]));
+  const stmts = markQueries(db, Object.fromEntries(Object.entries(REPORT_SQL).map(([name, sql]) => [name, db.prepare(sql)])));
   const contributors = createContributorsAnalyzer({ db, stmts }, workerData.limits);
   let last = Promise.resolve(); // one list at a time: each takes hundreds of MB on a full canvas
   const jobs = {

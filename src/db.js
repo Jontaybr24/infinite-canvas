@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { markQueries } from './mark-queries.js';
 import { BLOCKS_SQL, marksOf } from './mark-store.js';
 import { createSpatialManager } from './spatial-index.js';
 
@@ -929,12 +930,13 @@ export function openDb(dataDir) {
     }
   }
 
-  const spatial = createSpatialManager(db, stmts);
+  const allStmts = markQueries(db, stmts);
+  const spatial = createSpatialManager(db, allStmts);
 
   return {
     db,
     dbPath,
-    stmts,
+    stmts: allStmts,
     spatial,
     marks: marksOf(db),
     tx,

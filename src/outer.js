@@ -2,6 +2,7 @@
 // memory: read once in small steps after the start, then every new stroke keeps it up to date. After strokes
 // were taken away or hidden the sheet is read again a moment later, if they were among the outermost.
 
+import { marksOf } from './mark-store.js';
 import { flagCodeFromRow } from './safety.js';
 
 const STEP = 4000; // rows per step, about 2 ms
@@ -12,7 +13,6 @@ const MIN_Z = -11; // the farthest out anybody can draw
 export function createOuterLayers(db) {
   const read = db.prepare(`SELECT id, q, flag, flag_override FROM strokes INDEXED BY idx_strokes_sheet
     WHERE canvas_id = ? AND id > ? AND removed_at IS NULL ORDER BY id LIMIT ${STEP}`);
-  const qOf = db.prepare('SELECT q FROM strokes WHERE id = ?');
   const coarsest = new Map(); // sheet id -> biggest q of what everybody may see
   const queue = new Set();
   let timer = 0;
@@ -28,6 +28,9 @@ export function createOuterLayers(db) {
       queue.delete(id);
       reading = id;
       let max = 0;
+      for (const b of marksOf(db).blocks({ sheets: [id] })) { // packed marks are never hidden
+        if (b.max_q > max) for (const r of b.gone === null ? [{ q: b.max_q }] : marksOf(db).inside(b)) max = Math.max(max, r.q);
+      }
       for (let last = 0; ;) {
         await new Promise((resolve) => { setImmediate(resolve); });
         if (stopped) return;
@@ -48,7 +51,7 @@ export function createOuterLayers(db) {
     // of the time (somebody undoes a line) nothing can have changed.
     changed(id, strokeIds) {
       const top = coarsest.get(id);
-      if (top !== undefined && id !== reading && !queue.has(id) && strokeIds.length <= FEW && strokeIds.every((s) => qOf.get(s)?.q < top)) return;
+      if (top !== undefined && id !== reading && !queue.has(id) && strokeIds.length <= FEW && marksOf(db).byIds(strokeIds).every((s) => s.q < top)) return;
       this.refresh([id]);
     },
     refresh(ids, ms = LATER_MS) {

@@ -1,6 +1,7 @@
 // Every sheet that is in use, held in memory: which strokes a tile, a view or a face shows, and the
 // finished answers. Adding, removing and hiding strokes change it in place; nothing is ever rebuilt.
 
+import { marksOf } from './mark-store.js';
 import { createOuterLayers } from './outer.js';
 import { flagCodeFromRow } from './safety.js';
 import { LOD_MAX_SCREEN_PX } from './stroke-lod.js';
@@ -409,27 +410,10 @@ export function createSpatialManager(db, stmts) {
     return encodePacked(p, sel, { rev: canvas.rev, tinyBelow, cover: !opts.skipCover, complete, echoes }).bytes;
   }
 
-  const rowStmts = new Map();
-  function readRows(ids) {
-    const byId = new Map();
-    for (let at = 0; at < ids.length; at += 500) {
-      const part = ids.slice(at, at + 500);
-      let s = rowStmts.get(part.length);
-      if (!s) {
-        s = db.prepare(`
-          SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at, flag, flag_override
-          FROM strokes WHERE id IN (${part.map(() => '?').join(',')})`);
-        rowStmts.set(part.length, s);
-      }
-      for (const r of s.all(...part)) byId.set(r.id, r);
-    }
-    return ids.map((id) => byId.get(id));
-  }
-
   // One tile as rows of the database, for the JSON answers. `cover` and reduced lines are added.
   function tileRows(canvas, z, x, y, limits, opts = {}) {
     const { p, sel, complete, echoes, tinyBelow } = selectTile(canvas, z, x, y, limits, opts);
-    const rows = readRows(Array.from(sel, (i) => p.ids[i])).map((r, k) => {
+    const rows = marksOf(db).byIds(Array.from(sel, (i) => p.ids[i])).map((r, k) => {
       const i = sel[k];
       const row = { ...r };
       if (!opts.skipCover && p.coverState[i] === 2) {

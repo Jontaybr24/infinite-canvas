@@ -42,12 +42,9 @@ function createClaims(dbCtx) {
     removeGuests: db.prepare('DELETE FROM claim_guests WHERE claim_id = ?'),
     remove: db.prepare('DELETE FROM claims WHERE id = ?'),
     person: db.prepare('SELECT id FROM people WHERE name = ?'),
-    marks: db.prepare(`
-      SELECT s.id, s.canvas_id, s.brush, s.width, s.ox, s.oy, s.q, s.pts, s.author_name, s.user_id, s.session_id, s.painter_key, rt.minx, rt.maxx, rt.miny, rt.maxy
-      FROM strokes_rt rt JOIN strokes s ON s.id = rt.id
-      WHERE rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ?
-        AND rt.canvas_id IN (SELECT value FROM json_each(?)) AND s.removed_at IS NULL`),
   };
+
+  const marksIn = (box, ids) => JSON.parse(ids).flatMap((id) => dbCtx.marks.inBox(id, box));
 
   const cache = new Map(); // root id -> claims
   function list(rootId) {
@@ -114,7 +111,7 @@ function createClaims(dbCtx) {
     const count = new Map();
     const marks = [];
     let unsigned = false; // marks without a name that only this person knows to be theirs
-    for (const row of sql.marks.iterate(box.minx, box.maxx, box.miny, box.maxy, ids)) {
+    for (const row of marksIn(box, ids)) {
       const face = sheets.get(row.canvas_id);
       if ((count.get(face) || 0) >= MAX_SHOWN) {
         if (count.size === sheets.size && [...count.values()].every((n) => n >= MAX_SHOWN)) break;
@@ -156,7 +153,7 @@ function createClaims(dbCtx) {
       if (reachesCenter(place) || list(rootId).some((c) => claimsOverlap(c, place))) return false;
       const box = claimBox(place);
       if (blocks.some((b) => boxesMeet(b, box))) return false;
-      for (const row of sql.marks.iterate(box.minx, box.maxx, box.miny, box.maxy, ids)) {
+      for (const row of marksIn(box, ids)) {
         if (isOwn(row)) continue;
         if (Math.max(row.maxx - row.minx, row.maxy - row.miny) <= r) {
           if (blocks.push(row) > 200) blocks.shift();
