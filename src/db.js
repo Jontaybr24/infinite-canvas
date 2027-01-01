@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { markQueries } from './mark-queries.js';
+import { BLOCKS_SQL, marksOf } from './mark-store.js';
 import { createSpatialManager } from './spatial-index.js';
 
 const SCHEMA_SQL = `
@@ -268,13 +270,19 @@ export const REPORT_SQL = Object.freeze({
 // The short id of a long visitor key, as text like the columns it is compared with
 const PERSON = '(SELECT CAST(id AS TEXT) FROM people WHERE name = ?)';
 
+const KEEP_BACKUPS = 3;
+const OWN_BACKUP = /^pre-(3d|1\.0|1\.9)-\d{4}-\d\d-\d\dT[\d-]+Z-canvas\.db$/;
+const stampOf = (name) => name.match(/\d{4}-\d\d-\d\dT[\d-]+Z/)[0];
+
 // Copies the database before its shape changes; without a good copy nothing is changed.
-function backupBefore(db, dbPath, label, what) {
+export function backupBefore(db, dbPath, label, what) {
   const backupDir = path.join(path.dirname(dbPath), 'backups');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = path.join(backupDir, `${label}-${stamp}-${path.basename(dbPath)}`);
   try {
     fs.mkdirSync(backupDir, { recursive: true });
+    const disk = fs.statfsSync(backupDir);
+    if (disk.bavail * disk.bsize < fs.statSync(dbPath).size * 1.2) throw new Error('not enough free disk space');
     db.prepare('VACUUM INTO ?').run(backupPath);
     const st = fs.statSync(backupPath);
     if (!st.isFile() || st.size <= 0) throw new Error('the backup file is empty');
@@ -285,6 +293,10 @@ function backupBefore(db, dbPath, label, what) {
     }
     throw new Error(`Refusing ${what}: backup failed (${err.message})`);
   }
+  // Of the copies made here the newest stay; what anybody else put into the folder is left alone
+  const old = fs.readdirSync(backupDir).filter((f) => OWN_BACKUP.test(f))
+    .sort((a, b) => stampOf(a).localeCompare(stampOf(b))).slice(0, -KEEP_BACKUPS);
+  for (const f of old) try { fs.rmSync(path.join(backupDir, f)); } catch { /* next time */ }
 }
 
 // Long visitor keys were written into every stroke, and kept again in the indexes. Runs once.
@@ -409,6 +421,7 @@ export function openDb(dataDir) {
   const spaceCols = new Set(db.prepare('PRAGMA table_info(strokes_space)').all().map((c) => c.name));
   if (!spaceCols.has('ax')) db.exec('ALTER TABLE strokes_space ADD COLUMN ax REAL NOT NULL DEFAULT 0');
   if (!spaceCols.has('ay')) db.exec('ALTER TABLE strokes_space ADD COLUMN ay REAL NOT NULL DEFAULT 0');
+  db.exec(BLOCKS_SQL);
   const shortened = shortenPeople(db, dbPath);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_strokes_canvas_painter
@@ -927,13 +940,15 @@ export function openDb(dataDir) {
     }
   }
 
-  const spatial = createSpatialManager(db, stmts);
+  const allStmts = markQueries(db, stmts);
+  const spatial = createSpatialManager(db, allStmts);
 
   return {
     db,
     dbPath,
-    stmts,
+    stmts: allStmts,
     spatial,
+    marks: marksOf(db),
     tx,
     close() {
       spatial.clear();

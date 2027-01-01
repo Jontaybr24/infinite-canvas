@@ -80,13 +80,38 @@ export function viewDifference(a, b) {
   return 1 - Math.max(0, Math.min(forward, up));
 }
 
-export function viewToQuery(solid, view, { x, y, z }) {
+export function viewToQuery(solid, view, { x, y, z, eye }) {
   const v = [...view.r.map((n) => Number(n.toFixed(5))), Number(view.d.toPrecision(9))].join('_');
-  return `?s=${solid}&x=${x}&y=${y}&z=${z}&v=${v}`;
+  return `?s=${solid}&x=${x}&y=${y}&z=${z}&v=${v}${eye ? `&e=${eye.map((n) => Number(n.toFixed(5))).join('_')}` : ''}`;
 }
 
 export function viewFromQuery(search) {
   const raw = new URLSearchParams(search || '').get('v');
   const n = raw ? raw.split('_').map(Number) : [];
   return n.length === 5 ? cleanView({ r: n.slice(0, 4), d: n[4] }) : null;
+}
+
+// ---- links to the open volume ----
+// Either a turn (&r=), with X, Y in the middle of all walls, or the view of a drawing in the air (&v=). In Fly also where the
+// eye is (&e=, see volume-fly.js).
+
+export function turnFromQuery(search) {
+  const raw = new URLSearchParams(search || '').get('r');
+  const n = raw ? raw.split('_').map(Number) : [];
+  return n.length === 4 && n.every(Number.isFinite) && Math.abs(Math.hypot(...n) - 1) < 1e-3 ? quatNorm(n) : null;
+}
+
+function eyeFromQuery(search) {
+  const raw = new URLSearchParams(search || '').get('e');
+  const n = raw ? raw.split('_').map(Number) : [];
+  return n.length === 3 && n.every(Number.isFinite) && Math.hypot(...n) <= 4.01 ? { eye: n } : {};
+}
+
+// What a page has to open for a link, or null when it is only a place on a flat canvas
+export function openViewFromQuery(search, solid, at) {
+  if (!at) return null;
+  const view = viewFromQuery(search);
+  if (view) return { solid, view, ...at, ...eyeFromQuery(search) };
+  const turn = turnFromQuery(search);
+  return turn && { solid, turn, ...at, ...eyeFromQuery(search) };
 }

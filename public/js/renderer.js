@@ -241,16 +241,18 @@ export function createRenderer(canvasEl, camera) {
   }
 
   // Everything drawn that is on the screen right now, without the paper
-  function takeInk() {
-    const c = document.createElement('canvas');
+  // `at`: a camera that looks somewhere else, `c`: a canvas to use again. `ready` when nothing is missing any more.
+  function takeInk(at = camera, c = document.createElement('canvas'), moving = false) {
     c.width = canvasEl.width;
     c.height = canvasEl.height;
     const to = c.getContext('2d');
     to.setTransform(dpr, 0, 0, dpr, 0, 0);
-    tileStore.drawVisible(to, camera, vw, vh, dpr, performance.now(), false);
-    for (const { stroke } of optimistic) drawStrokeIntoRect(to, stroke, camera.x - vw / 2 / camera.zoom, camera.y - vh / 2 / camera.zoom, camera.zoom);
-    return c;
+    if (cast && at !== camera) cast.look(at, vw, vh);
+    tileStore.drawVisible(to, at, vw, vh, dpr, performance.now(), moving);
+    for (const { stroke } of optimistic) drawStrokeIntoRect(to, stroke, at.x - vw / 2 / at.zoom, at.y - vh / 2 / at.zoom, at.zoom);
+    return { canvas: c, ready: isSettled() };
   }
+  const isSettled = () => shownSheet == null || (tileStore.isSettled() && (!cast || cast.isSettled));
 
   function sampleLuminance(sx, sy) {
     const w = camera.screenToWorld(sx, sy, vw, vh);
@@ -323,6 +325,7 @@ export function createRenderer(canvasEl, camera) {
     // Something else takes the screen, on the paper of the canvas or on nothing
     setLiftedRenderer(fn, paper = false) { liftedDraw = fn || null; liftedPaper = Boolean(fn && paper); bgDirty = true; scheduleDraw(); },
     takeInk,
+    isSettled, // everything the flat canvas shows has been painted
     getStrokesInSight: () => tileStore.getStrokesInSight(),
     setNsfwFilterEnabled,
     isNsfwFilterEnabled: () => nsfwFilterEnabled,

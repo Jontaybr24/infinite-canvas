@@ -143,15 +143,3 @@ export function levelAt(body, p) {
   }
   return worst / body.centerDist;
 }
-
-// The two nearest nested copies around a point (each half as big as the next) and where the line from
-// the center through the point crosses them.
-export function nearestLevels(body, p) {
-  const at = levelAt(body, p);
-  if (!(at > 2 ** -6)) return null;
-  const k = Math.log2(at);
-  const low = Math.abs(k - Math.round(k)) < 1e-6 ? Math.round(k) - 1 : Math.floor(k);
-  const inner = 2 ** low;
-  const outer = inner * 2;
-  return { at, inner, outer, from: p.map((v) => (v * inner) / at), to: p.map((v) => (v * outer) / at) };
-}

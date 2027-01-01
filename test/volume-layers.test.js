@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodePoints } from '../public/shared/codec.js';
-import { createSpaceLayer, insideOf, makeSpaceMark } from '../public/js/space-layer.js';
+import { createSpaceLayer } from '../public/js/space-layer.js';
 import { createVolumeControls } from '../public/js/volume-controls.js';
 import { createVolumeLayers } from '../public/js/volume-layers.js';
 
@@ -123,19 +123,14 @@ test('the walls keep to their memory, and never show the canvas that was there b
   assert.equal(t.layers.get('cube', 0), null);
 });
 
-test('a 3D stroke that is cut at the walls: no old pieces are kept, and it can be erased once it is saved', () => {
-  const pts = Array.from({ length: 9 }, (_, i) => ({ x: (i - 4) * 4000, y: 0, p: 0.5 }));
-  const m = makeSpaceMark({ id: 'local-1', brush: 'pen', color: '#000', opacity: 1, width: 4, seed: 1, q: 0.125, view: { r: [0, 0, 0, 1], d: 0 } }, pts, null);
-  for (let i = 0; i < 5; i++) assert.notEqual(insideOf(m, 'cube', [i / 100, 0, 0], 1), m);
-  assert.ok(!m.cut.cut, 'a move leaves no chain of older pieces behind');
-
+test('a 3D stroke of your own can be erased once it is saved, and never shows up on another shape', () => {
   let sheet = 7;
   const layer = createSpaceLayer({ sheetId: () => sheet, onChange() {} });
   layer.start();
   const own = { ...raw(0, '#000000', { pts: [[-9000, 0], [9000, 0]] }), view: { r: [0, 0, 0, 1], d: 0 } };
   own.pts = Buffer.from(own.ptsBytes).toString('base64');
   layer.addOptimistic('local-1', own);
-  const seen = () => insideOf(layer.marks[0], 'cube', [0, 0, 0], 1).id;
+  const seen = () => layer.marks[0].id;
   assert.equal(seen(), 'local-1');
   layer.confirmOptimistic('local-1', { ...own, id: 12 }, 7);
   assert.equal(seen(), 12);
@@ -150,7 +145,7 @@ test('volume controls: a trackpad moves, a third finger does not jump, and nothi
   const on = {};
   const stageEl = { style: {}, addEventListener: (k, fn) => { on[k] = fn; }, getBoundingClientRect: () => ({ left: 0, top: 0 }), setPointerCapture() {} };
   const did = [];
-  const view = new Proxy({ isOn: true, isFree: true, landing: false, flying: false, face: 0 }, { get: (t, k) => (k in t ? t[k] : (...a) => { did.push([k, ...a]); return k === 'faceCount' ? 6 : -1; }) });
+  const view = new Proxy({ isOn: true, isFree: true, flies: false, landing: false, flying: false, face: 0 }, { get: (t, k) => (k in t ? t[k] : (...a) => { did.push([k, ...a]); return k === 'faceCount' ? 6 : -1; }) });
   const brush = { on: false, painting: false, wheel: () => false };
   const old = Object.fromEntries(['window', 'document'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   globalThis.window = { addEventListener: (k, fn) => { on[k] = fn; } };

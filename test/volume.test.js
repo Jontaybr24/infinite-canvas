@@ -6,8 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../src/db.js';
 import { createOuterLayers } from '../src/outer.js';
-import { insideOf, makeSpaceMark } from '../public/js/space-layer.js';
-import { SPACE_UNIT } from '../public/shared/space-math.js';
 import { SHAPES, getShape, projectFace } from '../public/shared/space-layout.js';
 import { quatAxisAngle, quatToMat } from '../public/shared/solids.js';
 import { glideView, middleOf, reachOf, sortIntoSheets, volumeSize } from '../public/shared/volume-math.js';
@@ -97,26 +95,6 @@ test('a 3D drawing is in the volume of its X and Y, whichever face it is seen fr
     const d = middleOf(name, 4010, 2990), e = middleOf(name, 10, -10);
     for (let k = 0; k < 3; k++) assert.ok(Math.abs(d[k] - c[k] - e[k]) < 1e-6);
   }
-});
-
-test('3D strokes end at the walls of the volume around the place looked at', () => {
-  const line = (x0, x1) => makeSpaceMark({ id: 1, brush: 'pen', color: '#000', opacity: 1, width: 4, seed: 1, q: 0.125, view: { r: [0, 0, 0, 1], d: 0 } },
-    Array.from({ length: 41 }, (_, i) => ({ x: x0 + ((x1 - x0) * i) / 40, y: 0, p: 0.5 })), null);
-  const xs = (m) => m.p3.filter((_, i) => i % 3 === 0);
-  const { centerDist, radius } = getShape('cube');
-  const wall = centerDist * SPACE_UNIT;
-
-  const inside = line(-wall * 0.9, wall * 0.9);
-  assert.equal(insideOf(inside, 'cube', [0, 0, 0], 1), inside, 'nothing to cut');
-  const across = line(-wall * 3, wall * 3);
-  const cut = insideOf(across, 'cube', [0, 0, 0], 1);
-  assert.ok(Math.abs(Math.max(...xs(cut)) - centerDist) < 0.003 && Math.abs(Math.min(...xs(cut)) + centerDist) < 0.003);
-  assert.equal(insideOf(across, 'cube', [0, 0, 0], 1), cut, 'worked out once');
-  // Somewhere else the walls are somewhere else.
-  const moved = insideOf(across, 'cube', [1, 0, 0], 1);
-  assert.ok(Math.abs(Math.max(...xs(moved)) - 1 - centerDist) < 0.003);
-  assert.equal(insideOf(line(wall * 5, wall * 6), 'cube', [0, 0, 0], 1), null, 'far outside');
-  assert.ok(radius > centerDist);
 });
 
 test('the outermost layer of a sheet: read at the start, followed live, and hidden or removed drawings do not count', async () => {

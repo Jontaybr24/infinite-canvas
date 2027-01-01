@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseConfig } from './src/config.js';
-import { openDb } from './src/db.js';
+import { backupBefore, openDb } from './src/db.js';
 import { createRateLimiter } from './src/budget.js';
 import { checkScheduledClose, resolveRootId } from './src/canvases.js';
 import { createAuth } from './src/auth.js';
@@ -15,6 +15,7 @@ import { createSafetyManager } from './src/safety.js';
 import { createCanvasImporter } from './src/canvas-file.js';
 import { scanSheets, startSafetyScan } from './src/safety-scan.js';
 import { publishReleaseNotes, seedInitialPostsIfNeeded } from './src/posts.js';
+import { createSealer } from './src/sealer.js';
 import { createReports } from './src/reports.js';
 import { createRouter } from './src/routes.js';
 
@@ -65,6 +66,12 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
   seedInitialPostsIfNeeded(dbCtx, nowFn());
   publishReleaseNotes(dbCtx, nowFn());
 
+  const sealer = createSealer(dbCtx, {
+    limits: config.limits, nowFn, log: scanOptions.log,
+    backup: () => backupBefore(dbCtx.db, dbCtx.dbPath, 'pre-1.9', 'the packing of old marks'),
+  });
+  sealer.start();
+
   const reports = createReports(dbCtx, events, config.limits);
 
   const handler = createRouter({
@@ -102,6 +109,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     closed = true;
     clearInterval(scheduler);
     lastScan.stop();
+    sealer.stop();
     reports.stop();
     events.closeAll();
     return new Promise((resolve) => {
@@ -145,7 +153,7 @@ export function createApp({ env = process.env, dataDir, now, overrides = {} } = 
     });
   }
 
-  return { server, dbCtx, config, events, safety, safetyScan, listen, close };
+  return { server, dbCtx, sealer, config, events, safety, safetyScan, listen, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

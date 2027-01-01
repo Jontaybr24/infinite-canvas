@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import { LIMITS, parseConfig } from '../src/config.js';
+import { createSpatialManager } from '../src/spatial-index.js';
 import { startCanvas } from '../src/canvases.js';
 import { addStroke, formatPublicStroke, removeStrokes, restoreStrokes } from '../src/strokes.js';
 import { encodePoints, toBase64 } from '../public/shared/codec.js';
@@ -111,4 +112,16 @@ test('a hidden stroke stays hidden when it is taken away, the canvas closes, and
   assert.equal(tile(0, 0, 0).strokes.length, 1);
   restoreStrokes(db, { ids: [id], nowMs: NOW, limits: LIMITS });
   assert.equal(tile(0, 0, 0).strokes[0].f, 1);
+});
+
+test('sheets nobody looks at make room when memory gets short', () => {
+  const { db, canvas } = site();
+  const spatial = createSpatialManager(db.db, db.stmts, { maxPackBytes: 100_000 });
+  const sheets = Array.from({ length: 12 }, (_, i) => Number(db.stmts.insertChildSheet
+    .run('S', 'open', NOW, null, null, null, 1e6, canvas.id, `cube-${i}`).lastInsertRowid));
+  for (const id of [...sheets, sheets[0]]) spatial.tileBatch(db.stmts.getCanvasById.get(id), 0, [{ x: 0, y: 0 }], LIMITS);
+  const { indexedBytes, indexedSheets, buildsFor } = spatial.getStats();
+  assert.ok(indexedBytes <= 100_000 && indexedSheets >= 1 && indexedSheets < 12, `${indexedSheets} sheets, ${indexedBytes} bytes`);
+  assert.equal(buildsFor(sheets[0]), 2, 'read again when it is needed');
+  spatial.clear();
 });

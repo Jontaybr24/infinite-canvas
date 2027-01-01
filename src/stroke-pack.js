@@ -63,6 +63,10 @@ export function createPack(canvasId, capacity) {
   return p;
 }
 
+// What a sheet takes up in memory, with about 20 bytes a stroke for its grid
+const STROKE_BYTES = NAMES.reduce((n, name) => n + COLUMNS[name].BYTES_PER_ELEMENT, 20);
+export const packBytes = (p) => p.cap * STROKE_BYTES + p.segs.length * SEG;
+
 function grow(p) {
   p.cap = Math.ceil(p.cap * 1.5);
   for (const name of NAMES) {

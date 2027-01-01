@@ -66,11 +66,12 @@ export function createSpaceHud(act) {
 
   // While the 3D brush is on
   const planes = [
-    ['xy', 'X + Y', 'Paint sideways and up'],
-    ['xz', 'X + Depth', 'Paint sideways and into the depth (hold Shift)'],
-    ['yz', 'Y + Depth', 'Paint up and into the depth (hold Ctrl)'],
+    ['free', 'Free Hand', 'Paint freely, facing you'],
+    ['xy', 'X + Y', 'Paint along the face in front'],
+    ['xz', 'X + Z', 'Paint along X and into the shape (hold Shift: swaps out Y)'],
+    ['yz', 'Y + Z', 'Paint along Y and into the shape (hold Ctrl: swaps out X)'],
   ].map(([id, label, title]) => [id, button(label, title, () => act.setPlane(id))]);
-  const depth = button('Depth 0', 'Back to the middle of the shape', act.resetDepth, { cls: 'space-depth' });
+  const depth = button('Z 0', 'How deep the brush is. Click for the middle of the shape (0)', act.resetDepth, { cls: 'space-depth' });
   const done = button('Done', 'Put the 3D brush away (B)', () => act.toggleBrush(), { cls: 'primary' });
 
   const faces = group('space-faces', prev, where, next);

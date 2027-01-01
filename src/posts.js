@@ -108,6 +108,48 @@ const RELEASE_NOTES = [
       '- 3D Drawings: now they show on every flat face at the same X and Y, wherever you paint them.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.7.0',
+    title: 'Paint in Real 3D',
+    showOnVisit: false,
+    body: [
+      'Shapes have depth again, and the 3D brush goes where you point:',
+      '- Depth: in Free, far things look small. Drawings grow from the middle as you zoom in.',
+      '- Smooth Turns: a turn ends exactly where your canvas is, without a jump.',
+      '- Free Hand: the 3D brush stays under your pointer and paints facing you.',
+      '- X, Y and Z: paint on X + Y, X + Z or Y + Z. Hold Ctrl to swap out X or Shift to swap out Y, even in the middle of a line.',
+      '- Three Lines: red, green and blue lines show where your brush is in the shape.',
+      '- No Walls: 3D drawings can go past the shape.',
+      '- Share Links: they open the 3D view you are looking at.',
+    ].join('\n'),
+  },
+  {
+    kind: 'patch_note',
+    version: 'v1.8.0',
+    title: 'Fly Through Your Drawings',
+    showOnVisit: false,
+    body: [
+      'The switch in the corner has a third way to look around: Fly. You leave your place in front of the shape and go anywhere, through it and out the other side:',
+      '- Look Around: drag with the mouse or one finger.',
+      '- Fly: hold W A S D or the arrow keys, E goes up and Q goes down. Shift is faster. The wheel flies forward and back.',
+      '- On a Phone: two fingers move you, a pinch flies forward and back.',
+      '- Land: F takes you to the nearest face. 0 takes you back in front of the shape.',
+      '- 3D Brush: paint while you are in the middle of it. The right mouse button looks around.',
+      '- Share Links: they keep the exact spot you are looking from.',
+    ].join('\n'),
+  },
+  {
+    kind: 'patch_note',
+    version: 'v1.9.0',
+    title: 'More Room on Every Canvas',
+    showOnVisit: false,
+    body: [
+      'Drawings now take up about a fifth of the space on our server, and they look the same as before:',
+      '- More Room: a canvas holds several times as many drawings before it is full.',
+      '- Nothing Lost: every old drawing keeps its exact shape, however far you zoom in.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

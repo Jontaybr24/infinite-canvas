@@ -2,8 +2,6 @@
 // that are still on their way to the server. They belong to no face, so only the space view shows them.
 
 import { decodePoints, drawZoomFromQ, fromBase64 } from '../shared/codec.js';
-import { cutToShape } from '../shared/shape-bounds.js';
-import { bodyOf } from '../shared/space-layout.js';
 import { SPACE_UNIT, placeInSpace, readDepths } from '../shared/space-math.js';
 import { fetchSpace } from './net.js';
 
@@ -30,30 +28,14 @@ export function makeSpaceMark(raw, points, depths) {
     p3,
     p,
     count: p.length,
-    starts: null, // 1 where the line comes back into the volume, see insideOf()
+    anchor: raw.view.a ?? null, // the X, Y it belongs to,
+    off: [0, 0, 0], // and how far that moves it in the volume on screen, see shiftOf in volume-look.js
     cx: center[0] / SPACE_UNIT,
     cy: center[1] / SPACE_UNIT,
     cz: center[2] / SPACE_UNIT,
     radius: radius / SPACE_UNIT,
     deep: Boolean(depths),
   };
-}
-
-// The part of a mark that lies in the volume around `mid` whose walls are `unit` away from it, both in units
-// of SPACE_UNIT. The answer is kept until the volume has moved.
-export function insideOf(m, name, mid, unit) {
-  const { centerDist, radius } = bodyOf(name);
-  const far = Math.hypot(m.cx - mid[0], m.cy - mid[1], m.cz - mid[2]);
-  if (far + m.radius <= centerDist * unit) return m;
-  if (far - m.radius > radius * unit) return null;
-  const key = `${name}|${mid.join()}|${unit}`;
-  if (m.cutKey !== key) {
-    m.cutKey = key;
-    m.cut = null; // the copy below must not hold on to the one before
-    const cut = cutToShape(name, m.p3.map((v, i) => v - mid[i % 3]), m.p, unit);
-    m.cut = cut ? { ...m, p3: cut.xyz.map((v, i) => v + mid[i % 3]), p: cut.p, starts: cut.starts, count: cut.p.length } : m;
-  }
-  return m.cut === m || m.cut.count > 0 ? m.cut : null;
 }
 
 function decodeMark(raw) {
@@ -175,7 +157,7 @@ export function createSpaceLayer({ sheetId, onChange }) {
       const mine = marks.find((m) => m.id === localId);
       if (!mine) { if (live && sid === sheetId()) { add(saved); changed(); } return; }
       if (marks.some((m) => m.id === saved.id)) marks = marks.filter((m) => m !== mine);
-      else { mine.id = saved.id; mine.t = saved.t ?? null; mine.f = saved.f || 0; mine.cutKey = ''; }
+      else { mine.id = saved.id; mine.t = saved.t ?? null; mine.f = saved.f || 0; mine.anchor = saved.view?.a ?? null; }
       changed();
     },
     rejectOptimistic(localId) {

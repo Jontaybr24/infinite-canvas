@@ -35,8 +35,9 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
     if (m) {
       const root = getRootCanvasById(dbCtx, Number(m[1]));
       if (!root) return answer(404, { error: 'Canvas not found' });
-      const user = auth.getUser(req, dbCtx);
-      if (!m[2] && method === 'GET') {
+      const isList = !m[2] && method === 'GET';
+      const user = auth.getAccount(req, dbCtx, !isList);
+      if (isList) {
         return answer(200, { claims: claims.list(root.id).map((c) => claims.publicClaim(c, user?.id)) });
       }
       if (method !== (m[2] ? 'GET' : 'POST')) return false;
@@ -54,7 +55,10 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
         const num = (k) => Math.round(Number(url.searchParams.get(k)));
         const place = cleanPlace({ solid: url.searchParams.get('solid'), x: num('x'), y: num('y'), r: num('r') });
         if (!place) return answer(400, { error: 'Invalid place' });
-        if (m[2] === 'check') return answer(200, claims.check(root.id, place, who));
+        if (m[2] === 'check') {
+          await claims.prepare(root.id, place);
+          return answer(200, claims.check(root.id, place, who));
+        }
         if (searching >= 2) return answer(429, { error: 'Too fast', retryAfter: 1 });
         searching++;
         try {
@@ -67,6 +71,7 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
       const place = cleanPlace(body);
       const bg = cleanBackground(body?.bg ?? null);
       if (!place || bg === undefined) return answer(400, { error: `Invalid place. Sizes are ${CLAIM_SIZES.join(', ')}.` });
+      await claims.prepare(root.id, place);
       const now = getRootCanvasById(dbCtx, root.id);
       if (!now || now.state !== 'open') return answer(409, { error: 'Canvas is closed', reason: 'closed' });
       const out = claims.create(root, place, bg, who, nowFn());
@@ -81,7 +86,7 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
     const allowed = isGuests ? (m[2] ? ['DELETE'] : ['POST']) : ['PATCH', 'DELETE'];
     if (!allowed.includes(method)) return false;
     if (!auth.checkSameOrigin(req)) return answer(403, { error: 'Origin mismatch' });
-    const user = auth.getUser(req, dbCtx);
+    const user = auth.getAccount(req, dbCtx);
     if (!user) return answer(401, { error: 'Sign in required' });
     if (tooFast()) return true;
     const body = method === 'DELETE' ? null : await readJsonBody(req, limits.BODY_MAX_BYTES);

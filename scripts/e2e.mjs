@@ -46,6 +46,7 @@ function check(ok, what, seen = '') {
 async function visit(url, { w = 1280, h = 800, touch = false, context = null } = {}) {
   const ctx = context || await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, reducedMotion: 'no-preference' });
   await ctx.addInitScript(() => { try { localStorage.setItem('ic_age_gate', localStorage.getItem('ic_age_gate') || 'over18'); } catch { /* no storage */ } });
+  await ctx.addInitScript(() => { const ask = window.requestAnimationFrame.bind(window); window.lastFrame = 0; window.requestAnimationFrame = (fn) => { window.lastFrame = performance.now(); return ask(fn); }; });
   const page = await ctx.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
@@ -70,6 +71,8 @@ async function visit(url, { w = 1280, h = 800, touch = false, context = null } =
     if (hold) await hold();
     await page.mouse.up({ button });
   };
+  // Until the page has nothing left to paint; without a graphics card the walls at the back take some seconds
+  page.idle = () => page.waitForFunction(() => performance.now() - window.lastFrame > 500, null, { timeout: 25000, polling: 100 }).catch(() => {});
   // The color of the picture around a point, to see whether something changed there
   page.patch = async (x, y, w, h) => (await page.screenshot({ clip: { x, y, width: w, height: h } })).toString('base64');
   page.done = async (keep = false) => { check(page.errors.length === 0, 'no errors in the page', page.errors.slice(0, 3).join(' / ')); if (keep) await page.close(); else await ctx.close(); };
@@ -83,6 +86,21 @@ const spin = async (page, dx, dy, opts) => {
   const c = [b.x + b.width / 2, b.y + b.height / 2];
   await page.drag(c, [c[0] + dx, c[1] + dy], { steps: 6, ...opts });
 };
+
+// What the parts about Fly need: the picture as numbers, how much of one is different, the switch, a still page, and the link of the view
+const flying = (p) => ({
+  grid: (page) => page.evaluate(() => { const c = document.getElementById('stage'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const out = []; for (let i = 0; i < d.length; i += 4 * 37) out.push(d[i] + d[i + 1] + d[i + 2]); return out; }),
+  differs: (a, b) => (100 * a.filter((v, i) => Math.abs(v - b[i]) > 60).length) / a.length,
+  mode: (page = p) => page.evaluate(() => document.querySelector('.volume-mode .active').textContent),
+  quiet: async (page = p) => { await page.mouse.move(640, 5); await page.waitForTimeout(300); await page.idle(); },
+  async share() {
+    await p.evaluate(() => { navigator.clipboard.writeText = async (t) => { window.link = t; }; });
+    await p.click('.coords-share');
+    await p.waitForTimeout(150);
+    const link = await p.evaluate(() => window.link);
+    return { link, eye: (/[?&]e=([^&]+)/.exec(link) || ['', ''])[1].split('_').map(Number) };
+  },
+});
 
 const parts = {
   async drawing() {
@@ -157,6 +175,7 @@ const parts = {
     const still = await p.patch(300, 150, 600, 500);
     await spin(p, 30, 10, { hold: async () => { await p.waitForTimeout(80); check(await p.patch(300, 150, 600, 500) !== still, 'it turns live with the spinner'); } });
     await p.waitForTimeout(1600);
+    await p.idle();
     const after = await p.patch(300, 150, 600, 500);
     await p.waitForTimeout(500);
     check(await p.patch(300, 150, 600, 500) === after && after !== still, 'and stays the way it was let go');
@@ -205,6 +224,159 @@ const parts = {
     for (const [other, was] of seen) { if (await other.patch(500, 260, 280, 280) !== was) gone++; await other.close(); }
     check(gone === 2, 'a 3D drawing is seen from the other faces too', `${gone} of 2`);
     await d.done();
+  },
+
+  // Nothing moves once a turn has landed, the 3D brush knows no walls, and a link shows the open volume again
+  async view3d() {
+    const p = await visit('/?s=cube&f=0&x=700&y=300&z=0');
+    // How much of the canvas (in %) is not as in the picture kept in window[name]
+    const differs = (page, name) => page.evaluate((n) => {
+      const was = window[n], now = document.getElementById('stage');
+      const [a, b] = [was, now].map((c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data);
+      let count = 0;
+      for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 90) count++;
+      return (400 * count) / a.length;
+    }, name);
+    await p.evaluate(() => {
+      window.keep = (name, c) => { const k = window[name] = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }); k.getContext('2d').drawImage(c, 0, 0); };
+      new MutationObserver((list) => { for (const { addedNodes } of list) for (const n of addedNodes) if (n.className === 'space-melt') window.keep('landing', n); }).observe(document.body, { childList: true, subtree: true });
+    });
+    await p.focus('.volume-spinner');
+    for (const key of ['ArrowRight', 'ArrowUp']) {
+      await p.evaluate(() => { window.landing = null; });
+      await p.keyboard.press(key);
+      await p.waitForFunction(() => window.landing, null, { timeout: 8000 });
+      const seen = [];
+      for (const ms of [0, 250, 900]) { await p.waitForTimeout(ms); seen.push(await differs(p, 'landing')); }
+      check(Math.max(...seen) < 0.4, 'the last picture of a turn is the flat canvas', seen.map((v) => `${v.toFixed(2)} %`).join(', '));
+    }
+    await p.click('.volume-mode button:has-text("Free")');
+    await p.waitForTimeout(2200);
+    await p.look('free-planes');
+    const colors = await p.evaluate(() => { const c = document.getElementById('stage'); const d = c.getContext('2d').getImageData(0, c.height * 0.3, c.width * 0.12, c.height * 0.4).data; const seen = new Set(); for (let i = 0; i < d.length; i += 16) seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4); return seen.size; });
+    check(colors > 12, 'the planes go on past the edges of the volume', `${colors} colors`);
+    await p.click('button:has-text("3D Brush")');
+    await p.waitForTimeout(700);
+    await p.evaluate(() => window.keep('before', document.getElementById('stage')));
+    const posts = countPosts(p, '/strokes');
+    await p.drag([30, 420], [1120, 480]);
+    await p.waitForTimeout(700);
+    check(countPosts(p, '/strokes') === posts + 1, 'a line through the volume and out of it is one drawing', p.posts.slice(-2));
+    const parts = await p.evaluate(() => [60, 300, 640, 1000].map((x) => { const c = document.getElementById('stage'); const k = c.width / innerWidth; const read = (from) => from.getContext('2d').getImageData(x * k, 400 * k, 8, 100 * k).data; const a = read(window.before), b = read(c); let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60) n++; return n; }));
+    check(parts.every((n) => n > 4), 'and it is not cut at the walls', parts);
+    await p.keyboard.press('b');
+    await spin(p, 20, 9);
+    await p.waitForTimeout(1500);
+    await p.evaluate(() => { navigator.clipboard.writeText = async (t) => { window.link = t; }; });
+    await p.click('.coords-share');
+    const link = await p.evaluate(() => window.link);
+    check(/[?&]r=/.test(link), 'Share copies the turned volume', link);
+    await p.mouse.move(640, 5);
+    await p.waitForTimeout(600);
+    await p.look('link-from');
+    const grid = (page) => page.evaluate(() => { const c = document.getElementById('stage'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const out = []; for (let i = 0; i < d.length; i += 4 * 37) out.push(d[i] + d[i + 1] + d[i + 2]); return out; });
+    const picture = await grid(p);
+    const other = await visit(link.replace(/^https?:\/\/[^/]+/, ''));
+    await other.waitForTimeout(1500);
+    await other.look('link-to');
+    check((await other.place()).body.includes('in-volume'), 'the link opens the volume');
+    const again = await grid(other);
+    const off = (100 * again.filter((v, i) => Math.abs(v - picture[i]) > 60).length) / again.length;
+    check(off < 1, 'and shows the same picture', `${off.toFixed(2)} % differs`);
+    await other.done();
+    await p.click('button:has-text("3D Brush")');
+    await p.waitForTimeout(300);
+    await p.keyboard.press('Control+z');
+    await p.waitForTimeout(500);
+    await p.done();
+  },
+
+  // Fly: the eye goes anywhere, a link keeps its place, and it lands on the nearest face
+  async fly() {
+    const p = await visit('/?s=cube&f=0&x=0&y=0&z=0&r=0.1494_0.2391_0.0374_0.9587');
+    const { grid, differs, mode, quiet, share } = flying(p);
+    await quiet();
+    const free = await grid(p);
+    await p.click('.volume-mode button:has-text("Fly")');
+    await quiet();
+    check(await mode() === 'Fly' && (await p.place()).body.includes('in-volume'), 'the switch goes to Fly');
+    const start = await grid(p);
+    check(differs(free, start) < 1, 'and nothing moves', `${differs(free, start).toFixed(2)} % differs`);
+    await p.keyboard.down('w');
+    await p.waitForTimeout(1500);
+    await p.keyboard.up('w');
+    await p.waitForTimeout(1200);
+    const inside = await share();
+    check(Math.hypot(...inside.eye) < 0.6, 'W flies into the volume', inside.eye);
+    const still = await grid(p);
+    await p.waitForTimeout(400);
+    check(differs(still, await grid(p)) < 0.1, 'and it stops when the key is let go');
+    await p.drag([640, 400], [900, 360]);
+    await quiet();
+    const turned = await share();
+    check(turned.link !== inside.link && turned.eye.every((v, i) => Math.abs(v - inside.eye[i]) < 0.002), 'a drag looks around from the same place');
+    await quiet();
+    await p.look('fly-inside');
+    const picture = await grid(p);
+    const other = await visit(turned.link.replace(/^https?:\/\/[^/]+/, ''));
+    await other.waitForTimeout(1800);
+    await quiet(other);
+    await other.look('fly-link');
+    const off = differs(picture, await grid(other));
+    check(await mode(other) === 'Fly' && off < 2, 'a link shows the same from the same place', `${off.toFixed(2)} % differs`);
+    await other.done();
+    await p.done();
+  },
+
+  // Fly: the brush, the wheel, 0 and F
+  async flyland() {
+    const p = await visit('/?s=cube&f=0&x=0&y=0&z=0');
+    const { grid, differs, mode, share } = flying(p);
+    await p.click('.volume-mode button:has-text("Fly")');
+    await p.waitForTimeout(1500);
+    await p.keyboard.down('w');
+    await p.waitForTimeout(1200);
+    await p.keyboard.up('w');
+    await p.waitForTimeout(700);
+    const inside = await share();
+    await p.click('button:has-text("3D Brush")');
+    await p.waitForTimeout(500);
+    await p.idle();
+    const posts = countPosts(p, '/strokes');
+    const before = await grid(p);
+    await p.drag([420, 330], [860, 470]);
+    await p.waitForTimeout(700);
+    check(countPosts(p, '/strokes') === posts + 1 && differs(before, await grid(p)) > 0.02, 'the 3D brush paints in front of the eye', p.posts.slice(-1));
+    await p.look('fly-brush');
+    await p.keyboard.press('Control+z');
+    await p.waitForTimeout(400);
+    await p.keyboard.press('b');
+    await p.mouse.move(640, 400);
+    for (let i = 0; i < 6; i++) { await p.mouse.wheel(0, 200); await p.waitForTimeout(80); }
+    await p.waitForTimeout(700);
+    check(Math.hypot(...(await share()).eye) > Math.hypot(...inside.eye) + 0.3, 'the wheel flies back');
+    await p.keyboard.press('0');
+    await p.waitForTimeout(1300);
+    const home = (await share()).eye;
+    check(await mode() === 'Fly' && Math.abs(Math.hypot(...home) - 1) < 0.01, '0 goes back in front of the volume', home);
+    await p.keyboard.down('Shift');
+    await p.keyboard.down('w');
+    await p.waitForTimeout(1300);
+    await p.keyboard.up('w');
+    await p.keyboard.up('Shift');
+    await p.waitForTimeout(800);
+    check((await p.place()).face !== 'Face 1' && Math.hypot(...(await share()).eye) > 0.6, 'out on the other side another face is nearest', (await p.place()).face);
+    const near = (await p.place()).face;
+    await p.evaluate(() => {
+      window.landing = null;
+      new MutationObserver((list) => { for (const { addedNodes } of list) for (const n of addedNodes) if (n.className === 'space-melt') { const k = window.landing = Object.assign(document.createElement('canvas'), { width: n.width, height: n.height }); k.getContext('2d').drawImage(n, 0, 0); } }).observe(document.body, { childList: true, subtree: true });
+    });
+    await p.keyboard.press('f');
+    await p.waitForFunction(() => window.landing, null, { timeout: 8000 });
+    await p.waitForTimeout(900);
+    const jump = await p.evaluate(() => { const [a, b] = [window.landing, document.getElementById('stage')].map((c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data); let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 90) n++; return (400 * n) / a.length; });
+    check(await mode() === 'Face' && (await p.place()).face === near && jump < 0.4, 'F lands on it without a jump', `${near}, ${jump.toFixed(2)} %`);
+    await p.done();
   },
 
   // 3D drawings on the flat faces, near the middle and far away

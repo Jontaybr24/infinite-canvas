@@ -884,7 +884,7 @@ html:has(body.gallery-page) {
   line-height: 1.2;
 }
 
-/* The volume spinner with its Free | Face switch keeps its corner, on a face and in space */
+/* The volume spinner with its Face | Free | Fly switch keeps its corner, on a face and in space */
 :root {
   --volume-size: 94px;
   --volume-h: 142px;
@@ -896,7 +896,7 @@ html:has(body.gallery-page) {
   bottom: calc(var(--hud-bottom-h, 76px) + 12px);
   z-index: 29;
   box-sizing: border-box;
-  width: 104px;
+  width: 118px;
   height: var(--volume-h);
   display: flex;
   flex-direction: column;
@@ -938,7 +938,9 @@ html:has(body.gallery-page) {
   border-radius: 17px;
   background: none;
   color: inherit;
-  font: 600 12px/1 inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
   font-family: inherit;
   cursor: pointer;
 }
@@ -999,8 +1001,11 @@ html:has(body.gallery-page) {
     --volume-h: 128px;
   }
   .volume-box {
-    width: 92px;
+    width: 112px;
     right: 8px;
+  }
+  .volume-mode button {
+    font-size: 11px;
   }
   .nav-tool.nav-zoom {
     display: none;
@@ -1010,7 +1015,7 @@ html:has(body.gallery-page) {
 /* A phone held sideways has no room for one above the other */
 @media (max-height: 500px) {
   .nav-bar {
-    right: 106px;
+    right: 126px;
     bottom: calc(var(--hud-bottom-h, 76px) + 12px);
   }
 }
@@ -1021,7 +1026,9 @@ html:has(body.gallery-page) {
   left: 50%;
   top: calc(var(--hud-top-h, 64px) + 14px);
   z-index: 40;
+  width: max-content;
   max-width: min(420px, calc(100vw - 32px));
+  box-sizing: border-box;
   padding: 11px 18px;
   border-radius: 18px;
   background: #0f172a;

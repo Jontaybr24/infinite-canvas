@@ -95,3 +95,42 @@ test('drawings added to another face are there when you go back to it', async ()
   await t.frame();
   assert.deepEqual(t.ids(), [1, 60]);
 });
+
+test('a picture counts as settled only when nothing is half painted and nothing newer is on its way', async () => {
+  const server = Array.from({ length: 200 }, (_, i) => mark(i + 1, 20 + i, 30));
+  const strokes = new WeakMap(); // what was painted on each canvas
+  const slow = (w = 512, h = 512) => {
+    const c = { width: w, height: h };
+    const own = new Proxy({}, {
+      get: (t, k) => (k === 'stroke' ? () => { strokes.set(c, (strokes.get(c) || 0) + 1); const until = performance.now() + 0.2; while (performance.now() < until); } : k in t ? t[k] : () => ({ addColorStop() {} })),
+      set: (t, k, v) => { t[k] = v; return true; },
+    });
+    c.getContext = () => own;
+    made.push(c);
+    return c;
+  };
+  const made = [];
+  let gate = Promise.resolve();
+  const store = createTileStore(() => {}, { fetchTileFn: async (_c, _z, x, y) => { await gate; return { ok: true, data: { rev: 1, complete: true, strokes: x === 0 && y === 0 ? server.slice() : [], echoes: [] } }; }, makeCanvas: slow });
+  const cam = createCamera();
+  cam.setView(200, 200, 0);
+  store.setCanvasId(1);
+  let now = 100;
+  const frames = async () => { let n = 0; for (; n < 400; n++) { store.drawVisible(ctx, cam, 300, 300, 1, now += 16, false); if (store.isSettled()) break; await wait(1); } return n; };
+  const n = await frames();
+  assert.ok(n > 3 && n < 400, `took ${n} frames`);
+  assert.ok(Math.max(...made.map((c) => strokes.get(c) || 0)) >= server.length, 'all of it is painted');
+
+  let open;
+  gate = new Promise((r) => { open = r; });
+  server.push(mark(500, 60, 60));
+  store.setCanvasId(2);
+  store.noteOtherSheet(1, [boxOf(mark(500, 60, 60))]);
+  store.setCanvasId(1);
+  for (let i = 0; i < 5; i++) { store.drawVisible(ctx, cam, 300, 300, 1, now += 16, false); await wait(1); }
+  assert.equal(store.isSettled(), false, 'somebody drew here while another canvas was open');
+  open();
+  assert.ok(await frames() < 400);
+  assert.ok(store.getLoadedStrokes().some((s) => s.id === 500));
+  store.setCanvasId(null);
+});

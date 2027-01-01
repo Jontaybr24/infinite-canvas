@@ -3,7 +3,7 @@
 // search for places that are still free.
 
 import {
-  boxOf, boxesMeet, claimBox, claimPoly, claimsAround, claimsOverlap, cleanBackground, lineTouches, padIn3D, padOf, reachesCenter,
+  boxOf, boxesMeet, claimBox, claimPoly, claimsAround, claimsOverlap, cleanBackground, everyFace, lineTouches, padIn3D, padOf, reachesCenter,
 } from '../public/shared/claims.js';
 import { decodePoints } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey, sheetKey, spaceKey } from '../public/shared/solids.js';
@@ -42,12 +42,10 @@ function createClaims(dbCtx) {
     removeGuests: db.prepare('DELETE FROM claim_guests WHERE claim_id = ?'),
     remove: db.prepare('DELETE FROM claims WHERE id = ?'),
     person: db.prepare('SELECT id FROM people WHERE name = ?'),
-    marks: db.prepare(`
-      SELECT s.id, s.canvas_id, s.brush, s.width, s.ox, s.oy, s.q, s.pts, s.author_name, s.user_id, s.session_id, s.painter_key, rt.minx, rt.maxx, rt.miny, rt.maxy
-      FROM strokes_rt rt JOIN strokes s ON s.id = rt.id
-      WHERE rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ?
-        AND rt.canvas_id IN (SELECT value FROM json_each(?)) AND s.removed_at IS NULL`),
   };
+
+  function* marksIn(box, ids) { for (const id of JSON.parse(ids)) yield* dbCtx.marks.near(id, box); }
+  function* unread(box, ids) { for (const id of JSON.parse(ids)) yield* dbCtx.marks.warm(id, box); }
 
   const cache = new Map(); // root id -> claims
   function list(rootId) {
@@ -70,12 +68,12 @@ function createClaims(dbCtx) {
   };
   const isMember = (claim, userId) => userId != null && (claim.userId === userId || claim.guests.some((g) => g.id === userId));
 
-  // The claims a stroke touches. `face` is the key of its sheet, `line` = { points, pad, box } or { xyz, pad }.
-  function touchedBy(rootId, face, { points, xyz, pad, box }) {
+  // The claims a stroke touches. `face` is the key of its sheet, `line` = { points, pad, box } or { xyz, pad, seen }.
+  function touchedBy(rootId, face, { points, xyz, pad, box, seen = null }) {
     const all = list(rootId);
     if (all.length === 0) return all;
     const space = face ? parseSpaceKey(face) : null;
-    if (space) return claimsAround(all.filter((c) => c.solid === space.solid), xyz, pad);
+    if (space) return claimsAround(all.filter((c) => c.solid === space.solid), xyz, pad, seen);
     const at = face ? parseFaceKey(face) : { solid: 'flat', face: 0 };
     return all.filter((c) => c.solid === at.solid && boxesMeet(boxOf(c), box) && lineTouches(points, pad, claimPoly(c, at.face)));
   }
@@ -102,6 +100,14 @@ function createClaims(dbCtx) {
     return (row) => (userId != null && row.user_id === userId) || same(painter, row.painter_key) || same(session, row.session_id);
   }
 
+  // To be awaited before `check` and `create`: reads the old marks there without holding up everybody else
+  async function prepare(rootId, place) {
+    let since = performance.now();
+    for (const _ of unread(claimBox(place), sheetsOf(rootId, place.solid).ids)) {
+      if (performance.now() - since > SLICE_MS) { await pause(); since = performance.now(); }
+    }
+  }
+
   // Can `who` have this place? Says which drawings are in the way, on which faces.
   function check(rootId, place, who) {
     if (reachesCenter(place)) return { ok: false, reason: 'center', marks: [], faces: [], space: false };
@@ -114,7 +120,7 @@ function createClaims(dbCtx) {
     const count = new Map();
     const marks = [];
     let unsigned = false; // marks without a name that only this person knows to be theirs
-    for (const row of sql.marks.iterate(box.minx, box.maxx, box.miny, box.maxy, ids)) {
+    for (const row of marksIn(box, ids)) {
       const face = sheets.get(row.canvas_id);
       if ((count.get(face) || 0) >= MAX_SHOWN) {
         if (count.size === sheets.size && [...count.values()].every((n) => n >= MAX_SHOWN)) break;
@@ -152,19 +158,24 @@ function createClaims(dbCtx) {
     const lines = new Map(); // decoded lines that are larger than the place
     const points = new Map(); // and 3D marks
     const blocks = []; // boxes of the last lines that were in the way: mostly they are in the way of the next place too
-    const isFree = (place) => {
-      if (reachesCenter(place) || list(rootId).some((c) => claimsOverlap(c, place))) return false;
+    const long = []; // and the larger ones of them
+    const remember = (all, one) => { if (all.push(one) > 200) all.shift(); return false; };
+    const crosses = (line, b) => lineTouches(line.points, line.pad, [[b.minx, b.miny], [b.maxx, b.miny], [b.maxx, b.maxy], [b.minx, b.maxy]]);
+    const isBlocked = (place) => {
       const box = claimBox(place);
-      if (blocks.some((b) => boxesMeet(b, box))) return false;
-      for (const row of sql.marks.iterate(box.minx, box.maxx, box.miny, box.maxy, ids)) {
+      return list(rootId).some((c) => claimsOverlap(c, place)) || blocks.some((b) => boxesMeet(b, box))
+        || long.some((line) => boxesMeet(line.box, box) && crosses(line, box));
+    };
+    const isFree = (place) => {
+      const box = claimBox(place);
+      for (const row of marksIn(box, ids)) {
         if (isOwn(row)) continue;
         if (Math.max(row.maxx - row.minx, row.maxy - row.miny) <= r) {
-          if (blocks.push(row) > 200) blocks.shift();
-          return false;
+          return remember(blocks, { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy });
         }
         if (!lines.has(row.id)) lines.set(row.id, lineOf(row));
         const line = lines.get(row.id);
-        if (lineTouches(line.points, line.pad, [[box.minx, box.miny], [box.maxx, box.miny], [box.maxx, box.maxy], [box.minx, box.maxy]])) return false;
+        if (crosses(line, box)) return remember(long, line);
       }
       if (space === null) return true;
       return marksInBody(dbCtx, space, place, (row) => !isOwn(row), points).next().done;
@@ -176,7 +187,15 @@ function createClaims(dbCtx) {
       for (let i = 0; i < around; i++) {
         const a = (i / around) * 2 * Math.PI;
         const place = { solid, r, x: snap(start.x + Math.cos(a) * dist), y: snap(start.y + Math.sin(a) * dist) };
-        if (Math.max(Math.abs(place.x), Math.abs(place.y)) <= FAR && isFree(place)) return place;
+        if (Math.max(Math.abs(place.x), Math.abs(place.y)) > FAR) continue;
+        if (!reachesCenter(place) && !isBlocked(place)) {
+          if (!unread(claimBox(place), ids).next().done) {
+            worked += performance.now() - since;
+            await prepare(rootId, place);
+            since = performance.now();
+          }
+          if (isFree(place)) return place;
+        }
         if (performance.now() - since > SLICE_MS) {
           worked += performance.now() - since;
           if (worked > SEARCH_MS || performance.now() - began > SEARCH_WAIT_MS) return null;
@@ -249,13 +268,15 @@ function createClaims(dbCtx) {
   }
 
   return {
-    list, byId, isMember, check, findFree, create, release, setBackground, addGuest, removeGuest, publicClaim, forget,
+    list, byId, isMember, prepare, check, findFree, create, release, setBackground, addGuest, removeGuest, publicClaim, forget,
     touchedBy,
     // The claims a saved stroke touches
     touchedByRow(rootId, face, row) {
       if (list(rootId).length === 0) return [];
-      return touchedBy(rootId, face, face && parseSpaceKey(face)
-        ? { xyz: spacePoints({ ...row, view: stmts.getSpaceStroke.get(row.id).view }), pad: padIn3D(row) } : lineOf(row));
+      const space = face && parseSpaceKey(face);
+      if (!space) return touchedBy(rootId, face, lineOf(row));
+      const { view, ax, ay } = stmts.getSpaceStroke.get(row.id);
+      return touchedBy(rootId, face, { xyz: spacePoints({ ...row, view }), pad: padIn3D(row), seen: { anchor: [ax, ay], faces: everyFace(space.solid) } });
     },
     // Puts the claims of an imported canvas back, without their owners
     addImported(rootId, place, bg, nowMs) {

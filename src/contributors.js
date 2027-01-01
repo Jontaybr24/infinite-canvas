@@ -5,6 +5,7 @@ import { decodePoints, drawZoomFromQ } from '../public/shared/codec.js';
 import { parseFaceKey, parseSpaceKey } from '../public/shared/solids.js';
 import { viewToQuery } from '../public/shared/space-math.js';
 import { flagCodeFromRow } from './safety.js';
+import { marksOf } from './mark-store.js';
 import { attachViews, splitByView } from './space-strokes.js';
 
 const MAX_CACHE_ENTRIES = 16;
@@ -177,8 +178,7 @@ export function createContributorsAnalyzer(dbCtx, limits) {
     if (ids.length === 0) return map;
     for (let off = 0; off < ids.length; off += PK_PREVIEW_CHUNK) {
       const slice = ids.slice(off, off + PK_PREVIEW_CHUNK);
-      const ph = slice.map(() => '?').join(',');
-      const rows = dbCtx.db.prepare(`SELECT id, pts FROM strokes WHERE id IN (${ph})`).all(...slice);
+      const rows = marksOf(dbCtx.db).byIds(slice);
       for (let i = 0; i < rows.length; i++) map.set(rows[i].id, rows[i].pts);
       if (off + PK_PREVIEW_CHUNK < ids.length) await new Promise((r) => setImmediate(r));
     }

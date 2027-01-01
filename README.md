@@ -99,7 +99,9 @@ docker exec infinite-canvas node scripts/backup.js
 
 The first start of v1.0 on an older database makes it smaller and saves a copy first as `data/backups/pre-1.0-<time>-canvas.db`. It needs free disk space of about three times the database, once. To go back to an older version, put that copy back as `canvas.db`.
 
-Backups are never deleted automatically; remove old ones when you no longer need them.
+Since v1.9 old marks are packed in the background, which makes the database about five times smaller. The first start saves a copy first as `data/backups/pre-1.9-<time>-canvas.db` and then packs for a few minutes while the site runs. Older versions cannot read packed marks: to go back, put that copy back.
+
+Of the copies the server makes itself (`pre-…`) the newest three are kept. Copies made with the script are never deleted; remove old ones when you no longer need them.
 
 Keep `data/secret.key` alongside backups if you want existing visitor sessions and IP rate-limit hashes to stay consistent across restores.
 
@@ -117,6 +119,7 @@ The file is gzipped text with one JSON object per line; `src/canvas-file.js` des
 - **Touch**: one finger draws, two fingers pan and pinch-zoom
 - **Trackpad**: scroll pans, pinch (`Ctrl` + wheel) zooms
 - **All Shapes**: at the outermost layer zoom out a second time, or press `O`, to see all six shapes. Drag a shape to turn it, click it to glide into its front canvas. Every face of every shape is its own endless canvas.
-- **Free | Face**: the switch in the corner (`T`). **Free** opens the volume: every face shows its canvas at the same X, Y and Z, so the same square on all faces of the cube closes to a cube. Turn it with the small shape in the corner or by dragging. In **Face** the small shape lights up the face it will snap to and turns there when you let go, inside the volume and at the same X, Y and Z. `Enter` lands on the face in front, `[` `]` go face by face.
-- **3D brush**: in Free, press `B` to paint inside the volume. Drag moves sideways and up, `Shift` + drag sideways and in depth, `Ctrl` + drag up and in depth. The marks also show on every flat face, seen from its side.
+- **Face | Free | Fly**: the switch in the corner (`T` goes between Face and Free). **Free** opens the volume: every face shows its canvas at the same X, Y and Z, so the same square on all faces of the cube closes to a cube. Turn it with the small shape in the corner or by dragging. In **Face** the small shape lights up the face it will snap to and turns there when you let go, inside the volume and at the same X, Y and Z. `Enter` lands on the face in front, `[` `]` go face by face.
+- **Fly**: goes anywhere, through the shape and out the other side. Drag to look around, `W` `A` `S` `D` or the arrow keys fly, `E` / `Q` go up and down, `Shift` is faster, the wheel flies forward and back, `F` lands on the nearest face, `0` goes back in front of the shape. Touch: one finger looks, two fingers move, a pinch flies.
+- **3D brush**: in Free or Fly, press `B` to paint in the air. Free Hand paints facing you; X + Y, X + Z and Y + Z paint on a plane of the face in front. `Ctrl` swaps out X and `Shift` swaps out Y, also in the middle of a line. Three lines show where the brush is. The marks also show on every flat face, seen from its side.
 - **Shortcuts on a canvas**: `B` brushes, `E` eraser, `I` eyedropper, `L` lock size, `[` `]` size, `Ctrl+Z` undo, `H` hand tool, `0` Origin (0, 0, 0 of the first face), `+` / `-` zoom

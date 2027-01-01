@@ -1,6 +1,7 @@
 // Pointer, touch, trackpad, mouse wheel, and keyboard input handling.
 
 import { encodePoints, simplifyPoints, toBase64 } from '../shared/codec.js';
+import { leanMark } from '../shared/lean.js';
 import { brushCursorDiameter } from './brush-cursor.js';
 import { ZOOM_MIN } from './camera.js';
 import { createPenPressure } from './pen-pressure.js';
@@ -141,21 +142,17 @@ export function createInput(canvasEl, camera, renderer, opts) {
 
   function emitSlicePayload(pts, meta, dive) {
     const tol = 0.3 / meta.drawZoom;
-    const ox = pts[0].x;
-    const oy = pts[0].y;
     const q = 1 / (8 * meta.drawZoom);
-    const { bytes } = fitPointsToByteBudget(pts, ox, oy, q, tol);
+    const { simplified, bytes } = fitPointsToByteBudget(pts, pts[0].x, pts[0].y, q, tol);
+    const drawn = {
+      brush: meta.brush, opacity: meta.opacity, width: meta.width, ox: pts[0].x, oy: pts[0].y, q, points: simplified,
+    };
+    // Sent the way it is kept for good, so that it never changes once it is drawn
+    const lean = leanMark(drawn);
+    const { opacity, width, ox, oy, q: step, pts: line } = lean.pts.length <= MAX_STROKE_BYTES ? lean : { ...drawn, pts: bytes };
     const payload = {
-      brush: meta.brush,
-      color: meta.color,
-      opacity: meta.opacity,
-      width: meta.width,
-      seed: meta.seed,
-      ox,
-      oy,
-      q,
-      pts: toBase64(bytes),
-      startedAt: meta.startedAt,
+      brush: meta.brush, color: meta.color, opacity, width, seed: meta.seed, ox, oy, q: step,
+      pts: toBase64(line), startedAt: meta.startedAt,
     };
     if (dive) payload.dive = dive;
     if (opts.onStrokeComplete) opts.onStrokeComplete(payload);

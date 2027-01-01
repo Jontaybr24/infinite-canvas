@@ -1,17 +1,17 @@
 // Every sheet that is in use, held in memory: which strokes a tile, a view or a face shows, and the
 // finished answers. Adding, removing and hiding strokes change it in place; nothing is ever rebuilt.
 
+import { marksOf } from './mark-store.js';
 import { createOuterLayers } from './outer.js';
 import { flagCodeFromRow } from './safety.js';
 import { LOD_MAX_SCREEN_PX } from './stroke-lod.js';
 import { findEchoes } from './echoes.js';
 import { createGrid, gridAdd, nextSeenStamp, visitTierBox } from './spatial-grid.js';
 import {
-  createPack, encodePacked, encodeTiles, findStroke, hasTiny, pushStroke, tinyBytes,
+  createPack, encodePacked, packBytes, encodeTiles, findStroke, hasTiny, pushStroke, tinyBytes,
 } from './stroke-pack.js';
 
-const MAX_STROKES = 500_000; // about 100 MB
-const MAX_SHEETS = 64;
+const MAX_PACK_BYTES = 400 * 1024 * 1024;
 const MAX_ANSWER_BYTES = 48 * 1024 * 1024;
 const LOAD_STEP = 500; // rows read before other visitors get a turn
 const WARM_MS = 4;
@@ -51,7 +51,7 @@ function keepLargest(list, need, extent) {
   return out;
 }
 
-export function createSpatialManager(db, stmts) {
+export function createSpatialManager(db, stmts, { maxPackBytes = MAX_PACK_BYTES } = {}) {
   const packs = new Map(); // least recently used first
   const loading = new Map(); // sheet id -> { pack, promise }
   const answers = new Map();
@@ -87,8 +87,12 @@ export function createSpatialManager(db, stmts) {
     strokesHeld += p.n;
     totalBuilds += 1;
     buildsByCanvas.set(canvas.id, (buildsByCanvas.get(canvas.id) || 0) + 1);
-    for (const id of packs.keys()) {
-      if (id === canvas.id || (strokesHeld <= MAX_STROKES && packs.size <= MAX_SHEETS)) break;
+    // The sheets nobody has looked at for longest make room
+    let held = 0;
+    for (const q of packs.values()) held += packBytes(q);
+    for (const [id, q] of packs) {
+      if (id === canvas.id || held <= maxPackBytes) break;
+      held -= packBytes(q);
       drop(id);
     }
     return p;
@@ -409,27 +413,10 @@ export function createSpatialManager(db, stmts) {
     return encodePacked(p, sel, { rev: canvas.rev, tinyBelow, cover: !opts.skipCover, complete, echoes }).bytes;
   }
 
-  const rowStmts = new Map();
-  function readRows(ids) {
-    const byId = new Map();
-    for (let at = 0; at < ids.length; at += 500) {
-      const part = ids.slice(at, at + 500);
-      let s = rowStmts.get(part.length);
-      if (!s) {
-        s = db.prepare(`
-          SELECT id, brush, color, opacity, width, seed, ox, oy, q, pts, created_at, flag, flag_override
-          FROM strokes WHERE id IN (${part.map(() => '?').join(',')})`);
-        rowStmts.set(part.length, s);
-      }
-      for (const r of s.all(...part)) byId.set(r.id, r);
-    }
-    return ids.map((id) => byId.get(id));
-  }
-
   // One tile as rows of the database, for the JSON answers. `cover` and reduced lines are added.
   function tileRows(canvas, z, x, y, limits, opts = {}) {
     const { p, sel, complete, echoes, tinyBelow } = selectTile(canvas, z, x, y, limits, opts);
-    const rows = readRows(Array.from(sel, (i) => p.ids[i])).map((r, k) => {
+    const rows = marksOf(db).byIds(Array.from(sel, (i) => p.ids[i])).map((r, k) => {
       const i = sel[k];
       const row = { ...r };
       if (!opts.skipCover && p.coverState[i] === 2) {
@@ -521,7 +508,7 @@ export function createSpatialManager(db, stmts) {
     getCachedResponse,
     putCachedResponse,
     getStats: () => ({
-      totalBuilds, indexedSheets: packs.size, indexedStrokes: strokesHeld, buildsFor: (cid) => buildsByCanvas.get(cid) || 0,
+      totalBuilds, indexedSheets: packs.size, indexedBytes: [...packs.values()].reduce((n, p) => n + packBytes(p), 0), indexedStrokes: strokesHeld, buildsFor: (cid) => buildsByCanvas.get(cid) || 0,
     }),
     outer,
     clear() {

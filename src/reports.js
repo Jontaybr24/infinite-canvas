@@ -7,6 +7,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { fileURLToPath } from 'node:url';
 import { createContributorsAnalyzer } from './contributors.js';
 import { REPORT_SQL } from './db.js';
+import { markQueries } from './mark-queries.js';
 import { computeDrawingStats } from './stats.js';
 
 const SMALL_DB_STROKES = 5000; // quick enough to do right away
@@ -16,20 +17,26 @@ const IDLE_MS = 120_000;
 if (!isMainThread && workerData && workerData.reports) {
   const db = new DatabaseSync(workerData.dbPath, { readOnly: true });
   db.exec('PRAGMA busy_timeout = 5000;');
-  const stmts = Object.fromEntries(Object.entries(REPORT_SQL).map(([name, sql]) => [name, db.prepare(sql)]));
+  const stmts = markQueries(db, Object.fromEntries(Object.entries(REPORT_SQL).map(([name, sql]) => [name, db.prepare(sql)])));
   const contributors = createContributorsAnalyzer({ db, stmts }, workerData.limits);
-  let last = Promise.resolve(); // one list at a time: each takes hundreds of MB on a full canvas
   const jobs = {
     stats: ({ opts, connected }) => computeDrawingStats({ db, stmts }, { size: 0, getConnectedPainterKeys: () => connected }, opts),
-    contributors: ({ rootId, safe }) => {
-      const mine = last.then(() => contributors.analyzeCanvas(rootId, { safe }));
-      last = mine.catch(() => {});
-      return mine;
-    },
+    contributors: ({ rootId, safe }) => contributors.analyzeCanvas(rootId, { safe }),
+  };
+  // One after the other, as a list takes hundreds of MB on a full canvas; and each in a transaction, so
+  // that marks which are being packed meanwhile are seen once
+  let last = Promise.resolve();
+  const run = (job, args) => {
+    const mine = last.then(async () => {
+      db.exec('BEGIN');
+      try { return await jobs[job](args); } finally { db.exec('COMMIT'); }
+    });
+    last = mine.catch(() => {});
+    return mine;
   };
   parentPort.on('message', async ({ id, job, args }) => {
     try {
-      parentPort.postMessage({ id, result: await jobs[job](args) });
+      parentPort.postMessage({ id, result: await run(job, args) });
     } catch (err) {
       parentPort.postMessage({ id, error: err.message, status: err.status });
     }

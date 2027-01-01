@@ -16,9 +16,14 @@ src/config.js             env parsing + every LIMIT below as one frozen object
 src/db.js                 schema, prepared statements, migrations (canvases/3D sheets, strokes, moderators, invites, safety, posts, users, bookmarks)
 src/canvases.js           lifecycle: start, schedule, close, fill, status, timeRange, 3D child sheets
 src/strokes.js            validate, store, tile query, remove, restore (cross-sheet aware)
+src/mark-store.js         the one place that reads and changes marks, packed or not
+src/block-cache.js        unpacked blocks, and the ids and boxes of the others
+src/mark-block.js         packs 512 old marks into one small block and back
+src/mark-queries.js       the statements of db.js that read marks, made to see packed ones too
+src/sealer.js             packs old marks in the background
 src/echoes.js             server-side buried-drawing echo extraction
 src/spatial-index.js      answers for tiles and faces from memory, changed in place as people draw; keeps finished answers
-src/stroke-pack.js        the strokes of one sheet in typed arrays, about 350 bytes each, ready to send
+src/stroke-pack.js        the strokes of one sheet in typed arrays, about 230 bytes each, ready to send
 src/stroke-lod.js         fewer points for strokes that are tiny on screen
 src/answers.js            long lists (contributors, flagged) kept packed until a mark is removed or hidden
 src/spatial-grid.js       extent-tiered 2D spatial hash accelerator for 150k+ stroke canvases
@@ -59,18 +64,22 @@ public/shared/space-layout.js  where the shapes float, the space camera, landing
 public/js/solid-state.js  which shape and face is open, its sheet, a camera per face; remembers the last shape
 public/js/solid-controller.js loads the volume and All Shapes on first use, and passes keys, taps and links to them
 public/shared/volume-math.js  the volume: walls that show every canvas of a shape around the same X, Y, Z; drawings nested by size
-public/js/volume-view.js  Free | Face inside the volume: turns, landing, the flight to Origin   volume-scene.js paints it
+public/shared/volume-look.js  how the open volume is seen: perspective, planes, and where 3D drawings lie in it
+public/js/volume-view.js  Face | Free | Fly inside the volume: turns, landing, the flight to Origin   volume-scene.js paints it
+public/js/volume-fly.js   Fly: where the eye is, looking around, held keys, the nearest face
+public/js/volume-gl.js    puts the pictures of the walls on planes in perspective (WebGL 2; without it the volume is seen straight on)
+public/js/volume-ends.js  both ends of a flight are the flat canvas itself, so nothing moves when a turn lands
 public/js/volume-layers.js  the pictures on its walls: loading, sorting into sheets of glass, painting bit by bit
 public/js/volume-controls.js  pointer, wheel and keys there   leave-guard.js asks before zooming out leaves the canvas
-public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Free | Face switch
+public/js/volume-spinner.js the small shape in the corner that turns the big one, with the Face | Free | Fly switch
 public/js/face-number.js  the numbers on the faces of both, like on a spindown die (`faceNumber` in solid-state.js)
 public/js/space-view.js   All Shapes: the six shapes in the dark, flights out of and into a canvas   space-scene.js paints it
 src/outer.js              the zoom level of the outermost layer of every sheet, shown on the faces in All Shapes
-public/shared/shape-bounds.js  where a shape ends, so that 3D drawings stay inside it
+public/shared/shape-bounds.js  the outline of a shape on the screen
 public/js/space-controls.js pointer, wheel and keys there   space-hud.js its bottom bar
 public/js/space-air.js    everything in the air around the front shape   space-layer.js loads the 3D marks
 public/js/space-paint.js  paints 3D marks and finds the one under a finger
-public/js/space-brush.js  the 3D brush, its movement planes and guide lines   pen-pressure.js shared with input.js
+public/js/space-brush.js  the 3D brush   space-guide.js its three anchor lines   public/shared/brush-planes.js its planes and what Ctrl and Shift swap   pen-pressure.js shared with input.js
 public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
 public/js/nav-bar.js      move, zoom, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
 public/js/face-textures.js bounded <=38 MB face cache
@@ -167,6 +176,8 @@ strokes(id INTEGER PK, canvas_id, session_id, ip_key, brush, color, opacity, wid
         flag NULL 'nsfw'|'hate', flag_reason NULL, flag_score NULL, flag_override NULL 'safe'|'nsfw',
         painter_key NULL, user_id NULL REFERENCES users(id), author_name NULL)
 strokes_rt  -- R*Tree(id, minx, maxx, miny, maxy, +canvas_id), padded by brush reach
+mark_blocks(id PK, canvas_id, first_id, last_id, n, bytes, box, min_q, max_q, min_at, max_at, people, sums JSON,
+            gone BLOB, data BLOB)   -- up to 512 old marks each
 budgets(key PK, ink_left, ink_at, day, day_strokes, day_bytes)
 moderators(id INTEGER PK, username UNIQUE, password_hash, created_at, revoked_at NULL)
 mod_invites(id INTEGER PK, token_hash UNIQUE, label, created_at, expires_at, used_at NULL, used_by NULL)
@@ -186,6 +197,15 @@ drawing_report_people(report_id, person, reason, note, created_at, PK report_id 
 app_meta(key PK, value)
 ```
 `seq` is the stroke id. At most ONE canvas is open, enforced by a partial unique index. WAL mode.
+**Old marks are packed.** Ten minutes after nobody can undo it, a plain mark moves from `strokes` into a block (`src/sealer.js`):
+about 57 bytes instead of 340. Hidden, removed, reported, 3D and Z-Axis marks always stay rows. So never read `strokes` directly:
+ask `dbCtx.marks` (`byIds`, `inBox`, `each`, `chunk`, `packed`) or a statement of `src/mark-queries.js`. Whoever changes a mark
+calls `takeOut(ids)` in the same transaction first; it is an ordinary row again, with its old id. `public/shared/lean.js` gives a mark
+round numbers but keeps its exact shape, as people zoom far into old lines; pages already send marks like that, so packing changes nothing.
+`npm run test:packed` runs the tests with everything packed at once.
+
+`canvases.bytes` and `total_bytes` count what marks really take up: they shrink when marks are packed.
+
 Storing a stroke = budget check + insert + byte count + possible close, all in one transaction, followed by
 local-neighborhood server-side safety evaluation (`src/safety.js`) that persists `flag`/`flag_reason`/`flag_score`
 and broadcasts any retroactive flag changes over SSE (`flags` event).
@@ -226,7 +246,8 @@ removal, restore, or flag change), so moderation and format upgrades take effect
 
 | Limit | Value |
 |---|---|
-| Canvas size | 50 MB of live stroke data (`CANVAS_MAX_MB`), about 150k+ strokes |
+| Canvas size | 50 MB of live stroke data (`CANVAS_MAX_MB`), about a million packed marks |
+| Sheets in the server's memory | 400 MB; the ones unused for longest go first |
 | One stroke | 2,000 points, 8 KB, screen width 0.05-400 px at draw zoom, 60 s |
 | Ink tank (session) | 1,500,000 px², refills fully over 60 min |
 | Ink cost | screen-space length x width at draw zoom + 200 (scale-invariant across zoom) |

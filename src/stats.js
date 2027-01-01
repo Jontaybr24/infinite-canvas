@@ -1,6 +1,8 @@
 // Anonymous drawing analytics (ink over time, live unique painters, returning sessions, brush/face usage).
 // Never exposes raw IP addresses, session IDs, or painter keys.
 
+import { marksOf } from './mark-store.js';
+
 const LIVE_STROKE_WINDOW_MS = 5 * 60 * 1000;
 const ACTIVE_15M_MS = 15 * 60 * 1000;
 const SESSION_GAP_MS = 30 * 60 * 1000;
@@ -77,6 +79,21 @@ function summarizeCanvas(dbCtx, root) {
     WHERE canvas_id IN (${ids.map(() => '?').join(',')}) AND removed_at IS NULL
     GROUP BY canvas_id, brush, pk, session_id, idx
   `).all(minAt, step, ...ids);
+  const marks = marksOf(dbCtx.db);
+  const packed = new Map();
+  for (const b of marks.blocks({ sheets: ids })) {
+    for (const [brush, pk, session, ink, at] of marks.spread(b)) {
+      const idx = Math.min(SERIES_BUCKETS - 1, Math.floor((at - minAt) / step));
+      const key = `${b.canvas_id} ${brush} ${pk} ${session} ${idx}`;
+      let sum = packed.get(key);
+      if (!sum) packed.set(key, sum = { canvas_id: b.canvas_id, brush, pk, session_id: session, idx, strokes: 0, ink: 0, first: at, last: at });
+      sum.strokes += 1;
+      sum.ink += ink;
+      sum.first = Math.min(sum.first, at);
+      sum.last = Math.max(sum.last, at);
+    }
+  }
+  rows.push(...packed.values());
 
   const brushes = new Map(), bySheet = new Map(), artists = new Map();
   const canvasSeries = rows.length === 0 ? [] : Array.from({ length: SERIES_BUCKETS }, (_, i) => ({

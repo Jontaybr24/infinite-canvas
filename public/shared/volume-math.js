@@ -1,7 +1,7 @@
 // The volume: all canvases of a shape at once. Each face is a wall that shows its canvas at the same
 // X, Y and Z, and a drawing lies as deep in the volume as it reaches out from the middle. So the same
 // square on all six faces of the cube closes to a cube, and smaller drawings nest inside bigger ones.
-// The person looks straight on (no vanishing point), so a face seen square-on is exactly its flat canvas.
+// How that is seen, and how a face square in front becomes exactly its flat canvas, is in volume-look.js.
 
 import { getShape } from './space-layout.js';
 
@@ -20,7 +20,7 @@ export function volumeSize(name, vw, vh, open, room = vh) {
 
 // The edges of a face as [a, b]: a * x + b * y is 1 on the edge. Asked for every point of every stroke.
 const edges = new WeakMap();
-function edgesOf(face) {
+export function edgesOf(face) {
   if (!edges.has(face)) {
     edges.set(face, face.poly.map(([ax, ay], i) => {
       const [bx, by] = face.poly[(i + 1) % face.poly.length];
@@ -134,6 +134,29 @@ export function sortIntoSheets(items, face, wall, most = 4) {
   for (let i = 0; i < items.length; i++) if (home[i] === wallOf) outer.push(items[i]);
   if (outer.length > 0) sheets.push({ reach: Infinity, items: outer });
   return sheets;
+}
+
+// Splits what lies on the wall by the zoom it was drawn at, one sheet per level, the outermost level first: the scene
+// lets the ones the person has zoomed past dissolve. `top` is the level of the newest sheet, `count` how many there may be.
+// What was painted over later stays below that. Returns [{ z, items }], z = the middle of the level.
+export function splitByLevel(items, top, count) {
+  const level = items.map((it) => Math.max(top - count + 1, Math.min(top, Math.floor(it.z))));
+  const wide = []; // later strokes that hide something, further out than `top`
+  for (let i = items.length - 1; i >= 0; i--) {
+    const { box, w } = items[i];
+    const x = (box.minx + box.maxx) / 2, y = (box.miny + box.maxy) / 2;
+    for (const j of wide) {
+      const b = items[j].box;
+      if (level[j] < level[i] && x >= b.minx && x <= b.maxx && y >= b.miny && y <= b.maxy && covered(x, y, items[j])) level[i] = level[j];
+    }
+    if (w > 0 && level[i] < top) wide.push(i);
+  }
+  const out = [];
+  for (let l = top - count + 1; l <= top; l++) {
+    const list = items.filter((_, i) => level[i] === l);
+    if (list.length > 0) out.push({ z: l + 0.5, items: list });
+  }
+  return out;
 }
 
 // The volume turns around the drawing in the middle of the screen, so that it closes to a body even when it

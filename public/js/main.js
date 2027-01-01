@@ -48,7 +48,7 @@ const spaceHost = {
   canDraw: () => Boolean(currentCanvas && currentCanvas.state === 'open'),
   onStroke: (payload, line) => handleStrokeComplete(payload, line),
   erase(id, mark) {
-    if (ownStrokeIds.has(id) || claims.mayEraseInAir(faceInFront().solid, mark.p3.map((v) => v * SPACE_UNIT), { brush: mark.brush, width: mark.width3D * SPACE_UNIT })) eraseOwnStrokeById(id);
+    if (ownStrokeIds.has(id) || claims.mayEraseInAir(faceInFront().solid, mark.p3.map((v) => v * SPACE_UNIT), { brush: mark.brush, width: mark.width3D * SPACE_UNIT, anchor: mark.anchor })) eraseOwnStrokeById(id);
   },
   hover(sx, sy) {
     const s = toolbar.getState();
@@ -78,7 +78,7 @@ const spaceHost = {
       spaceHintShown = true;
       showToast(matchMedia('(pointer: coarse)').matches
         ? 'Paint in the air with one finger. Turn the volume with two.'
-        : 'Hold Shift to paint sideways and into the depth, Ctrl to paint up and into the depth. Turn the volume with the small shape in the corner.', 7000);
+        : 'Paint freely, or hold Ctrl to swap out X and Shift to swap out Y: the brush then goes along Z. Turn the volume with the small shape in the corner.', 7000);
     }
   },
   toast: (msg) => showToast(msg, 2600),
@@ -139,7 +139,7 @@ const nsfwToggle = document.getElementById('nsfw-toggle');
 
 const camera = createCamera();
 const LAST_SHAPE_KEY = 'ic-last-shape';
-const bareVisit = !/[?&](s|x|y|z|v)=/.test(window.location.search);
+const bareVisit = !/[?&](s|x|y|z|v|r)=/.test(window.location.search);
 // Without a link to a place, a visitor starts on the shape they drew on last, at its origin.
 function lastShape() {
   try { return parseSolidFromSearch(`?s=${localStorage.getItem(LAST_SHAPE_KEY) || ''}`); } catch { return { solid: 'flat', face: 0 }; }
@@ -210,7 +210,7 @@ const navBar = createNavBar({
   onZoom: (dir) => input.zoomStep(dir),
   onShapes: () => showAllShapes(),
 });
-const goFree = () => ensureSolidController().then((c) => c.setFree(true));
+const goFree = () => ensureSolidController().then((c) => c.setFree());
 // To 0, 0, 0 on the first face. False on that face itself, where a plain glide is enough.
 function goOrigin() {
   if (solidState.faceIndex === 0 && !(solidCtrl && solidCtrl.isLifted)) return false;
@@ -282,7 +282,7 @@ const coordsHud = coordsWrap
   ? createCoordsHud(coordsWrap, camera, renderer, {
     getFaceInfo() {
       const { solid, face } = faceInFront();
-      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face };
+      return { solid, face, label: placeLabel(), shareSolid: solid === 'flat' ? null : solid, shareFace: face, open: solidCtrl && solidCtrl.freePlace };
     },
     onCameraChange() {
       toolbar.syncZoom(camera.zoom);
@@ -579,7 +579,7 @@ if (wantsSpace) {
 // "Claim a Space", or the settings of the one the person has
 async function openSpace() {
   if (!currentCanvas || currentCanvas.state !== 'open') return;
-  if (!accountHud.getUser()) {
+  if (!accountHud.isSignedIn()) {
     const url = new URL(window.location.href);
     url.searchParams.set('claim', '1');
     window.location.href = `/login?next=${encodeURIComponent(url.pathname + url.search)}`;
@@ -832,7 +832,7 @@ function attachEvents(canvasId) {
     },
     claims(news) {
       if (claimPanel && news?.claim && news.claim.id === claims.own?.id) return; // the panel knows better: it is changing it
-      claims.onNews(news, Boolean(accountHud && accountHud.getUser()));
+      claims.onNews(news, Boolean(accountHud && accountHud.isSignedIn()));
     },
     'my-flags': () => { if (hiddenNotice) hiddenNotice.refreshSoon(); },
     status(data) {
@@ -876,14 +876,16 @@ async function loadInitialState() {
   openLinkedSpace();
 }
 
-// A link to a drawing in the air (?v=…) shows it the way its artist saw it.
+// A link to the open volume shows it turned the same way, one to a drawing in the air as its artist saw it.
 let linkOpened = false;
 async function openLinkedSpace() {
-  if (linkOpened || !currentCanvas || !initialCoords || !window.location.search.includes('v=')) return;
+  if (linkOpened || !currentCanvas || !initialCoords || !/[?&][vr]=/.test(window.location.search)) return;
   linkOpened = true;
-  const { viewFromQuery } = await import('../shared/space-math.js');
-  const view = viewFromQuery(window.location.search);
-  if (view) (await ensureSolidController()).lookAt({ solid: solidState.solid, view, ...initialCoords });
+  const { openViewFromQuery } = await import('../shared/space-math.js');
+  const place = openViewFromQuery(window.location.search, solidState.solid, initialCoords);
+  if (!place) return;
+  const ctrl = await ensureSolidController();
+  if (place.view) ctrl.lookAt(place); else ctrl.openVolume(place);
 }
 
 window.addEventListener('resize', () => {
@@ -922,10 +924,10 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
         };
       },
       onJumpBookmark: jumpToSpot,
-      onUserChange(user) {
-        if (!user && claimPanel) claimPanel.close();
+      onUserChange(who) {
+        if (!who && claimPanel) claimPanel.close();
         claims.load();
-        if (user && wantsSpace) /* the list tells whether there is one already */ currentReady.then(() => claims.load()).then(openSpace);
+        if (who && wantsSpace) /* the list tells whether there is one already */ currentReady.then(() => claims.load()).then(openSpace);
         wantsSpace = false;
       },
       spaceLabel: () => (!currentCanvas || currentCanvas.state !== 'open' ? '' : claims.own ? 'My Space' : 'Claim a Space'),

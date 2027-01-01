@@ -13,8 +13,28 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
 - **Spin.** One shape in front. **Snap** (locked): letting go glides to the nearest face. **Unlocked**: it stays where you leave it.
   The lock button or `L` switches. This replaces free roam and the turning handle; the Shape picker is gone too.
 - **Z-Axis lines** run into the shape and are visible while it turns (`src/dives.js`, `dive-layer.js`).
-- **3D brush.** Plain drag moves sideways and up; Shift moves sideways and in depth; Ctrl moves up and in depth. Guide lines run from
-  the tip to the two nearest shells around the shape. Marks may start only near the shape.
+- **3D brush.** X, Y and Z are the directions of the face in front (Z goes from it into the volume). Free Hand paints on the plane that
+  faces the person; X + Y, X + Z and Y + Z on a plane of the shape. The tip stays under the pointer. Ctrl swaps out X, Shift swaps out Y; on a plane
+  without that direction the key leads to the third plane. The new plane goes through the tip. A plane seen almost from the side moves the brush
+  into the depth instead (`EDGE_ON` in `brush-planes.js`). Three colored lines run from the tip to a point on the wall behind it along X, Y and Z.
+  The brush has the whole space, inside the volume, past its walls and behind it;
+  no mark is ever cut at a wall. (v1.6)
+- **The open volume (Free) has depth. (v1.6)** The eye is 1.9 body radii from the middle, so the back is smaller than the front
+  (`volume-look.js`). Each wall is a plane that goes on past its edges and fades out. Smaller drawings lie nested towards the middle, bigger ones
+  further out. Zooming moves only the drawings, never the frame of the volume: they grow from the middle, dissolve on the walls in front
+  once they are too big, and stay large on the walls at the back.
+- **Fly. (v1.8)** The corner switch is `Face | Free | Fly`. Fly is the picture of Free with the eye somewhere else (`volume-fly.js`), so going over
+  to it moves nothing. A drag looks around with a level horizon, W A S D or the arrows fly, E and Q go up and down, Shift is faster, the wheel flies
+  forward and back; two fingers move, a pinch flies. F lands on the nearest face (the one the bar names), 0 goes back in front of the volume, the
+  small shape turns the volume where it is seen. With the 3D brush on a drag paints, the right button looks, and Shift and Ctrl belong to the brush;
+  nobody flies in the middle of a line. A free hand line is as deep as the middle of the volume, or at arm's length once that is closer. Reduced
+  motion: no gliding. The eye stays within 4 times its distance in Free. Links add `e=x_y_z`, the place of the eye in those distances. Without WebGL 2
+  there is no perspective and so no Fly; the switch hides it. The volume in the view is `shift` in `volume-look.js`; everything that is painted or
+  picked goes through it.
+- **A turn ends on the flat canvas itself. (v1.6)** The new canvas is painted before the turn is over and is on the wall already when it
+  stops (`volume-ends.js`). A 3D mark lies in the closed volume exactly where the flat face shows it (`shiftOf`, tested against `castOffset`).
+  While the new face is still loading, the turn slows down half way instead of landing on an empty face.
+- **Links to the open volume. (v1.6)** Share in Free adds the turn as `r=qx_qy_qz_qw` to `s`, `f`, `x`, `y`, `z`; the link opens Free at once.
 - **3D marks on faces.** Every flat face shows the marks in the air as seen from that face's side (`src/face-cast.js`), so the opposite
   face shows them mirrored. They are pictures of the mark: the eraser and moderators work on the real one.
   Far from 0, 0 a mark belongs to an X, Y of its own (`ax`, `ay`, shared with its neighbors), and every face shows it around there, as the volume does.
@@ -36,7 +56,7 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
 Failure, even if it works: the flat canvas gets slower or shifts by a pixel; you can see edges when square-on;
 a Safe Mode drawing shows for one frame while turning; a face lands upside down.
 
-Not in scope: drawing while turned, lines that cross an edge, custom solids, sharing a
+Not in scope of the first version: drawing while turned, lines that cross an edge, custom solids, sharing a
 half-turned angle, WebGL for the solid.
 
 ## 2. Approaches considered
@@ -152,7 +172,7 @@ then always lies outside the window, so at scale 1 and no rotation the edges can
 - Flat has nothing to turn: with Flat chosen there is no handle, and `T` opens the picker.
 
 **Links.** Add `s` (solid) and `f` (face number): `?s=cube&f=3&x=..&y=..&z=..`. Leave both out for Flat. Old links work unchanged. A bad `s` or
-`f` falls back to Flat. Sharing while lifted shares the nearest face.
+`f` falls back to Flat. Sharing in Free also keeps the turn (section 0).
 
 ## 8. Server
 
@@ -236,7 +256,7 @@ The migration runs once, in one transaction, and sets totals from the current va
 5. **Everything else**: gallery, time bar, moderators, flagged panel, Safe Mode checks over a full turn.
 6. **Polish**: section 10 measurements, phone at 360 px, real screenshots looked at by eye, `BLUEPRINT.md`, `README` and `docs/STATUS.md` brought up to date.
 
-Work on `dev`, never push, files under about 300 lines, no npm packages, and never touch `data/` apart from the migration's own backup.
+Work on `dev`, never push to `main`, files under about 300 lines, no npm packages, and never touch `data/` apart from the migration's own backup.
 Try the migration on a copy of the database first. Do not open the live database with half-finished code.
 
 ## 3D brush (added in v0.1.4.0)

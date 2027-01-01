@@ -509,7 +509,7 @@ export function createRouter({
         const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
         const sessionId = auth.getOrCreateVisitorSession(req, res);
         const painterKey = auth.getOrCreatePainterKey(req, res);
-        const user = auth.getUser(req, dbCtx);
+        const user = auth.getAccount(req, dbCtx);
         const wantSign = user && (body?.signArt !== undefined ? Boolean(body.signArt) : Boolean(user.signArt));
         const ipKey = auth.getIpKey(req);
         const isMaster = auth.isMaster(req);
@@ -592,7 +592,7 @@ export function createRouter({
           strokeId: Number(m[1]),
           sessionId,
           ipKey: auth.getIpKey(req),
-          userId: auth.getUser(req, dbCtx)?.id ?? null,
+          userId: auth.getAccount(req, dbCtx)?.id ?? null,
           isMaster,
           nowMs: nowFn(),
           limits,

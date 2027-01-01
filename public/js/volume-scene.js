@@ -1,15 +1,14 @@
-// Paints the volume: the walls with everything drawn on them, sheet by sheet, the marks of the 3D brush
-// between them, the edges, and the smaller copies inside that show how deep things are.
-//
-// `look` describes one view: { name, M, k, wall, cx, cy, view, pivot, open, dark }. `k` is how many pixels of
-// the screen one pixel of the canvas gets, `wall` how far a wall reaches from its middle on the screen, (cx, cy)
-// where the middle of the volume is, and `pivot` the spot of every canvas that lies there.
+// Paints the volume: the walls with everything drawn on them, sheet by sheet and on past their edges, the marks of the 3D
+// brush between them, the edges of the volume, and the smaller copies inside that show how deep things are.
+// What `look` holds is described in volume-look.js. The frame of the volume stays as it is while the person zooms; the
+// drawings grow from its middle until they are large on the walls at the back.
 
 import { pointInPoly } from '../shared/solids.js';
-import { silhouette } from '../shared/shape-bounds.js';
-import { FACE_UNIT, bodyOf, getShape, onFace, projectFace } from '../shared/space-layout.js';
-import { reachOf } from '../shared/volume-math.js';
+import { bodyOf, FACE_UNIT, getShape } from '../shared/space-layout.js';
+import { edgesOf, reachOf } from '../shared/volume-math.js';
+import { facingOf, onPlane, onScreen, pieceAt, planeOf, shiftOf, toScreen, underSpot } from '../shared/volume-look.js';
 import { cornerDist } from '../shared/claims.js';
+import { drawStrokeToCtx } from '../shared/brushes/index.js';
 import { fillClaim } from './claims.js';
 import { linesFrom } from './dive-layer.js';
 import { cornerSpot, paintFaceNumber } from './face-number.js';
@@ -18,192 +17,274 @@ import { faceNumber } from './solid-state.js';
 const NUMBER = 0.3; // height of the numbers on the walls, in face units,
 const NUMBER_PX = 36; // and at most this on the screen
 const MAX_CLAIMS = 60; // backgrounds of claimed spaces on one wall
+const INSIDE = [0.5, 0.25, 0.125]; // the smaller copies
+const PAST_EDGE = 0.62; // strength of what lies beyond the edges
+const FAR_WALLS = 0.9;
+const BG_PX = 64;
 const smooth = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
+const lerp = (a, b, t) => a + (b - a) * t;
 
-// `grow`: so many pixels further out, for lines that lie on the edge
-export function faceOutline(ctx, face, at, grow = 0) {
+function outline(ctx, l, plane, poly, size) {
   ctx.beginPath();
-  for (const [u, v] of face.poly) {
-    const dx = u * at.ux + v * at.vx, dy = u * at.uy + v * at.vy;
-    const s = grow ? 1 + grow / (Math.hypot(dx, dy) || 1) : 1;
-    ctx.lineTo(at.x + dx * s, at.y + dy * s);
-  }
+  for (const [x, y] of onScreen(l, poly.map(([u, v]) => onPlane(plane, u * size, v * size)))) ctx.lineTo(x, y);
   ctx.closePath();
 }
 
-// Edges of the copy of a shape whose walls are `px` away from their middle.
-export function paintLevel(ctx, name, M, px, x, y, size, color, width) {
+// Edges of the copy of a shape that is `size` times as big as the volume.
+export function paintLevel(ctx, l, size, color, width) {
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
-  for (const face of bodyOf(name).faces) {
-    faceOutline(ctx, face, projectFace(face, M, px * size, x, y, false));
+  for (const face of bodyOf(l.name).faces) {
+    outline(ctx, l, planeOf(l, face, size), face.poly, l.wall * size);
     ctx.stroke();
   }
 }
 
-// Near walls are seen in full, far ones fainter and only once the volume is open, edges not at all.
+// Walls seen from the side melt away. Those at the back show what is on them through the open volume.
 export function strengthOf(facing, open, flat) {
   const s = smooth((Math.abs(facing) - 0.04) / 0.22);
-  return facing > 0 || flat ? s : s * 0.5 * open;
+  return facing > 0 || flat ? s : s * FAR_WALLS * open;
 }
 
-export function createVolumeScene({ dives, isHidden, claims = null }) {
+// Drawings the person has zoomed past dissolve on the walls in front, so that they are seen on those at the back.
+// `z` is the zoom they were made at.
+export function nearStrength(z, l) {
+  if (z === undefined) return 1;
+  return 1 - smooth((l.view.z + Math.log2(l.lens) - z - 0.3) / 1.2) * l.open;
+}
+
+const sides = new WeakMap(); // face -> its edges for the graphics card
+function sidesOf(face) {
+  if (!sides.has(face)) { const e = edgesOf(face); sides.set(face, Float32Array.from([0, 1, 2, 3, 4].flatMap((i) => e[Math.min(i, e.length - 1)]))); }
+  return sides.get(face);
+}
+
+export function createVolumeScene({ dives, isHidden, claims = null, painter = () => null }) {
+  const backgrounds = new Map(); // of claimed spaces, on the graphics card
+
   // One bitmap on its plane. A drawing lies as deep in the volume as it reaches out from the middle.
-  function paintSheet(ctx, look, face, at, set, sheet, dpr) {
-    const { k, wall, pivot } = look;
+  function paintSheet(ctx, gl, l, face, set, sheet, alpha, dpr) {
+    const { k, wall, pivot } = l;
     // Moved since the picture was made: further from the middle now, so nearer to the wall
     const reach = (sheet.reach + reachOf(face, set.x - pivot.x, set.y - pivot.y)) * k;
     const d = reach < wall ? reach / wall : 1;
-    const x = look.cx + (at.x - look.cx) * d, y = look.cy + (at.y - look.cy) * d;
-    const ux = (at.ux / wall) * k, uy = (at.uy / wall) * k, vx = (at.vx / wall) * k, vy = (at.vy / wall) * k;
-    const left = set.x + sheet.x - pivot.x, top = set.y + sheet.y - pivot.y;
-    ctx.save();
-    faceOutline(ctx, face, { x, y, ux: at.ux * d, uy: at.uy * d, vx: at.vx * d, vy: at.vy * d }, 1.5);
-    ctx.clip();
-    ctx.setTransform(
-      (dpr * ux) / sheet.px, (dpr * uy) / sheet.px, (dpr * vx) / sheet.px, (dpr * vy) / sheet.px,
-      dpr * (x + left * ux + top * vx), dpr * (y + left * uy + top * vy),
-    );
-    ctx.drawImage(sheet.canvas, 0, 0);
-    ctx.restore();
+    const plane = planeOf(l, face, d);
+    const left = (set.x + sheet.x - pivot.x) * k, top = (set.y + sheet.y - pivot.y) * k;
+    if (sheet.tex) {
+      if (gl) gl.draw(sheet.tex, { plane, size: wall * d, sides: sidesOf(face), box: [left, top, sheet.w * k, sheet.h * k], alpha, out: PAST_EDGE, end: (set.span * k) / wall });
+      return;
+    }
+    const { x, y, ux, uy, vx, vy } = pieceAt(l, plane, 0, 0);
+    const s = (dpr * k) / sheet.px;
+    // Paler past the edges of the volume, as the graphics card does it
+    for (const [part, rule] of l.open > 0.02 ? [[alpha, 'nonzero'], [alpha * lerp(1, PAST_EDGE, l.open), 'evenodd']] : [[alpha, '']]) {
+      ctx.save();
+      if (rule) {
+        outline(ctx, l, plane, face.poly, wall * d);
+        if (rule === 'evenodd') ctx.rect(-1e4, -1e4, 3e4, 3e4);
+        ctx.clip(rule);
+      }
+      ctx.globalAlpha = part;
+      ctx.setTransform(ux * s, uy * s, vx * s, vy * s, dpr * (x + left * ux + top * vx), dpr * (y + left * uy + top * vy));
+      ctx.drawImage(sheet.canvas, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function backgroundOf(gl, c) {
+    const key = `${c.solid}|${JSON.stringify(c.bg)}`;
+    if (!backgrounds.has(key)) {
+      const canvas = Object.assign(document.createElement('canvas'), { width: BG_PX, height: BG_PX });
+      const to = canvas.getContext('2d');
+      const corner = cornerDist(c.solid);
+      to.translate(BG_PX / 2, BG_PX / 2);
+      fillClaim(to, { ...c, x: 0, y: 0, r: 1 }, -1, { ox: 0, oy: 0, scale: BG_PX / 2 / corner, half: BG_PX });
+      if (backgrounds.size > 200) { for (const tex of backgrounds.values()) gl.drop(tex); backgrounds.clear(); }
+      backgrounds.set(key, gl.upload(canvas));
+    }
+    return backgrounds.get(key);
   }
 
   // Backgrounds of claimed spaces. Like a drawing they lie as deep as they reach out from the middle.
-  function paintClaims(ctx, look, face, at, list, dpr) {
-    const { k, wall, pivot } = look;
-    const near = (wall / k) * cornerDist(look.name);
-    const seen = list.filter((c) => c.bg && c.r * k > 1.5 && Math.hypot(c.x - pivot.x, c.y - pivot.y) < near + c.r * cornerDist(look.name));
+  function paintClaims(ctx, gl, l, face, list, alpha, dpr) {
+    const { k, wall, pivot } = l;
+    const corner = cornerDist(l.name);
+    const near = (wall / k) * lerp(1, 2, l.open) * corner;
+    const seen = list.filter((c) => c.bg && c.r * k > 1.5 && Math.hypot(c.x - pivot.x, c.y - pivot.y) < near + c.r * corner);
     if (seen.length > MAX_CLAIMS) { seen.sort((a, b) => b.r - a.r || Math.hypot(a.x - pivot.x, a.y - pivot.y) - Math.hypot(b.x - pivot.x, b.y - pivot.y)); seen.length = MAX_CLAIMS; }
     for (const c of seen) {
       const d = Math.min(1, ((c.r + reachOf(face, c.x - pivot.x, c.y - pivot.y)) * k) / wall);
+      const plane = planeOf(l, face, d);
+      if (gl) {
+        const x = (c.x - pivot.x) * k, y = (c.y - pivot.y) * k, r = c.r * k;
+        const tex = backgroundOf(gl, c);
+        if (tex) gl.draw(tex, { plane, size: wall * d, sides: sidesOf(face), box: [x - corner * r, y - corner * r, 2 * corner * r, 2 * corner * r], alpha, out: PAST_EDGE, end: 2.6, self: { x, y, r } });
+        continue;
+      }
+      const { x, y, ux, uy, vx, vy } = pieceAt(l, plane, 0, 0);
       ctx.save();
-      if (d === 1) { faceOutline(ctx, face, at, 0.5); ctx.clip(); } // the others end inside their copy of the wall anyway
-      ctx.setTransform(
-        (dpr * at.ux) / wall, (dpr * at.uy) / wall, (dpr * at.vx) / wall, (dpr * at.vy) / wall,
-        dpr * (look.cx + (at.x - look.cx) * d), dpr * (look.cy + (at.y - look.cy) * d),
-      );
+      ctx.globalAlpha = alpha;
+      ctx.setTransform(dpr * ux, dpr * uy, dpr * vx, dpr * vy, dpr * x, dpr * y);
       fillClaim(ctx, c, face.index, { ox: pivot.x, oy: pivot.y, scale: k, half: wall * 4 });
       ctx.restore();
     }
   }
 
-  // The canvas as it was on the screen a moment ago, on its wall
-  function paintCover(ctx, look, at, cover, dpr) {
-    const { k, wall, pivot } = look;
-    const s = k / cover.zoom / wall;
+  // The flat canvas itself on its wall, as it was a moment ago or as it will be: { canvas, x, y, zoom, vw, vh, alpha }.
+  // Only the closed volume shows it, and that is seen nearly straight on.
+  function paintInk(ctx, l, face, ink, strength, dpr) {
+    const { x, y, ux, uy, vx, vy } = pieceAt(l, planeOf(l, face), 0, 0);
+    const s = (l.k / ink.zoom) * dpr;
     ctx.save();
-    ctx.setTransform(dpr * at.ux * s, dpr * at.uy * s, dpr * at.vx * s, dpr * at.vy * s, dpr * at.x, dpr * at.y);
-    const x = (cover.x - pivot.x) * cover.zoom - cover.vw / 2, y = (cover.y - pivot.y) * cover.zoom - cover.vh / 2;
-    ctx.drawImage(cover.canvas, x, y, cover.vw, cover.vh);
+    ctx.globalAlpha = strength * ink.alpha;
+    ctx.setTransform(ux * s, uy * s, vx * s, vy * s, dpr * x, dpr * y);
+    ctx.drawImage(ink.canvas, (ink.x - l.pivot.x) * ink.zoom - ink.vw / 2, (ink.y - l.pivot.y) * ink.zoom - ink.vh / 2, ink.vw, ink.vh);
     ctx.restore();
   }
 
-  // Z-Axis lines run from the wall towards the middle, deeper the closer up they were drawn.
-  function paintLines(ctx, look, face, at, lines, strength) {
-    const { k, view, pivot } = look;
-    const px = k * FACE_UNIT;
-    const list = linesFrom(lines, face.index, view.z);
-    if (list.length === 0) return;
-    ctx.save(); // they may have been drawn beside this window
-    ctx.beginPath();
-    for (const [x, y] of silhouette(bodyOf(look.name).name, look.M)) ctx.lineTo(look.cx + x * look.wall, look.cy + y * look.wall);
-    ctx.closePath();
-    ctx.clip();
-    const s = px / look.wall;
-    const ux = at.ux * s, uy = at.uy * s, vx = at.vx * s, vy = at.vy * s;
-    const u = pivot.x / FACE_UNIT, v = pivot.y / FACE_UNIT;
-    dives.paint(ctx, list, face.index, {
-      x: at.x - u * ux - v * vx, y: at.y - u * uy - v * vy, ux, uy, vx, vy, dx: look.cx - at.x, dy: look.cy - at.y,
-    }, px, strength, isHidden, look.dark);
+  // Z-Axis lines run from the wall towards the middle of the open volume, deeper the closer up they were drawn. The more it
+  // closes, the more they lie where the flat faces show them (castDive in face-cast.js).
+  function paintLines(ctx, l, face, lines, facing, inkAlpha) {
+    const { k, view, pivot, open } = l;
+    const mine = lines.filter((line) => line.face === face.index && !isHidden(line));
+    if (mine.length === 0) return;
+    const inside = new Map(linesFrom(mine, face.index, view.z).map((line) => [line.id, line]));
+    const home = shiftOf(l, null).map((v, i) => v - l.mid[i]); // they belong to 0, 0
+    const square = smooth((1 - Math.abs(facing)) / 0.04); // looked at along the line there is nothing to see
+    const strength = lerp(1 - inkAlpha, strengthOf(facing, 1, false), open) * square;
+    if (strength < 0.01) return;
+    ctx.save();
+    for (const line of mine) {
+      const deep = inside.get(line.id);
+      const alpha = strength * (deep ? 1 : 1 - open);
+      if (alpha < 0.01) continue;
+      const pts = [];
+      for (let i = 0; i < line.count; i++) {
+        const t = line.count > 1 ? i / (line.count - 1) : 0;
+        const u = line.uv[i * 2] * FACE_UNIT, v = line.uv[i * 2 + 1] * FACE_UNIT;
+        const raw = 1 - (line.from + (line.to - line.from) * t);
+        const p = [0, 1, 2].map((j) => (face.c[j] * FACE_UNIT * raw + face.U[j] * u + face.V[j] * v + home[j]) * k);
+        const flat = [0, 3, 6].map((r) => l.M[r] * p[0] + l.M[r + 1] * p[1] + l.M[r + 2] * p[2]);
+        let at = flat;
+        if (open > 0 && deep) {
+          const wall = onPlane(planeOf(l, face, 1 - (deep.from + (deep.to - deep.from) * t)), (u - pivot.x) * k, (v - pivot.y) * k);
+          at = flat.map((n, j) => lerp(n, wall[j], open));
+        }
+        const [x, y, w] = toScreen(l, at);
+        if (w < 0.1) break;
+        pts.push({ x, y, p: 0.6 });
+      }
+      if (pts.length === 0) continue;
+      ctx.globalAlpha = 1;
+      drawStrokeToCtx(ctx, pts, { color: line.color, opacity: (line.opacity ?? 1) * alpha, width: Math.max(0.6 + 0.7 * open, line.width * FACE_UNIT * k) }, line.brush, line.seed);
+    }
     ctx.restore();
   }
 
   // Only while the volume is open: square in front of the person the canvas stays free of them.
-  function paintNumbers(ctx, look, faces, dpr) {
-    const size = Math.min(NUMBER, NUMBER_PX / look.wall);
-    for (const { face, at } of faces) {
-      const alpha = smooth((at.facing - 0.12) / 0.3) * look.open;
+  function paintNumbers(ctx, l, faces, dpr) {
+    const size = Math.min(NUMBER, NUMBER_PX / l.wall);
+    for (const { face, plane, facing } of faces) {
+      const alpha = smooth((facing - 0.12) / 0.3) * l.open;
       if (alpha < 0.02) continue;
+      const { u, v } = cornerSpot(face, size * 0.75);
+      if (toScreen(l, onPlane(plane, u * l.wall, v * l.wall))[2] < 0.1) continue; // behind the eye
+      const at = pieceAt(l, plane, u * l.wall, v * l.wall);
+      for (const key of ['ux', 'uy', 'vx', 'vy']) at[key] *= l.wall;
       ctx.globalAlpha = alpha * 0.85;
-      paintFaceNumber(ctx, at, faceNumber(look.name, face.index), {
-        ...cornerSpot(face, size * 0.75), size, dpr,
-        color: look.dark ? '#e0e7ff' : '#27408b', halo: look.dark ? 'rgba(6, 8, 20, 0.7)' : 'rgba(255, 255, 255, 0.8)',
+      paintFaceNumber(ctx, at, faceNumber(l.name, face.index), {
+        size, dpr, color: l.dark ? '#e0e7ff' : '#27408b', halo: l.dark ? 'rgba(6, 8, 20, 0.7)' : 'rgba(255, 255, 255, 0.8)',
       });
     }
     ctx.globalAlpha = 1;
   }
 
   return {
-    // `sets(face)` -> [{ set, alpha }] pictures of a face; `inside` = { marks(ctx), over(ctx) }
-    paint(ctx, look, { dpr, now, sets, cover = null, inside = null, lit = -1 }) {
-      const { name, M, wall, cx, cy, open, dark } = look;
-      const shape = getShape(name);
+    // `sets(face)` -> [{ set, alpha }] pictures of a face; `inks(face)` -> the flat canvas on it; `inside` = { marks(ctx), over(ctx) }
+    paint(ctx, l, { dpr, now, vw, vh, sets, inks = () => [], inside = null, lit = -1, scale = dpr }) {
+      const { name, open, dark, wall } = l;
       const flat = name === 'flat';
-      const faces = shape.faces.map((face) => { const at = projectFace(face, M, wall, cx, cy, flat); return { face, at }; });
-      faces.sort((a, b) => a.at.facing - b.at.facing);
-      const front = faces[faces.length - 1].at.facing;
-      const frame = Math.max(open, smooth((1 - (flat ? Math.abs(front) : front)) / 0.12) * 0.55); // edges show while it turns
+      const faces = getShape(name).faces.map((face) => ({ face, plane: planeOf(l, face), facing: flat ? Math.max(1e-6, Math.abs(facingOf(l, face))) : facingOf(l, face) }));
+      faces.sort((a, b) => a.facing - b.facing);
+      const front = faces[faces.length - 1].facing;
+      const frame = Math.max(open, smooth((1 - front) / 0.12) * 0.55); // edges show while it turns
       const edge = dark ? '165, 192, 255' : '79, 114, 214';
       const lines = dives.lines(name);
       const claimed = claims ? claims.on(name) : [];
+      const gl = painter();
       let more = false;
 
-      const paintFace = ({ face, at }) => {
-        const { facing } = at;
+      const paintWalls = (some, near) => {
+        if (some.length === 0) return;
         if (frame > 0.01) {
-          faceOutline(ctx, face, at);
-          const near = facing > 0;
-          const tint = (near ? 0.035 : 0.05 + 0.07 * (1 - Math.abs(facing))) * frame;
-          ctx.fillStyle = face.index === lit ? `rgba(56, 189, 248, ${(0.14 * frame).toFixed(3)})` : dark ? `rgba(203, 217, 255, ${tint.toFixed(3)})` : `rgba(66, 84, 150, ${tint.toFixed(3)})`;
-          ctx.fill();
-          ctx.lineWidth = near ? 1.3 : 1;
-          ctx.strokeStyle = `rgba(${edge}, ${((near ? 0.8 : 0.42) * frame).toFixed(3)})`;
-          ctx.stroke();
+          for (const { face, plane, facing } of some) {
+            outline(ctx, l, plane, face.poly, wall);
+            const tint = (near ? 0.03 : 0.06 + 0.07 * (1 - Math.abs(facing))) * frame;
+            ctx.fillStyle = face.index === lit ? `rgba(56, 189, 248, ${(0.14 * frame).toFixed(3)})` : dark ? `rgba(203, 217, 255, ${tint.toFixed(3)})` : `rgba(66, 84, 150, ${tint.toFixed(3)})`;
+            ctx.fill();
+          }
         }
-        const strength = strengthOf(facing, open, flat);
-        if (strength < 0.01) return;
-        if (claimed.length > 0) { // the near walls of an open volume must not hide what is inside
-          ctx.globalAlpha = strength * (facing > 0 ? 1 - 0.72 * open : 1);
-          paintClaims(ctx, look, face, at, claimed, dpr);
-          ctx.globalAlpha = 1;
-        }
-        if (cover && cover.face === face.index) { ctx.globalAlpha = strength * cover.alpha; paintCover(ctx, look, at, cover, dpr); ctx.globalAlpha = 1; } else {
+        if (gl) gl.begin(l, vw, vh, scale);
+        ctx.save();
+        for (const { face, facing } of some) {
+          const strength = strengthOf(facing, open, flat);
+          if (strength < 0.01) continue;
+          const covers = inks(face.index);
+          if (claimed.length > 0) paintClaims(ctx, gl, l, face, claimed, strength * (near ? 1 - 0.72 * open : 1), dpr); // must not hide what is inside
+          if (covers.some((ink) => ink.alpha > 0.995)) continue;
           for (const { set, alpha } of sets(face.index)) {
             const age = set.since ? Math.min(1, (now - set.since) / 140) : 1;
             if (age < 1) more = true;
-            if (alpha * age < 0.01) continue;
             for (const sheet of set.sheets) {
-              if (!sheet.canvas) continue;
-              ctx.globalAlpha = strength * alpha * age;
-              paintSheet(ctx, look, face, at, set, sheet, dpr);
+              if (!sheet.canvas && !sheet.tex) continue;
+              const a = strength * alpha * age * (near ? nearStrength(sheet.z, l) : 1);
+              if (a > 0.01) paintSheet(ctx, gl, l, face, set, sheet, a, dpr);
             }
           }
-          ctx.globalAlpha = 1;
         }
-        if (lines.length > 0 && Math.abs(facing) < 0.9999) paintLines(ctx, look, face, at, lines, strength);
+        ctx.restore();
+        if (gl) gl.end(ctx, vw, vh);
+        for (const { face, plane, facing } of some) {
+          const strength = strengthOf(facing, open, flat);
+          let ink = 0;
+          for (const cover of inks(face.index)) { ink = Math.max(ink, cover.alpha); if (strength > 0.01) paintInk(ctx, l, face, cover, strength, dpr); }
+          if (frame > 0.01) {
+            outline(ctx, l, plane, face.poly, wall);
+            ctx.lineWidth = near ? 1.4 : 1.2;
+            ctx.strokeStyle = `rgba(${edge}, ${((near ? 0.62 : 0.72) * frame).toFixed(3)})`;
+            ctx.stroke();
+          }
+          if (lines.length > 0) paintLines(ctx, l, face, lines, facing, ink);
+        }
       };
 
-      for (const f of faces) if (f.at.facing <= 0) paintFace(f);
+      paintWalls(faces.filter((f) => f.facing <= 0), false);
       if (open > 0.02) {
-        ctx.globalAlpha = open * (dark ? 0.32 : 0.26);
-        paintLevel(ctx, name, M, wall, cx, cy, 0.5, dark ? '#c4b5fd' : '#7c5cd6', 1);
-        if (flat) paintLevel(ctx, name, M, wall, cx, cy, 1, `rgb(${edge})`, 1);
+        INSIDE.forEach((size, i) => {
+          ctx.globalAlpha = open * (dark ? 0.36 : 0.3) * (1 - i * 0.22);
+          paintLevel(ctx, l, size, dark ? '#c4b5fd' : '#7c5cd6', 1);
+        });
+        if (flat) paintLevel(ctx, l, 1, `rgb(${edge})`, 1);
         ctx.globalAlpha = 1;
       }
-      for (const f of faces) if (f.at.facing > 0) paintFace(f);
-      if (!flat) paintNumbers(ctx, look, faces, dpr);
+      paintWalls(faces.filter((f) => f.facing > 0), true);
+      if (!flat) paintNumbers(ctx, l, faces, dpr);
       if (inside && inside.marks) inside.marks(ctx); // after the walls, or a painted wall would hide them from some sides
       if (inside && inside.over) inside.over(ctx);
       return more;
     },
     // The wall under a point of the screen that faces the person, or -1
-    faceAt({ name, M, wall, cx, cy }, sx, sy) {
-      for (const face of getShape(name).faces) {
-        const at = projectFace(face, M, wall, cx, cy, false);
-        if (at.facing > 0.02 && pointInPoly(...onFace(at, sx, sy), face.poly)) return face.index;
+    faceAt(l, sx, sy) {
+      let best = -1;
+      let most = 0.02;
+      for (const face of getShape(l.name).faces) {
+        const facing = facingOf(l, face);
+        if (facing <= most) continue;
+        const spot = underSpot(l, planeOf(l, face), sx, sy);
+        if (spot && pointInPoly(spot[0] / l.wall, spot[1] / l.wall, face.poly)) { best = face.index; most = facing; }
       }
-      return -1;
+      return best;
     },
-    paintLevel,
+    forget() { backgrounds.clear(); }, // the graphics card has lost them
   };
 }

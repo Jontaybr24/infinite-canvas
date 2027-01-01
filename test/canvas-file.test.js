@@ -208,3 +208,14 @@ test('file names are plain', () => {
   assert.equal(canvasFileName({ id: 4, title: '../../"x"\r\nSet-Cookie: a' }), 'canvas-4-x-set-cookie-a.canvas.gz');
   assert.equal(canvasFileName({ id: 4, title: '絵' }), 'canvas-4.canvas.gz');
 });
+
+test('a 3D mark far out that belongs to 0, 0 still belongs there after an import', async () => {
+  await site(async (s) => {
+    const { canvas } = startCanvas(s.app().dbCtx, { title: 'Far' }, Date.now(), s.app().config);
+    s.draw(canvas.id, 'ann', line(3000, 0, { face: 'cube-space', view: { ...VIEW, a: [0, 0] } }));
+    const file = Buffer.from(await (await s.get(`/master/api/canvases/${canvas.id}/export`)).arrayBuffer());
+    assert.equal((await s.send(file)).status, 201);
+    const rows = s.app().dbCtx.db.prepare('SELECT ax, ay FROM strokes_space').all().map((r) => [r.ax, r.ay]);
+    assert.deepEqual(rows, [[0, 0], [0, 0]]);
+  });
+});

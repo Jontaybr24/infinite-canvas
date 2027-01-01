@@ -156,7 +156,6 @@ function mergeSeedBoxes(seeds, tight = false) {
 }
 
 export function createSafetyManager(dbCtx) {
-  const rowChunkStmts = new Map();
   const rowCache = new Map(); // strokeId -> { row, rec } LRU to avoid re-decoding crowded neighbors
   const MAX_ROW_CACHE = 4000;
   const cacheStore = createStrokeStore();
@@ -198,27 +197,11 @@ export function createSafetyManager(dbCtx) {
         missing.push(ids[i]);
       }
     }
-    for (let off = 0; off < missing.length; off += 200) {
-      const slice = missing.slice(off, off + 200);
-      let stmt = rowChunkStmts.get(slice.length);
-      if (!stmt) {
-        const ph = new Array(slice.length).fill('?').join(',');
-        stmt = dbCtx.db.prepare(`
-          SELECT s.id, s.brush, s.color, s.opacity, s.width, s.seed,
-                 s.ox, s.oy, s.q, s.pts, s.created_at,
-                 s.flag, s.flag_reason, s.flag_score, s.flag_override, s.session_id, s.painter_key,
-                 rt.minx, rt.maxx, rt.miny, rt.maxy
-          FROM strokes s
-          JOIN strokes_rt rt ON rt.id = s.id
-          WHERE s.id IN (${ph}) AND s.removed_at IS NULL
-        `);
-        rowChunkStmts.set(slice.length, stmt);
-      }
-      const rows = stmt.all(...slice);
-      for (let i = 0; i < rows.length; i++) {
-        cacheRowEntry(rows[i]);
-        out.push(rows[i]);
-      }
+    for (const r of dbCtx.marks.byIds(missing)) {
+      if (r.removed_at != null) continue;
+      const row = { ...r };
+      cacheRowEntry(row);
+      out.push(row);
     }
     return out;
   }

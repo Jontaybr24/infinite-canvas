@@ -44,11 +44,10 @@ export function canvasFileName(canvas) {
 
 export async function* exportCanvas(dbCtx, root) {
   const { db, stmts } = dbCtx;
-  const read = db.prepare(`
-    SELECT s.id, COALESCE(s.painter_key, s.session_id) || char(10) || COALESCE(s.author_name, '') AS artist, s.brush, s.color, s.opacity, s.width, s.seed,
-           s.ox, s.oy, s.q, s.pts, s.created_at, s.flag, s.flag_reason, s.flag_score, s.flag_override,
-           (SELECT dive FROM strokes_dive WHERE id = s.id) AS dive
-    FROM strokes s WHERE s.canvas_id = ? AND s.id > ? AND s.removed_at IS NULL ORDER BY s.id LIMIT ${READ_STEP}`);
+  const diveOf = db.prepare('SELECT dive FROM strokes_dive WHERE id = ?');
+  const read = (sheetId, last) => dbCtx.marks.chunk(sheetId, last, READ_STEP).map((r) => ({
+    ...r, artist: `${r.painter_key ?? r.session_id}\n${r.author_name ?? ''}`, dive: diveOf.get(r.id)?.dive,
+  }));
   const artists = new Map();
   let total = 0;
   yield line({
@@ -58,14 +57,14 @@ export async function* exportCanvas(dbCtx, root) {
   for (const sheet of [root, ...stmts.listChildSheets.all(root.id)]) {
     yield line({ sheet: sheet.face });
     for (let last = 0; ;) {
-      const rows = attachViews(dbCtx, read.all(sheet.id, last), sheet.face);
+      const rows = attachViews(dbCtx, read(sheet.id, last), sheet.face);
       let text = '';
       for (const r of rows) {
         if (!artists.has(r.artist)) artists.set(r.artist, artists.size + 1);
         text += line({
           id: r.id, a: artists.get(r.artist), brush: r.brush, color: r.color, opacity: r.opacity, width: r.width, seed: r.seed,
           ox: r.ox, oy: r.oy, q: r.q, pts: Buffer.from(r.pts).toString('base64'), t: r.created_at,
-          view: r.view, dive: r.dive ?? undefined, flag: r.flag ?? undefined, reason: r.flag_reason ?? undefined,
+          view: r.view && { ...r.view, a: r.view.a ?? [0, 0] }, dive: r.dive ?? undefined, flag: r.flag ?? undefined, reason: r.flag_reason ?? undefined,
           score: r.flag_score ?? undefined, override: r.flag_override ?? undefined,
         });
       }
@@ -146,7 +145,7 @@ function readHead(text, limits) {
 }
 
 function readAnchor(a) {
-  if (a === undefined) return null; // from an older version, or 0, 0
+  if (a === undefined) return null; // from an older version
   if (!Array.isArray(a) || a.length !== 2 || !a.every((v) => Number.isFinite(v) && Math.abs(v) <= 2 ** 40)) throw bad('Invalid place');
   return a;
 }
@@ -179,6 +178,7 @@ export function createCanvasImporter(dbCtx, limits) {
     const step = `(SELECT id FROM strokes WHERE canvas_id = ? ORDER BY id LIMIT ${READ_STEP})`;
     const sheets = [...stmts.listChildSheets.all(rootId).map((s) => s.id), rootId];
     for (const id of sheets) {
+      db.prepare('DELETE FROM mark_blocks WHERE canvas_id = ?').run(id);
       const parts = ['strokes_rt', 'strokes_space_rt', 'strokes_space', 'strokes_dive', 'strokes']
         .map((table) => db.prepare(`DELETE FROM ${table} WHERE id IN ${step}`));
       while (dbCtx.tx(() => parts.map((p) => p.run(id).changes).at(-1)) > 0) yield;

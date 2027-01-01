@@ -21,7 +21,7 @@ async function apiJson(url, method = 'GET', body) {
 }
 
 export function createAccountHud(navEl, opts = {}) {
-  if (!navEl) return { getUser: () => null, updateContrast() {} };
+  if (!navEl) return { isSignedIn: () => false, updateContrast() {} };
   let user = null;
   let staff = null; // { name, home } for a moderator or the owner
   let bookmarks = [];
@@ -164,7 +164,7 @@ export function createAccountHud(navEl, opts = {}) {
       bookmarks = [];
       close();
       syncBtn();
-      if (opts.onUserChange) opts.onUserChange(null);
+      if (opts.onUserChange) opts.onUserChange(staff);
     });
     head.append(who, outBtn);
 
@@ -340,7 +340,7 @@ export function createAccountHud(navEl, opts = {}) {
       staff = r.data.staff || null;
       syncBtn();
       renderPop();
-      if (opts.onUserChange) opts.onUserChange(user);
+      if (opts.onUserChange) opts.onUserChange(user || staff);
       if (user) loadBookmarks();
     }
   }
@@ -350,7 +350,7 @@ export function createAccountHud(navEl, opts = {}) {
   init();
 
   return {
-    getUser: () => user,
+    isSignedIn: () => Boolean(user || staff), // with any account
     updateContrast(dark) {
       isDark = Boolean(dark);
       btn.classList.toggle('on-dark', isDark);
