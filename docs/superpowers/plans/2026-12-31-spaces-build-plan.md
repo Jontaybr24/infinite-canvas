@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- AGENTS.md applies: `dev` only, never push, tests pass before each commit, version bump, STATUS.md, What's New, `CACHE_NAME`.
+- AGENTS.md applies: `dev` only, never push to `main`, tests pass before each commit, version bump, STATUS.md, What's New, `CACHE_NAME`.
 - `dev` is ready for release at all times. Unfinished work lives in a worktree on a `wip/` branch.
 - Database changes are tried on a copy first; the server makes a backup itself before it changes the live file.
 - Files stay at about 300 lines. Text on the page: American, short, plain.

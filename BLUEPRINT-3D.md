@@ -256,7 +256,7 @@ The migration runs once, in one transaction, and sets totals from the current va
 5. **Everything else**: gallery, time bar, moderators, flagged panel, Safe Mode checks over a full turn.
 6. **Polish**: section 10 measurements, phone at 360 px, real screenshots looked at by eye, `BLUEPRINT.md`, `README` and `docs/STATUS.md` brought up to date.
 
-Work on `dev`, never push, files under about 300 lines, no npm packages, and never touch `data/` apart from the migration's own backup.
+Work on `dev`, never push to `main`, files under about 300 lines, no npm packages, and never touch `data/` apart from the migration's own backup.
 Try the migration on a copy of the database first. Do not open the live database with half-finished code.
 
 ## 3D brush (added in v0.1.4.0)
