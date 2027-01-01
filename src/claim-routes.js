@@ -55,7 +55,10 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
         const num = (k) => Math.round(Number(url.searchParams.get(k)));
         const place = cleanPlace({ solid: url.searchParams.get('solid'), x: num('x'), y: num('y'), r: num('r') });
         if (!place) return answer(400, { error: 'Invalid place' });
-        if (m[2] === 'check') return answer(200, claims.check(root.id, place, who));
+        if (m[2] === 'check') {
+          await claims.prepare(root.id, place);
+          return answer(200, claims.check(root.id, place, who));
+        }
         if (searching >= 2) return answer(429, { error: 'Too fast', retryAfter: 1 });
         searching++;
         try {
@@ -68,6 +71,7 @@ export function createClaimHandler({ dbCtx, config, auth, events, nowFn }) {
       const place = cleanPlace(body);
       const bg = cleanBackground(body?.bg ?? null);
       if (!place || bg === undefined) return answer(400, { error: `Invalid place. Sizes are ${CLAIM_SIZES.join(', ')}.` });
+      await claims.prepare(root.id, place);
       const now = getRootCanvasById(dbCtx, root.id);
       if (!now || now.state !== 'open') return answer(409, { error: 'Canvas is closed', reason: 'closed' });
       const out = claims.create(root, place, bg, who, nowFn());

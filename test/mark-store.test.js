@@ -49,6 +49,22 @@ test('sealed marks are read like all others, in the same order', () => {
   }
 });
 
+test('looking for what is near finds the same marks, and a mark that is no block\'s opens none', () => {
+  const { ctx, sheets, marks, ids, seal } = site();
+  const box = { minx: 100, maxx: 420, miny: -1, maxy: 1 };
+  const all = ids(marks.inBox(sheets[0], box)).sort((a, b) => a - b);
+  seal(0, T0 + 30_000);
+  seal(0, T0 + 50_000);
+  assert.equal([...marks.warm(sheets[0], box)].length, 2);
+  assert.equal([...marks.warm(sheets[0], box)].length, 0);
+  assert.deepEqual(ids(marks.near(sheets[0], box)).sort((a, b) => a - b), all);
+  marks.forget();
+  const between = ids(marks.each(sheets[1]))[3]; // its id lies between those of a block
+  marks.forget();
+  assert.equal(ctx.tx(() => marks.takeOut([between])), 0);
+  assert.equal([...marks.warm(sheets[0], box)].length, 2); // none was read for it
+});
+
 test('marks can be asked for by person and by time', () => {
   const { ctx, sheets, marks, ids, seal } = site();
   const mine = ids(ctx.db.prepare("SELECT id FROM strokes WHERE session_id = '2' AND canvas_id = ?").all(sheets[0]));

@@ -71,7 +71,8 @@ export function markQueries(db, stmts) {
       return [...seen].map((pk) => ({ pk }));
     } },
     loadWindowStatsRows: { all: (from) => [...stmts.loadWindowStatsRows.all(from),
-      ...[...marks.packed({ from })].map((r) => ({ pk: painterOf(r), ink: r.ink, created_at: r.created_at }))] },
+      ...marks.blocks({ from }).flatMap((b) => [...marks.spread(b)]
+        .filter(([, , , , at]) => at >= from).map(([, pk, , ink, at]) => ({ pk, ink, created_at: at })))] },
     countStrokesSince: { get(from) {
       let { cnt } = stmts.countStrokesSince.get(from);
       const late = (r) => r.created_at >= from;

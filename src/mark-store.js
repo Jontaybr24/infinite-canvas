@@ -1,11 +1,11 @@
 // Old marks live in blocks (mark-block.js), all others as rows of `strokes`: new, removed, hidden, 3D and
 // reported ones. Whoever reads marks asks here and gets both; whoever changes one calls takeOut first.
 
+import { createBlockCache } from './block-cache.js';
 import { canPack, packMarks, unpackMarks } from './mark-block.js';
 
 export const BLOCK_MARKS = 512;
 const LINE_BYTES = 160; // a line of mark_blocks and its indexes, without its texts
-const BLOCKS_IN_MEMORY = 24; // about 12 MB of unpacked marks
 
 export const BLOCKS_SQL = `
 CREATE TABLE IF NOT EXISTS mark_blocks (
@@ -59,7 +59,8 @@ export function marksOf(db) {
 }
 
 function createStore(db) {
-  const unpacked = new Map(); // block id -> rows, least recently used first
+  const cache = createBlockCache(db);
+  const { open } = cache;
   const known = new Map();
   const sql = (text) => { // each statement is prepared when it is first needed
     let s = known.get(text);
@@ -68,22 +69,13 @@ function createStore(db) {
   };
   const HOT = 'SELECT s.*, rt.minx, rt.maxx, rt.miny, rt.maxy FROM strokes s JOIN strokes_rt rt ON rt.id = s.id';
 
-  // All marks of a block, also those taken out; the same objects for everyone, so nobody may change them
-  function open(meta) {
-    let rows = unpacked.get(meta.id);
-    if (rows) unpacked.delete(meta.id);
-    else {
-      rows = unpackMarks(sql('SELECT data FROM mark_blocks WHERE id = ?').get(meta.id).data);
-      for (const r of rows) r.canvas_id = meta.canvas_id;
-    }
-    unpacked.set(meta.id, rows);
-    if (unpacked.size > BLOCKS_IN_MEMORY) unpacked.delete(unpacked.keys().next().value);
-    return rows;
-  }
-
   function* inside(meta) {
     const rows = open(meta);
     for (let i = 0; i < rows.length; i++) if (!isGone(meta.gone, i)) yield rows[i];
+  }
+
+  function* insideBox(meta, box) {
+    for (const i of cache.touching(meta, box)) if (!isGone(meta.gone, i)) yield open(meta)[i];
   }
 
   // Blocks that may hold one of the ids (rising numbers), each with the marks found: [{ meta, found: [place] }]
@@ -92,10 +84,8 @@ function createStore(db) {
     if (ids.length === 0) return out;
     const metas = sql(`SELECT ${META} FROM mark_blocks WHERE last_id >= ? AND first_id <= ?`).all(ids[0], ids[ids.length - 1]);
     for (const meta of metas) {
-      const wanted = new Set(ids.filter((id) => id >= meta.first_id && id <= meta.last_id));
-      if (wanted.size === 0) continue;
-      const found = [];
-      open(meta).forEach((r, i) => { if (wanted.has(r.id) && !isGone(meta.gone, i)) found.push(i); });
+      const found = ids.filter((id) => id >= meta.first_id && id <= meta.last_id)
+        .map((id) => cache.placeOf(meta, id)).filter((i) => i >= 0 && !isGone(meta.gone, i));
       if (found.length > 0) out.push({ meta, found });
     }
     return out;
@@ -139,13 +129,27 @@ function createStore(db) {
         rows.length = limit;
         if (meta.last_id < rows[limit - 1].id) break;
       }
-      for (const r of inside(meta)) {
-        if (r.maxx >= box.minx && r.minx <= box.maxx && r.maxy >= box.miny && r.miny <= box.maxy && r.q >= qMin && r.q <= maxQ) rows.push(r);
-      }
+      for (const r of insideBox(meta, box)) if (r.q >= qMin && r.q <= maxQ) rows.push(r);
     }
     rows.sort((a, b) => b.id - a.id);
     if (rows.length > limit) rows.length = limit;
     return rows;
+  }
+
+  const metasIn = (canvasId, box) => sql(`SELECT ${META} FROM mark_blocks
+    WHERE canvas_id = ? AND maxx >= ? AND minx <= ? AND maxy >= ? AND miny <= ? ORDER BY last_id DESC`)
+    .all(canvasId, box.minx, box.maxx, box.miny, box.maxy);
+
+  // The same marks one by one and in no order, for those who often stop at the first
+  function* near(canvasId, box) {
+    yield* sql(`${HOT} WHERE rt.canvas_id = ? AND rt.maxx >= ? AND rt.minx <= ? AND rt.maxy >= ? AND rt.miny <= ? AND s.removed_at IS NULL`)
+      .iterate(canvasId, box.minx, box.maxx, box.miny, box.maxy);
+    for (const meta of metasIn(canvasId, box)) yield* insideBox(meta, box);
+  }
+
+  // Reads the blocks at a place that are not known yet, one per step, so that `near` is quick afterwards
+  function* warm(canvasId, box) {
+    for (const meta of metasIn(canvasId, box)) if (!cache.knows(meta)) { open(meta); yield; }
   }
 
   // The next marks of a sheet by id, at least one and about `limit`; an empty list is the end. With removed ones.
@@ -211,7 +215,8 @@ function createStore(db) {
   // Makes marks ordinary rows again, with their old ids. For a transaction that is about to change them.
   function takeOut(ids) {
     let moved = 0;
-    for (const { meta, found } of find(rising(ids))) {
+    const isRow = (id) => sql('SELECT 1 FROM strokes WHERE id = ?').get(id) !== undefined;
+    for (const { meta, found } of find(rising(ids).filter((id) => !isRow(id)))) {
       const rows = open(meta);
       const gone = Buffer.alloc((rows.length + 7) >> 3);
       if (meta.gone) gone.set(meta.gone);
@@ -289,5 +294,13 @@ function createStore(db) {
   const sums = (meta, exact = false, keep = () => true) => (meta.gone === null && !exact
     ? JSON.parse(meta.sums) : sumsOf([...inside(meta)].filter(keep)));
 
-  return { byIds, inBox, after, each, chunk, blocks, packed, sums, inside, newestOf, takeOut, ripe, put, seal, forget: () => unpacked.clear() };
+  // One line per mark for the statistics, without unpacking: [brush, painter, session, ink, time]. The time is
+  // a guess between the first and the last mark of the same hand in the block.
+  function* spread(meta) {
+    for (const [brush, painter, session, n, ink, first, last] of sums(meta)) {
+      for (let k = 0; k < n; k++) yield [brush, painter, session, ink / n, n > 1 ? first + (last - first) * (k / (n - 1)) : first];
+    }
+  }
+
+  return { byIds, inBox, near, warm, after, each, chunk, blocks, packed, sums, spread, inside, newestOf, takeOut, ripe, put, seal, forget: cache.clear };
 }

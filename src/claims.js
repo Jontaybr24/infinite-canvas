@@ -44,7 +44,8 @@ function createClaims(dbCtx) {
     person: db.prepare('SELECT id FROM people WHERE name = ?'),
   };
 
-  const marksIn = (box, ids) => JSON.parse(ids).flatMap((id) => dbCtx.marks.inBox(id, box));
+  function* marksIn(box, ids) { for (const id of JSON.parse(ids)) yield* dbCtx.marks.near(id, box); }
+  function* unread(box, ids) { for (const id of JSON.parse(ids)) yield* dbCtx.marks.warm(id, box); }
 
   const cache = new Map(); // root id -> claims
   function list(rootId) {
@@ -99,6 +100,14 @@ function createClaims(dbCtx) {
     return (row) => (userId != null && row.user_id === userId) || same(painter, row.painter_key) || same(session, row.session_id);
   }
 
+  // To be awaited before `check` and `create`: reads the old marks there without holding up everybody else
+  async function prepare(rootId, place) {
+    let since = performance.now();
+    for (const _ of unread(claimBox(place), sheetsOf(rootId, place.solid).ids)) {
+      if (performance.now() - since > SLICE_MS) { await pause(); since = performance.now(); }
+    }
+  }
+
   // Can `who` have this place? Says which drawings are in the way, on which faces.
   function check(rootId, place, who) {
     if (reachesCenter(place)) return { ok: false, reason: 'center', marks: [], faces: [], space: false };
@@ -149,19 +158,24 @@ function createClaims(dbCtx) {
     const lines = new Map(); // decoded lines that are larger than the place
     const points = new Map(); // and 3D marks
     const blocks = []; // boxes of the last lines that were in the way: mostly they are in the way of the next place too
-    const isFree = (place) => {
-      if (reachesCenter(place) || list(rootId).some((c) => claimsOverlap(c, place))) return false;
+    const long = []; // and the larger ones of them
+    const remember = (all, one) => { if (all.push(one) > 200) all.shift(); return false; };
+    const crosses = (line, b) => lineTouches(line.points, line.pad, [[b.minx, b.miny], [b.maxx, b.miny], [b.maxx, b.maxy], [b.minx, b.maxy]]);
+    const isBlocked = (place) => {
       const box = claimBox(place);
-      if (blocks.some((b) => boxesMeet(b, box))) return false;
+      return list(rootId).some((c) => claimsOverlap(c, place)) || blocks.some((b) => boxesMeet(b, box))
+        || long.some((line) => boxesMeet(line.box, box) && crosses(line, box));
+    };
+    const isFree = (place) => {
+      const box = claimBox(place);
       for (const row of marksIn(box, ids)) {
         if (isOwn(row)) continue;
         if (Math.max(row.maxx - row.minx, row.maxy - row.miny) <= r) {
-          if (blocks.push(row) > 200) blocks.shift();
-          return false;
+          return remember(blocks, { minx: row.minx, maxx: row.maxx, miny: row.miny, maxy: row.maxy });
         }
         if (!lines.has(row.id)) lines.set(row.id, lineOf(row));
         const line = lines.get(row.id);
-        if (lineTouches(line.points, line.pad, [[box.minx, box.miny], [box.maxx, box.miny], [box.maxx, box.maxy], [box.minx, box.maxy]])) return false;
+        if (crosses(line, box)) return remember(long, line);
       }
       if (space === null) return true;
       return marksInBody(dbCtx, space, place, (row) => !isOwn(row), points).next().done;
@@ -173,7 +187,15 @@ function createClaims(dbCtx) {
       for (let i = 0; i < around; i++) {
         const a = (i / around) * 2 * Math.PI;
         const place = { solid, r, x: snap(start.x + Math.cos(a) * dist), y: snap(start.y + Math.sin(a) * dist) };
-        if (Math.max(Math.abs(place.x), Math.abs(place.y)) <= FAR && isFree(place)) return place;
+        if (Math.max(Math.abs(place.x), Math.abs(place.y)) > FAR) continue;
+        if (!reachesCenter(place) && !isBlocked(place)) {
+          if (!unread(claimBox(place), ids).next().done) {
+            worked += performance.now() - since;
+            await prepare(rootId, place);
+            since = performance.now();
+          }
+          if (isFree(place)) return place;
+        }
         if (performance.now() - since > SLICE_MS) {
           worked += performance.now() - since;
           if (worked > SEARCH_MS || performance.now() - began > SEARCH_WAIT_MS) return null;
@@ -246,7 +268,7 @@ function createClaims(dbCtx) {
   }
 
   return {
-    list, byId, isMember, check, findFree, create, release, setBackground, addGuest, removeGuest, publicClaim, forget,
+    list, byId, isMember, prepare, check, findFree, create, release, setBackground, addGuest, removeGuest, publicClaim, forget,
     touchedBy,
     // The claims a saved stroke touches
     touchedByRow(rootId, face, row) {
