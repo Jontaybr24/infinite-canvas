@@ -271,7 +271,7 @@ export const REPORT_SQL = Object.freeze({
 const PERSON = '(SELECT CAST(id AS TEXT) FROM people WHERE name = ?)';
 
 // Copies the database before its shape changes; without a good copy nothing is changed.
-function backupBefore(db, dbPath, label, what) {
+export function backupBefore(db, dbPath, label, what) {
   const backupDir = path.join(path.dirname(dbPath), 'backups');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = path.join(backupDir, `${label}-${stamp}-${path.basename(dbPath)}`);

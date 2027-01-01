@@ -14,6 +14,7 @@ const SAVE_STEP = 400;
 if (!isMainThread && workerData && workerData.safetyScan) {
   const db = new DatabaseSync(workerData.dbPath, { readOnly: true });
   const marks = marksOf(db);
+  db.exec('BEGIN'); // marks that are being packed meanwhile are seen once
   function* load(canvasId) {
     for (const r of marks.each(canvasId)) if (r.removed_at == null) yield { ...r };
   }
@@ -29,6 +30,7 @@ if (!isMainThread && workerData && workerData.safetyScan) {
     const flags = Array.from(map, ([id, v]) => [id, v.flag, v.reason, v.score]);
     parentPort.postMessage({ canvasId, maxId, flags, readAt });
   }
+  db.exec('COMMIT');
   db.close();
   parentPort.postMessage({ done: true });
 }

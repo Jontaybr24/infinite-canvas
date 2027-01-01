@@ -221,18 +221,22 @@ function createStore(db) {
     return count;
   }
 
-  // Packs the oldest plain marks of a sheet from before `before` into one block; for a transaction.
-  // Does nothing for fewer than `least`. Returns how many it packed.
-  function seal(canvasId, before, least = BLOCK_MARKS) {
-    const found = sql(`${HOT} WHERE s.canvas_id = ? AND s.created_at < ? AND s.removed_at IS NULL
-      AND s.flag IS NULL AND s.flag_override IS NULL
-      AND NOT EXISTS (SELECT 1 FROM strokes_space WHERE id = s.id) AND NOT EXISTS (SELECT 1 FROM strokes_dive WHERE id = s.id)
-      AND NOT EXISTS (SELECT 1 FROM drawing_report_marks WHERE stroke_id = s.id)
-      ORDER BY s.id LIMIT ${BLOCK_MARKS}`).all(canvasId, before);
-    if (found.length === 0 || found.length < least) return 0;
-    const rows = found.filter(canPack); // a mark that cannot be read stays what it is
-    if (rows.length === 0) return 0;
-    const data = packMarks(rows);
+  const PLAIN = `s.removed_at IS NULL AND s.flag IS NULL AND s.flag_override IS NULL
+    AND NOT EXISTS (SELECT 1 FROM strokes_space WHERE id = s.id) AND NOT EXISTS (SELECT 1 FROM strokes_dive WHERE id = s.id)
+    AND NOT EXISTS (SELECT 1 FROM drawing_report_marks WHERE stroke_id = s.id)`;
+
+  // The oldest plain marks of a sheet from before `before`, enough for one block; none if fewer than `least`
+  function ripe(canvasId, before, least = BLOCK_MARKS) {
+    const rows = sql(`${HOT} WHERE s.canvas_id = ? AND s.created_at < ? AND ${PLAIN} ORDER BY s.id LIMIT ${BLOCK_MARKS}`).all(canvasId, before);
+    return rows.length < least ? [] : rows.filter(canPack); // a mark that cannot be read stays what it is
+  }
+
+  // Puts a block in the place of its marks; for a transaction. Returns how many it holds: 0 if one of them
+  // was removed, hidden or reported since.
+  function put(canvasId, rows, data) {
+    const asked = JSON.stringify(rows.map((r) => r.id));
+    const still = sql(`SELECT COUNT(*) AS n FROM strokes s WHERE s.id IN (SELECT value FROM json_each(?)) AND ${PLAIN}`).get(asked).n;
+    if (rows.length === 0 || still !== rows.length) return 0;
     const back = unpackMarks(data); // read again before the rows go: what counts is what comes out
     if (back.length !== rows.length || back.some((r, i) => r.id !== rows[i].id)) throw new Error('A block does not hold its marks');
     const low = (key) => back.reduce((m, r) => Math.min(m, r[key]), Infinity);
@@ -248,9 +252,26 @@ function createStore(db) {
     return back.length;
   }
 
+  // Packs up to one block at once; for a transaction. Returns how many marks it packed.
+  function seal(canvasId, before, least) {
+    const rows = ripe(canvasId, before, least);
+    return rows.length === 0 ? 0 : put(canvasId, rows, packMarks(rows));
+  }
+
+  // The newest marks of a painter in blocks, at least `limit` if there are so many
+  function newestOf(canvasId, painter, limit) {
+    const out = [];
+    for (const meta of sql(`SELECT ${META} FROM mark_blocks WHERE canvas_id = ? AND instr(people, ?) > 0
+      ORDER BY last_id DESC LIMIT ?`).iterate(canvasId, `,${painter},`, limit)) {
+      for (const r of inside(meta)) if (r.painter_key === String(painter)) out.push(r);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
   // What a block adds up to; `exact` counts mark by mark, as is always done when some were taken out
   const sums = (meta, exact = false, keep = () => true) => (meta.gone === null && !exact
     ? JSON.parse(meta.sums) : sumsOf([...inside(meta)].filter(keep)));
 
-  return { byIds, inBox, after, each, chunk, blocks, packed, sums, inside, takeOut, seal, forget: () => unpacked.clear() };
+  return { byIds, inBox, after, each, chunk, blocks, packed, sums, inside, newestOf, takeOut, ripe, put, seal, forget: () => unpacked.clear() };
 }

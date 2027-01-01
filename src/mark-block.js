@@ -64,7 +64,7 @@ export function canPack(row) {
   } catch { return false; }
 }
 
-export function packMarks(rows) {
+function columnsOf(rows) {
   const col = Object.fromEntries(COLUMNS.map((c) => [c, new Writer()]));
   const people = new Map();
   const colors = new Map();
@@ -116,10 +116,25 @@ export function packMarks(rows) {
   const size = Buffer.alloc(4);
   size.writeUInt32LE(head.length);
   const raw = Buffer.concat([size, head, ...parts]);
-  const packed = zlib.brotliCompressSync(raw, { params: {
-    [zlib.constants.BROTLI_PARAM_QUALITY]: QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
-  } });
-  return Buffer.concat([Buffer.from([VERSION]), packed]);
+  return raw;
+}
+
+const options = (raw) => ({ params: {
+  [zlib.constants.BROTLI_PARAM_QUALITY]: QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+} });
+const asBlock = (packed) => Buffer.concat([Buffer.from([VERSION]), packed]);
+
+export function packMarks(rows) {
+  const raw = columnsOf(rows);
+  return asBlock(zlib.brotliCompressSync(raw, options(raw)));
+}
+
+// The same with the slow part (90 ms) in another thread, while the site goes on
+export function packMarksAside(rows) {
+  const raw = columnsOf(rows);
+  return new Promise((resolve, reject) => {
+    zlib.brotliCompress(raw, options(raw), (err, packed) => { if (err) reject(err); else resolve(asBlock(packed)); });
+  });
 }
 
 export function unpackMarks(block) {

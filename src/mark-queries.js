@@ -15,6 +15,7 @@ export function markQueries(db, stmts) {
   const treeOf = db.prepare('SELECT id FROM canvases WHERE id = ? OR parent_id = ?');
   const tree = (root) => treeOf.all(root, root).map((c) => c.id);
   const nameOf = db.prepare('SELECT name FROM people WHERE id = ?');
+  const idOf = db.prepare('SELECT id FROM people WHERE name = ?');
   const name = (id) => (id == null ? null : nameOf.get(id)?.name ?? null);
 
   // Ordinary rows first, then what the blocks add
@@ -47,6 +48,12 @@ export function markQueries(db, stmts) {
     loadCanvasAllActiveStrokes: { all: (sheet) => [...marks.each(sheet)].filter((r) => r.removed_at == null).map(copy) },
     queryNeighborhoodStrokes: { all: (sheet, minx, maxx, miny, maxy, qMin, qMax) => marks
       .inBox(sheet, { minx, maxx, miny, maxy }, { qMin, qMax, limit: 320 }).map(copy) },
+    listArtistRecentIds: { all(sheet, painterKey, limit) {
+      const hot = stmts.listArtistRecentIds.all(sheet, painterKey, limit);
+      const person = hot.length < limit && idOf.get(painterKey)?.id;
+      if (!person) return hot;
+      return [...hot, ...marks.newestOf(sheet, person, limit).map((r) => ({ id: r.id }))].sort((a, b) => b.id - a.id).slice(0, limit);
+    } },
     listArtistStrokesAround: { all(sheet, painter, from, to) {
       const packed = [...marks.packed({ sheets: [sheet], person: painter, from, to })].filter((r) => painterOf(r) === String(painter));
       return [...stmts.listArtistStrokesAround.all(sheet, painter, from, to), ...packed.map(light)].sort((a, b) => a.id - b.id).slice(0, 1500);
