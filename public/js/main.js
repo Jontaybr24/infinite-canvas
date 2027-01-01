@@ -13,7 +13,8 @@ import { brushCursorDiameter, createBrushCursor } from './brush-cursor.js';
 import { createNavBar } from './nav-bar.js';
 import { createFaceShapes } from './zoom-shapes.js';
 import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
-import { connectEvents, deleteStroke, fetchCanvas, fetchSpaces, fetchState, postStroke } from './net.js';
+import { createOwnMarks } from './own-marks.js';
+import { connectEvents, deleteStroke, fetchCanvas, fetchOwnMarks, fetchSpaces, fetchState, postStroke } from './net.js';
 import { createSpaces } from './spaces.js';
 import { shapeName } from './space-shapes.js';
 import { createSpaceCrumb } from './space-crumb.js';
@@ -50,7 +51,7 @@ const spaceHost = {
   zAxis: () => input.zAxisMode,
   canDraw: () => mayDraw(),
   onStroke: (payload, line) => handleStrokeComplete(payload, line),
-  erase(id) { if (ownStrokeIds.has(id) || spaces.here?.role) eraseOwnStrokeById(id); },
+  erase(id) { if (mayErase(id)) eraseOwnStrokeById(id); else ownMarks.find([id]).then((mine) => mine.forEach(eraseOwnStrokeById)); },
   hover(sx, sy) {
     const s = toolbar.getState();
     if (sx == null || spaceHost.tool() !== 'draw') brushCursor.hide();
@@ -201,7 +202,9 @@ let eventStream = null;
 let localSeq = 1;
 const outbox = createStrokeOutbox({ post: postStroke, remove: deleteStroke });
 const ownStrokes = []; // { id (null until saved), at, sheetId, face, dive, localId, sending }; one `dive` is undone in one go
-const ownStrokeIds = new Set();
+const ownStrokeIds = new Set(); // drawn on this page in the last ten minutes
+const ownMarks = createOwnMarks({ fetchOwn: fetchOwnMarks, isSignedIn: () => Boolean(accountHud?.isSignedIn()) });
+const mayErase = (id) => ownStrokeIds.has(id) || ownMarks.has(id) || Boolean(spaces.here?.role);
 const erasingInFlight = new Set();
 const strokesElsewhere = new Map(); // canvas id -> ownStrokes there, for somebody who goes into a space and comes back
 let eraserCursor = null; // { sx, sy, r } | null
@@ -688,6 +691,7 @@ async function eraseOwnStrokeById(id) {
     if (res.data && res.data.me) updateMe(res.data.me);
   } else if (res.status === 403 || res.status === 404) {
     ownStrokeIds.delete(id);
+    ownMarks.forget(id);
     const idx = ownStrokes.findIndex((o) => o.id === id);
     if (idx >= 0) ownStrokes.splice(idx, 1);
     pruneOwnStrokes();
@@ -706,26 +710,18 @@ function handleEraseMove(wx, wy, sx, sy, isTouch, isStart) {
     return;
   }
   const strokes = renderer.getLoadedStrokes();
-  const ownHits = findEraserHitsFn(
-    strokes,
-    wx,
-    wy,
-    camera.zoom,
-    radiusPx,
-    (s) => !erasingInFlight.has(s.id) && (ownStrokeIds.has(s.id) || Boolean(spaces.here?.role)),
-  );
-  if (ownHits.length > 0) {
-    for (const h of ownHits) eraseOwnStrokeById(h.id);
-    return;
-  }
-  if (isStart) {
-    const anyHits = findEraserHitsFn(strokes, wx, wy, camera.zoom, radiusPx);
+  const hits = findEraserHitsFn(strokes, wx, wy, camera.zoom, radiusPx, (s) => !erasingInFlight.has(s.id)).map((s) => s.id);
+  const sure = hits.filter(mayErase);
+  sure.forEach(eraseOwnStrokeById);
+  const rest = hits.filter((id) => !sure.includes(id));
+  if (rest.length === 0) return;
+  ownMarks.find(rest).then((mine) => {
+    mine.forEach(eraseOwnStrokeById);
     const now = Date.now();
-    if (anyHits.length > 0 && now - lastOwnOnlyToastAt > 3000) {
-      lastOwnOnlyToastAt = now;
-      showToast('You can only erase your own recent marks.', 2600);
-    }
-  }
+    if (!isStart || sure.length > 0 || mine.length > 0 || now - lastOwnOnlyToastAt <= 3000) return;
+    lastOwnOnlyToastAt = now;
+    showToast(accountHud?.isSignedIn() ? 'You can only erase your own marks.' : 'You can only erase your own recent marks.', 2600);
+  });
 }
 
 function pickPreview(sx, sy, isTouch) {
@@ -765,6 +761,8 @@ input = createInput(stageEl, camera, renderer, {
   },
   canDraw: mayDraw,
   mayStartAt: (x, y) => !spaces.at(x, y, camera.zoom),
+  grab: (x, y) => spaces.grab(x, y),
+  canGrab: (x, y) => spaces.graspable(x, y) !== null,
   onRefused: tapSpace,
   onTap: tapSpace,
   getToolState: () => toolbar.getState(),

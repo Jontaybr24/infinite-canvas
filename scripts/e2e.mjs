@@ -538,16 +538,17 @@ const parts = {
     check(countPosts(p, '/place') === 1, 'the space is moved');
     await menu(p);
     await p.click('.space-panel input[value="Give Back This Space"]');
+    const left = () => p.evaluate(async () => (await (await fetch(`/api/canvases/${(await (await fetch('/api/state')).json()).canvas.id}/spaces`)).json()).spaces.length);
+    const all = await left();
     await p.click('.space-panel .space-give');
     await p.waitForSelector('.space-gone');
     await bob.waitForTimeout(1500);
     check(!await inside(bob), 'people inside are led out when it is given back');
-    const left = () => p.evaluate(async () => (await (await fetch(`/api/canvases/${(await (await fetch('/api/state')).json()).canvas.id}/spaces`)).json()).spaces.length);
-    check(await left() === 0, 'giving it back takes two taps');
+    check(await left() === all - 1, 'giving it back takes two taps');
     await p.look('space-12-gone');
     await p.click('.space-gone input[value="Undo"]');
     await p.waitForSelector('.space-give');
-    check(await left() === 1, 'and can be undone');
+    check(await left() === all, 'and can be undone');
     await bob.done();
     await p.done();
   },
@@ -561,6 +562,7 @@ const parts = {
     const ann = await visit('/');
     await join(ann, 'Ann');
     const main = (await ask(ann, 'GET', '/api/state')).canvas.id;
+    const before = (await ask(ann, 'GET', `/api/canvases/${main}/spaces`)).spaces.length; // the copy may hold some already
     const settle = async (p, root, near) => {
       const spot = { solid: 'flat', on: 'flat', face: 0, ...near };
       const free = (await ask(p, 'GET', `/api/canvases/${root}/spaces/free?${new URLSearchParams(spot)}`)).place;
@@ -618,7 +620,7 @@ const parts = {
     await m.waitForTimeout(2500);
     await m.click('#mod-spaces-btn');
     await m.waitForSelector('.space-row');
-    check(await m.locator('.space-row').count() === 2, 'the moderator sees both spaces', await m.locator('.space-row').count());
+    check(await m.locator('.space-row').count() === before + 2, 'the moderator sees both spaces', await m.locator('.space-row').count());
     await m.look('guests-8-moderator');
     await m.locator('.space-row:has-text("Ann") button:has-text("Go Inside")').first().click();
     await m.waitForTimeout(2500);
@@ -637,9 +639,10 @@ const parts = {
     // Who runs the site may have many: a list, one tap to remove, and Undo for each
     await m.goto(`${base}/?my-space=1`);
     check(await m.waitForSelector('.space-panel .space-shapes', { timeout: 15000 }).then(() => true, () => false), 'My Spaces opens before there is a first one');
+    const had = (await ask(m, 'GET', `/api/canvases/${main}/my-spaces`)).spaces.length;
     for (const x of [0, 9000]) await settle(m, main, { x, y: 0, z: 1 });
     await m.goto(`${base}/?my-space=1`);
-    const count = (n) => m.waitForFunction((k) => document.querySelectorAll('.space-mine').length === k, n, { timeout: 15000 });
+    const count = (n) => m.waitForFunction((k) => document.querySelectorAll('.space-mine').length === k, had + n, { timeout: 15000 });
     await count(2);
     await m.click('.space-shapes input[value="Cube"]');
     await m.waitForSelector('.place-dock[data-kind="free"]', { timeout: 20000 });
@@ -883,6 +886,113 @@ const parts = {
     await m.look('news-list');
     const tab = await m.locator('.flagged-tabs [aria-pressed=true]').textContent();
     check(await m.locator('#mod-flagged-drawer').isVisible() && /^Reports/.test(tab) && await m.locator('.flagged-card').count() >= 1, 'the link opens the list of reports', tab);
+    await p.done();
+    await m.done();
+  },
+
+  // Spaces on the canvas turn like the shapes of All Shapes
+  // An account erases what it drew before, here from a second device; the marks of others stay
+  async own() {
+    const at = '/?x=70000&y=70000&z=0';
+    const name = `own-${Date.now().toString(36)}`;
+    const ask = (p, url, body) => p.evaluate(async ([u, b]) => (await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })).status, [url, body]);
+    const a = await visit(at);
+    await ask(a, '/api/auth/register', { username: name, displayName: 'Own', password: 'long enough', signArt: false });
+    await a.goto(base + at);
+    await a.waitForTimeout(1500);
+    await a.drag([500, 300], [800, 300]);
+    await a.waitForTimeout(900);
+    const other = await visit(at);
+    await other.drag([500, 500], [800, 500]);
+    await other.waitForTimeout(900);
+    check(countPosts(a, '/strokes') === 1 && countPosts(other, '/strokes') === 1, 'two people draw');
+
+    const b = await visit(at);
+    const gone = [];
+    b.on('response', (r) => { if (r.request().method() === 'DELETE') gone.push(r.status()); });
+    const rows = async () => [await b.patch(560, 280, 180, 40), await b.patch(560, 480, 180, 40)];
+    const sweep = async (y) => { await b.keyboard.press('e'); await b.waitForTimeout(400); await b.drag([650, y], [650, y + 30]); await b.mouse.move(300, 620); await b.keyboard.press('e'); await b.waitForTimeout(1200); };
+    const before = await rows();
+    await sweep(300);
+    const signedOut = await rows();
+    check(gone.length === 0 && signedOut[0] === before[0], 'without an account the eraser leaves it', gone);
+    await ask(b, '/api/auth/login', { username: name, password: 'long enough' });
+    await b.goto(base + at);
+    await b.waitForTimeout(2000);
+    await sweep(500);
+    check(gone.length === 0 && /only erase your own marks/.test(await b.textContent('body')), 'and the marks of others with one', gone);
+    await sweep(300);
+    await b.look('own-1-erased');
+    const after = await rows();
+    check(gone.join() === '200' && after[0] !== before[0] && after[1] === before[1], 'signed in, it erases the old mark and nothing else', gone);
+    await a.waitForTimeout(300);
+    await a.done();
+    await other.done();
+    await b.done();
+  },
+  async spin() {
+    const at = '/?x=90000&y=90000&z=1';
+    const m = await visit(at);
+    const placed = await m.evaluate(async (word) => {
+      const post = async (url, body) => (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+      await post('/master/login', { password: word });
+      const { id } = (await (await fetch('/api/state')).json()).canvas;
+      return [await post(`/api/canvases/${id}/spaces`, { solid: 'cube', on: 'flat', face: 0, x: 90000, y: 90000, z: 1 }), await post(`/api/canvases/${id}/spaces`, { solid: 'flat', on: 'flat', face: 0, x: 89800, y: 90000, z: 2 })];
+    }, password);
+    check(placed.every((r) => r.space), 'two spaces are placed', JSON.stringify(placed).slice(0, 200));
+    await m.goto(base + at);
+    await m.waitForTimeout(2500);
+    await m.look('spin-1-before');
+    const shot = () => m.patch(440, 200, 400, 400);
+    const first = await shot(), where = await m.place();
+    await m.mouse.move(640, 400);
+    check(await m.evaluate(() => document.getElementById('stage').style.cursor) === 'pointer', 'the mouse shows that it can be turned');
+    await m.drag([720, 400], [520, 410], { hold: async () => { await m.waitForTimeout(700); await m.look('spin-2-held'); } });
+    await m.waitForTimeout(800);
+    await m.look('spin-3-settled');
+    const now = await m.place();
+    check(await shot() !== first && near(now.x, where.x, 0.01) && near(now.z, where.z, 0.01) && !now.body.includes('inside-space') && countPosts(m, '/strokes') === 0, 'a drag turns it; nothing is drawn, moved or opened', now);
+    await m.drag([240, 400], [330, 400], { hold: async () => { await m.waitForTimeout(300); await m.look('spin-4-flat'); } });
+    await m.waitForTimeout(700);
+    await m.mouse.click(640, 400);
+    await m.waitForFunction(() => document.body.classList.contains('inside-space'), null, { timeout: 8000 });
+    await m.waitForTimeout(900);
+    const face = await m.textContent('.coords-face');
+    check(/Cube/i.test(face) && !/Face 1\b/.test(face), 'a click goes into the side that is in front', face);
+    await m.drag([560, 320], [720, 480]);
+    await m.waitForTimeout(900);
+    await m.look('spin-5-inside');
+    await m.click('.space-out');
+    await m.waitForTimeout(2500);
+    await m.look('spin-6-out');
+    const drawn = countPosts(m, '/strokes');
+    await m.goto(base + at);
+    await m.waitForTimeout(1500);
+    await m.drag([560, 690], [700, 690]);
+    await m.waitForTimeout(700);
+    check(drawn === 1 && countPosts(m, '/strokes') === 2, 'beside it one draws as always', m.posts);
+
+    const p = await visit(at, { w: 390, h: 800, touch: true });
+    const cdp = await p.context().newCDPSession(p);
+    const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+    const look = () => p.patch(60, 260, 270, 270);
+    const before = await look();
+    await touch('touchStart', [[195, 440]]);
+    for (let i = 1; i <= 10; i++) { await touch('touchMove', [[195, 440 - i * 24]]); await p.waitForTimeout(16); }
+    await touch('touchEnd', []);
+    await p.waitForTimeout(900);
+    await p.look('spin-7-phone');
+    const a = await p.place();
+    check(await look() !== before && !a.body.includes('inside-space') && countPosts(p, '/strokes') === 0, 'one finger turns it on a phone', a);
+    await touch('touchStart', [[160, 400], [230, 400]]);
+    for (let i = 1; i <= 8; i++) { await touch('touchMove', [[160 + i * 2, 400 + i * 6], [230 - i * 2, 400 + i * 6]]); await p.waitForTimeout(16); }
+    await touch('touchEnd', []);
+    await p.waitForTimeout(400);
+    const b = await p.place();
+    check(b.z < a.z - 0.3, 'two fingers on it still zoom', [a, b]);
+    await p.touchscreen.tap(Math.round(195 + (90000 - b.x) * 2 ** b.z), Math.round(400 + (90000 - b.y) * 2 ** b.z));
+    await p.waitForFunction(() => document.body.classList.contains('inside-space'), null, { timeout: 8000 }).catch(() => {});
+    check((await p.place()).body.includes('inside-space'), 'a tap goes in');
     await p.done();
     await m.done();
   },

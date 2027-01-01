@@ -10,6 +10,7 @@ import { FACE_UNIT, getShape } from '../shared/space-layout.js';
 import { footOf, isBehind, radiusAt, touchesSpace } from '../shared/spaces.js';
 import { faceAt, paintBody, turnAt } from './space-body.js';
 import { paintPaper, trace } from './space-paper.js';
+import { createSpaceSpin } from './space-spin.js';
 import { ownName } from './space-shapes.js';
 
 const SMALLEST_PX = 4; // smaller spaces are not worth a dot
@@ -39,7 +40,10 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
   const isMine = (s) => Boolean(s.role);
 
   const turnOf = (s) => (s.solid === 'flat' ? 0 : turnAt(radiusAt(s.z) * 2 * screen.k, screen.side));
-  const faceUnder = (s, x, y) => faceAt(s.solid, { cx: s.x, cy: s.y, r: radiusAt(s.z) }, turnOf(s), x, y);
+  const spin = createSpaceSpin({ redraw, isCalm: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+  const poseOf = (s) => spin.poseOf(s, turnOf(s));
+  const faceUnder = (s, x, y) => faceAt(s.solid, { cx: s.x, cy: s.y, r: radiusAt(s.z) }, poseOf(s), x, y);
+  const atRest = (s) => ({ face: spin.frontOf(s), turn: 1, q: null });
   function set(next) { list = next; onChange(); }
 
   async function load(id = rootId) {
@@ -115,6 +119,18 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
         return zoom !== null || faceUnder(s, x, y) !== null;
       }) || null;
     },
+    // Takes hold of the space at a spot to turn it: { move(dx, dy), end() } in pixels of the screen, or null
+    grab(x, y) {
+      const s = this.graspable(x, y);
+      return s && spin.grab(s, turnOf(s), radiusAt(s.z) * 2 * screen.k);
+    },
+    graspable(x, y) {
+      const s = list.length > 0 && !draft ? this.at(x, y) : null;
+      return s && radiusAt(s.z) * 2 * screen.k >= PICTURE_PX ? s : null;
+    },
+    frontOf: (s) => spin.frontOf(s),
+    // Who comes out of a space sees the side they were on
+    keepFace() { if (here && here.solid === solidState.solid) spin.show(here, solidState.faceIndex); },
     // The space a new mark would go across, or null. Marks of the 3D brush are never in the way.
     crossedBy(payload) {
       const some = payload.view ? [] : active().filter((s) => !isBehind(payload.q, s.z));
@@ -142,7 +158,7 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
       const sizeOf = (s) => radiusAt(s.z) * 2 * k;
       const shown = seen.filter((s) => sizeOf(s) >= PICTURE_PX).slice(0, MAX_PICTURES);
       if (shown.length > 0 && !pictures) loadPictures();
-      if (pictures) pictures.prepare(shown.map((space) => ({ space, px: sizeOf(space) * dpr, turn: turnOf(space) })), now);
+      if (pictures) pictures.prepare(shown.map((space) => ({ space, px: sizeOf(space) * dpr, pose: poseOf(space) })), now);
       const half = Math.max(vw, vh) / 2 + MARGIN;
       ctx.save();
       ctx.translate(vw / 2, vh / 2);
@@ -150,7 +166,7 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
       for (const s of seen) {
         const at = { cx: (s.x - camera.x) * k, cy: (s.y - camera.y) * k, r: radiusAt(s.z) * k };
         const picture = shown.includes(s) && pictures ? (c, face, place, poly) => pictures.paint(c, s, face, place, poly) : null;
-        const faces = paintBody(ctx, s, at, { turn: turnOf(s), half, picture });
+        const faces = paintBody(ctx, s, at, { pose: poseOf(s), half, picture });
         if (faces.length === 0) continue;
         for (const [style, width] of [['rgba(255, 255, 255, 0.8)', 3.5], [isMine(s) ? '#0284c7' : '#64748b', 1.5]]) for (const poly of faces) { trace(ctx, poly); ctx.strokeStyle = style; ctx.lineWidth = width; ctx.stroke(); }
         if (sizeOf(s) >= NAMED_PX) paintName(ctx, s, faces.flat(), top, vw, vh);
@@ -163,8 +179,8 @@ export function createSpaces({ solidState, fetchSpaces, getFilter, redraw, onCha
     onWall(solid, face, px, dpr) {
       const some = on(solid, face).filter((s) => px(s) >= SMALLEST_PX).sort((a, b) => a.z - b.z).slice(0, MAX_PICTURES);
       if (some.length > 0 && !pictures) loadPictures();
-      if (some.length > 0 && pictures) pictures.prepare(some.map((space) => ({ space, px: px(space) * dpr })), performance.now());
-      return pictures ? some.map((space) => ({ space, card: (gl) => pictures.card(space, gl) })) : [];
+      if (some.length > 0 && pictures) pictures.prepare(some.map((space) => ({ space, px: px(space) * dpr, pose: atRest(space) })), performance.now());
+      return pictures ? some.map((space) => ({ space, card: (gl) => pictures.card(space, atRest(space), gl) })) : [];
     },
     forgetCard() { if (pictures) pictures.forgetCard(); },
     // Color of the paper, or of the one of a space, at a spot of the face on screen, or null

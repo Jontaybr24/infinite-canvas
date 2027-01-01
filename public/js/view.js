@@ -234,6 +234,8 @@ const input = createInput(stageEl, camera, renderer, {
   onAllShapes: showAllShapes,
   onZoomOutPastEnd: (factor, isNew) => ensureSolidController().then((c) => c.pastEnd(factor, isNew)),
   onOrigin: goOrigin,
+  grab: (x, y) => spaces.grab(x, y),
+  canGrab: (x, y) => spaces.graspable(x, y) !== null,
   onTap(x, y) {
     const space = spaces.at(x, y);
     if (space) travel.enter(space);

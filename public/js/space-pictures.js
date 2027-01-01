@@ -16,7 +16,7 @@ const CARD_PX = 256; // pictures for the walls of the volume
 const nameOf = (space) => `space-${space.id}`;
 const airOf = (space) => space.sheets.find((s) => s.face === `${space.solid}-space`)?.id ?? null;
 const sheetOf = (space, face) => (space.solid === 'flat' ? space.home : space.sheets.find((s) => s.face === sheetKey(space.solid, face))?.id ?? null);
-const facesAt = (space, turn) => facesSeen(space.solid, { cx: 0, cy: 0, r: 1 }, turn).map((f) => f.face);
+const facesAt = (space, pose) => facesSeen(space.solid, { cx: 0, cy: 0, r: 1 }, pose).filter((f) => f.facing > 0).map((f) => f.face);
 
 export function createSpacePictures({ getFilter, redraw }) {
   const known = new Map(); // name -> the space as it is now
@@ -68,17 +68,17 @@ export function createSpacePictures({ getFilter, redraw }) {
   const spanOf = (space, face = 0) => Math.max(...getShape(space.solid).faces[face].poly.map(([u, v]) => Math.hypot(u, v))); // half of a picture, in inner radii
 
   return {
-    // Brings the pictures of these spaces up to date: [{ space, px, turn }], `px` of the real screen, `turn` as in space-body.js. More than one call a frame is fine.
+    // Brings the pictures of these spaces up to date: [{ space, px, pose }], `px` of the real screen, `pose` from space-spin.js. More than one call a frame is fine.
     prepare(list, now) {
       const began = performance.now();
       let more = false;
-      for (const { space, px, turn = 1 } of list) {
+      for (const { space, px, pose } of list) {
         const name = nameOf(space);
         const old = known.get(name);
         known.set(name, space);
         if (old && (JSON.stringify(old.bg) !== JSON.stringify(space.bg) || airOf(old) !== airOf(space))) { textures.repaint(); if (airOf(old) !== airOf(space)) for (const f of getShape(space.solid).faces) textures.markStale(sheetOf(space, f.index)); }
         // Faces nobody has drawn on are only paper
-        const faces = facesAt(space, turn).filter((f) => space.solid === 'flat' || sheetOf(space, f) !== null);
+        const faces = facesAt(space, pose).filter((f) => space.solid === 'flat' || sheetOf(space, f) !== null);
         const left = Math.max(0, BUDGET_MS - (performance.now() - began));
         if (textures.prepareVisible({ name, faces: getShape(space.solid).faces }, faces, sheets, { unitPx: FACE_UNIT, hero: px > FINE_PX ? 0 : -1, now, budgetMs: left })) more = true;
       }
@@ -99,12 +99,12 @@ export function createSpacePictures({ getFilter, redraw }) {
       return true;
     },
     // The whole body, turned, as a bitmap and for the graphics card
-    card(space, gl = null) {
+    card(space, pose, gl = null) {
       const name = nameOf(space);
-      const seen = facesAt(space, 1);
+      const seen = facesAt(space, pose);
       const shown = seen.map((f) => textures.get(f, name)).filter((e) => e && e.painted);
       if (shown.length === 0 && seen.some((f) => sheetOf(space, f) !== null)) return null;
-      const at = JSON.stringify([shown.map((e) => [e.side, e.version]), space.bg, airOf(space)]);
+      const at = JSON.stringify([shown.map((e) => [e.side, e.version]), space.bg, airOf(space), pose.face]);
       const reach = reachOfBody(space.solid);
       let c = cards.get(name);
       if (!c || c.at !== at) {
@@ -113,7 +113,7 @@ export function createSpacePictures({ getFilter, redraw }) {
         ctx.clearRect(0, 0, CARD_PX, CARD_PX);
         ctx.save();
         ctx.translate(CARD_PX / 2, CARD_PX / 2);
-        const edges = paintBody(ctx, space, { cx: 0, cy: 0, r: CARD_PX / 2 / reach }, { turn: 1, half: CARD_PX, picture: (c2, face, place, poly) => this.paint(c2, space, face, place, poly) });
+        const edges = paintBody(ctx, space, { cx: 0, cy: 0, r: CARD_PX / 2 / reach }, { pose, half: CARD_PX, picture: (c2, face, place, poly) => this.paint(c2, space, face, place, poly) });
         if (space.solid !== 'flat') for (const poly of edges) { trace(ctx, poly); ctx.strokeStyle = '#64748b'; ctx.stroke(); }
         ctx.restore();
         if (c?.tex) c.gl.drop(c.tex);

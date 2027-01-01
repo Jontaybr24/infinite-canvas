@@ -344,9 +344,10 @@ function undoStrokeTx(dbCtx, { strokeId, sessionId, ipKey, userId = null, isMast
     const rootId = sheet && sheet.parent_id != null ? sheet.parent_id : row.canvas_id;
     const isOwn = who.session === sessionId;
     const inTime = nowMs - row.created_at <= limits.UNDO_WINDOW_MS;
-    // In a space its people erase everything, however old it is
+    // With an account: all of one's own marks, however old. In a space its people erase everything.
+    const isTheirs = userId != null && row.user_id === userId;
     const spaces = spacesFor(dbCtx);
-    if (!(isOwn && inTime) && !spaces.access(spaces.byHome(rootId), userId).eraseAll) {
+    if (!(isOwn && inTime) && !isTheirs && !spaces.access(spaces.byHome(rootId), userId).eraseAll) {
       return { ok: false, status: 403, error: isOwn ? 'Undo window expired' : 'Not your stroke', scheduledClosed };
     }
     const root = dbCtx.stmts.getCanvasById.get(rootId);
@@ -389,6 +390,15 @@ export function undoStroke(dbCtx, opts) {
     dbCtx.spatial.onRemoveStrokes(res.canvasId, [res.id], [res.bbox], res.sheetMeta);
   }
   return res;
+}
+
+// Those of `ids` that were drawn with this account. Says nothing about anybody else's.
+export function ownStrokeIds(dbCtx, ids, userId) {
+  if (userId == null) return [];
+  return ids.filter((id) => {
+    const row = dbCtx.stmts.getStrokeWithBbox.get(id);
+    return Boolean(row && row.removed_at == null && row.user_id === userId);
+  });
 }
 
 function removeStrokesTx(dbCtx, { ids, canvasId, bySessionOf, nowMs, limits }) {

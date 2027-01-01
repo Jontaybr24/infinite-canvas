@@ -113,7 +113,8 @@ public/shared/backgrounds.js  the paper of a space: one color, a gradient or a c
 public/js/spaces.js       spaces on screen: where they lie, what is seen of them from outside, what a person may do in the one they are in
 public/js/own-pinch.js    keeps Safari from taking a pinch for the page or its tabs
 public/js/space-travel.js going in and out   space-crumb.js the way back, top left   space-paper.js paints the paper
-public/js/space-pictures.js   the pictures on a space from outside, made like those of All Shapes   space-body.js the turned body they are on
+public/js/space-pictures.js   the pictures on a space from outside, made like those of All Shapes   space-body.js the turned body they are on   space-spin.js turning one by dragging it
+public/js/own-marks.js    asks which marks under the eraser belong to this account
 public/js/space-place.js  placing and moving: the frame, what is in its way, Next Free Spot   space-panel.js "My Spaces"   space-shapes.js its shapes and the way to the next one
 public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
 public/js/staff-news.js   the number of reports in the menu and the switch for notifications, for signed-in staff
@@ -287,7 +288,7 @@ IP key = HMAC of normalized IP with a server secret (IPv6 grouped by `/64`, IPv4
 raw IPs are never stored. Use the socket address unless `TRUST_PROXY=1`, then the LAST X-Forwarded-For entry.
 The master is exempt from session/IP limits, not from the canvas size.
 Undo & Eraser: visitors can undo or sweep-erase their own strokes from the last 10 minutes while the canvas is open,
-returning both canvas bytes and spent ink. Long fast strokes are automatically simplified to stay within the 8 KB limit.
+returning both canvas bytes and spent ink. With an account the eraser takes every mark drawn with it, however old (no ink back after 10 minutes). Long fast strokes are automatically simplified to stay within the 8 KB limit.
 
 ## 5. Canvas lifecycle
 
@@ -362,7 +363,8 @@ GET  /api/canvases/:id/my-hidden         the caller's own hidden drawings and re
 POST /api/canvases/:id/my-hidden/review {ids} | /my-hidden/seen
 GET  /api/strokes/:id/outline            the frame around the whole drawing of one mark {canvasId, solid, face, x, y, z, bbox, view?}
 POST /api/reports {strokeId, reason: nudity|hate|gore|harassment|other, note?}   -> 201 {ok} | 400 | 403 | 404 | 429
-DELETE /api/strokes/:id                  own, recent (used by Undo and visitor Eraser, works across 3D faces); in a space everything, by its owner and the people they invite
+GET  /api/strokes/own?ids=1,2            {ids}: those of up to 100 marks that were drawn with the account of the asker, never whose the others are
+DELETE /api/strokes/:id                  own, recent, or drawn with the same account at any time (Undo and visitor Eraser, works across 3D faces); in a space everything, by its owner and the people they invite
 GET  /api/canvases/:id/spaces            {spaces:[{id, home, outer, name, owner, solid, on, face, x, y, z, isPublic, bg, sheets, role?, draw, place}]}
 POST /api/canvases/:id/spaces {solid, on, face, x, y, z}   account needed -> 201 | 401 | 409 {reason, check?}; :id may be a space (whitelist or public)
 GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way

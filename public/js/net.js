@@ -139,6 +139,10 @@ export function deleteStroke(strokeId) {
   return requestJson(`/api/strokes/${strokeId}`, { method: 'DELETE' });
 }
 
+export function fetchOwnMarks(ids) {
+  return requestJson(`/api/strokes/own?ids=${ids.join(',')}`);
+}
+
 export function connectEvents(canvasId, handlers) {
   let es = null;
   let closed = false;

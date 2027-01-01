@@ -71,7 +71,7 @@ export function createSpaceTravel({ camera, renderer, spaces, fetchCanvas, open,
       if (!canvas) { spaces.load(); return; }
       const uncover = cover();
       toast(''); // what was said about it outside
-      open(canvas, { solid: space.solid, face: 0, view: goInside(camera.getCoords(), space) });
+      open(canvas, { solid: space.solid, face: spaces.frontOf(space), view: goInside(camera.getCoords(), space) });
       uncover();
     } finally { going = false; lastZ = camera.z; }
   }
@@ -86,6 +86,7 @@ export function createSpaceTravel({ camera, renderer, spaces, fetchCanvas, open,
       const canvas = await getNow(outer) || (outer === here.main ? null : await getNow(here.main));
       if (!canvas) return;
       const uncover = cover();
+      spaces.keepFace();
       const isPlaced = here.outer !== null && canvas.id === outer;
       const { vw, vh } = renderer.size;
       const px = 2 * FACE_UNIT * camera.zoom;

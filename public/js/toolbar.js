@@ -128,9 +128,9 @@ export function createToolbar(containerEl, opts) {
   eraserBtn.type = 'button';
   eraserBtn.className = 'tb-btn tb-icon-btn';
   eraserBtn.append(icon('erase'), document.createTextNode('Erase'));
-  eraserBtn.setAttribute('aria-label', 'Erase your own recent marks');
+  eraserBtn.setAttribute('aria-label', 'Erase your own marks');
   eraserBtn.setAttribute('aria-pressed', 'false');
-  eraserBtn.title = 'Erase your own recent marks (E)';
+  eraserBtn.title = 'Erase your own marks (E)';
 
   const inkMeter = document.createElement('div');
   inkMeter.className = 'ink-meter';

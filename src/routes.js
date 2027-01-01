@@ -15,6 +15,7 @@ import {
   FACE_SNAP_SIZES,
   formatPublicStroke,
   queryTile,
+  ownStrokeIds,
   undoStroke,
 } from './strokes.js';
 import { queryDives } from './dives.js';
@@ -595,6 +596,13 @@ export function createRouter({
         };
         rememberPost(repeatKey, answer);
         sendJson(req, res, 201, answer);
+        return;
+      }
+
+      // The eraser asks which of the marks under it belong to this account
+      if (pathname === '/api/strokes/own' && method === 'GET') {
+        const ids = (url.searchParams.get('ids') || '').split(',').slice(0, 100).map(Number).filter(Number.isSafeInteger);
+        sendJson(req, res, 200, { ids: ownStrokeIds(dbCtx, ids, auth.getAccount(req)?.id ?? null) }, { 'Cache-Control': 'no-store' });
         return;
       }
 

@@ -183,6 +183,9 @@
   - Moderators and the master see the number of waiting reports on the menu button (live over SSE `reports`, staff only), a message for new ones, a link `#reports` that opens the list, and can turn on notifications per device (`src/report-news.js`, `src/web-push.js`, `public/js/staff-news.js`). Checked with the example of RFC 8291 and a played push service; **not yet seen on a real phone**.
   - The service worker is now registered also when its script arrives after the page has loaded.
 - v2.2.1 (owner's wish: limit reporting so that a well-meaning visitor does not notice, by Claude Opus 5.6): the limits for everybody went up (20 an hour, 40 waiting), and `src/report-trust.js` hears visitors and networks less whose reports moderators keep dismissing. They are not told. Counts stay as keyed hashes in `report_trust`. Nothing of this is in What's New on purpose.
+- v2.3.0 (owner's wishes, by Claude Opus 5.6): turning spaces, and erasing one's own old marks.
+  - A space from 40 px on turns with a drag and settles on the nearest side (`public/js/space-spin.js`, `test/space-spin.test.js`, part `spin` of `scripts/e2e.mjs`). Everybody turns it only for themselves, until the page is loaded again. A tap enters the side in front; right, middle or Space drag still moves the canvas. To draw on the canvas one starts beside the space, as before.
+  - The eraser takes every mark drawn with the account, also packed ones (`public/js/own-marks.js`, `ownStrokeIds` in `src/strokes.js`, `test/own-marks.test.js`, part `own`). Marks drawn before signing in carry no account and keep to the ten minutes. In the 3D view only the mark in front is erased, as before.
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.

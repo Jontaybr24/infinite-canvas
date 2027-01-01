@@ -127,7 +127,7 @@ export function startPlacing({ stageEl, camera, renderer, solidState, spaces, ro
       }
     }
     const r = radiusAt(p.z) * k;
-    const faces = facesSeen(solid, { cx: 0, cy: 0, r }, turnAt(r * 2, Math.min(vw, vh))).map((f) => clipPoly(f.poly, Math.max(vw, vh))).filter((f) => f.length > 2);
+    const faces = facesSeen(solid, { cx: 0, cy: 0, r }, { turn: turnAt(r * 2, Math.min(vw, vh)) }).map((f) => clipPoly(f.poly, Math.max(vw, vh))).filter((f) => f.length > 2);
     ctx.globalAlpha = 0.16;
     ctx.fillStyle = COLORS[kind];
     for (const poly of faces) { trace(ctx, poly); ctx.fill(); }

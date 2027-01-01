@@ -219,6 +219,18 @@ const RELEASE_NOTES = [
       '- On Phones: the form covers less of the canvas.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.3.0',
+    title: 'Turn Spaces, Erase Your Old Marks',
+    showOnVisit: false,
+    body: [
+      '- Turn a Space: drag a space on the canvas to turn it, like the big shapes. It settles on the nearest side.',
+      '- Enter Any Side: a click or tap goes into the side that is in front.',
+      '- Erase Your Old Marks: with an account, the eraser now removes any mark you drew while signed in, however old it is and from any device.',
+      '- Without an account you can still erase your marks for 10 minutes.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

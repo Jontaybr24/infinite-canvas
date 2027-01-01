@@ -71,7 +71,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let readOnly = Boolean(opts.readOnly);
 
   const pointers = new Map(); // pointerId -> { x, y, type }
-  let mode = 'idle'; // 'idle' | 'draw' | 'erase' | 'pick' | 'pan' | 'pinch'
+  let mode = 'idle'; // 'idle' | 'draw' | 'erase' | 'pick' | 'pan' | 'pinch' | 'spin'
   let drawPointerId = null;
   let erasePointerId = null;
   let pickPointerId = null;
@@ -79,6 +79,8 @@ export function createInput(canvasEl, camera, renderer, opts) {
   let pinchState = null;
   let refused = null; // a finger that came down where the person may not draw; it may still become a pinch
   let tap = null; // a short press that has not moved the canvas
+  let held = null; // the space that is being turned
+  let overSpace = false; // the mouse is over one that can be
 
   let activePoints = null;
   let activeMeta = null;
@@ -110,8 +112,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
       canvasEl.style.cursor = opts.liftedCursor ? opts.liftedCursor() : 'grab';
       return;
     }
-    if (mode === 'pan' || mode === 'pinch') {
+    if (mode === 'pan' || mode === 'pinch' || mode === 'spin') {
       canvasEl.style.cursor = 'grabbing';
+    } else if (overSpace) {
+      canvasEl.style.cursor = 'pointer';
     } else if (canPickNow()) {
       canvasEl.style.cursor = 'crosshair';
     } else if (canEraseNow()) {
@@ -252,6 +256,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
     pinchState = { cx: (p1.x + p2.x) * 0.5, cy: (p1.y + p2.y) * 0.5, dist: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)) };
   }
 
+  const worldAt = (sx, sy) => { const w = camera.screenToWorld(sx, sy, renderer.size.vw, renderer.size.vh); return [w.x, w.y]; };
+  const mayGrab = () => Boolean(opts.grab) && !spaceHeld && !canPickNow() && !canEraseNow();
+  function letGo() { if (held) held.end(); held = null; }
+
   function onPointerDown(e) {
     if (isLiftedNow()) return;
     if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
@@ -271,6 +279,7 @@ export function createInput(canvasEl, camera, renderer, opts) {
     // Second touch finger cancels started stroke, erase, or pick and enters pinch/pan
     if (pointers.size >= 2) {
       refused = tap = null;
+      letGo();
       if (mode === 'draw') cancelActiveStroke();
       if (mode === 'erase') {
         erasePointerId = null;
@@ -283,6 +292,16 @@ export function createInput(canvasEl, camera, renderer, opts) {
       mode = 'pinch';
       startPinch();
       pinchState.isNew = true;
+      updateCursor();
+      return;
+    }
+
+    held = e.button === 0 && mayGrab() ? opts.grab(...worldAt(sx, sy)) : null;
+    if (held) {
+      mode = 'spin';
+      panLast = { x: sx, y: sy };
+      tap = { x: sx, y: sy, at: Infinity }; // however long it takes
+      if (opts.onDrawHover) opts.onDrawHover(null, null);
       updateCursor();
       return;
     }
@@ -387,6 +406,20 @@ export function createInput(canvasEl, camera, renderer, opts) {
       return;
     }
 
+    if (mode === 'spin' && held) {
+      if (tap && Math.hypot(sx - tap.x, sy - tap.y) <= (e.pointerType === 'touch' ? 9 : 4)) return;
+      tap = null;
+      held.move(sx - panLast.x, sy - panLast.y);
+      panLast = { x: sx, y: sy };
+      return;
+    }
+
+    if (mode === 'idle' && opts.grab) {
+      const over = e.pointerType !== 'touch' && mayGrab() && opts.canGrab(...worldAt(sx, sy));
+      if (over !== overSpace) { overSpace = over; updateCursor(); }
+      if (over) { if (opts.onDrawHover) opts.onDrawHover(null, null); return; }
+    }
+
     if (mode === 'pick' && e.pointerId === pickPointerId) {
       if (opts.onPickPreview) opts.onPickPreview(sx, sy, e.pointerType === 'touch');
       return;
@@ -472,9 +505,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pinchState = null;
     } else if (mode === 'pinch') {
       startPinch(); // of three fingers another two may be left
-    } else if (mode === 'pan' && pointers.size === 0) {
+    } else if ((mode === 'pan' || mode === 'spin') && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
+      letGo();
       if (tap && opts.onTap && performance.now() - tap.at < 500 && !isLiftedNow()) {
         const { vw, vh } = renderer.size;
         const w = camera.screenToWorld(tap.x, tap.y, vw, vh);
@@ -504,9 +538,10 @@ export function createInput(canvasEl, camera, renderer, opts) {
       pinchState = null;
     } else if (mode === 'pinch') {
       startPinch(); // of three fingers another two may be left
-    } else if (mode === 'pan' && pointers.size === 0) {
+    } else if ((mode === 'pan' || mode === 'spin') && pointers.size === 0) {
       mode = 'idle';
       panLast = null;
+      letGo();
     }
     updateCursor();
   }
