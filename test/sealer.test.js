@@ -70,7 +70,14 @@ test('a mark that is removed while its block is being made is not packed', async
 test('before the first packing the database is copied, and a site that stops in the middle loses nothing', async () => {
   await withSite(async (s) => {
     const ids = Array.from({ length: 1100 }, (_, i) => s.draw(i));
+    const folder = path.join(s.dir, 'backups');
+    fs.mkdirSync(folder, { recursive: true });
+    const old = [1, 2, 3].map((d) => `pre-3d-2026-01-0${d}T00-00-00-000Z-canvas.db`);
+    for (const f of [...old, 'pre-3d-mine.db', '2026-01-01T00-00-00-000Z-canvas.db']) fs.writeFileSync(path.join(folder, f), 'x');
     await s.restart();
+    const left = fs.readdirSync(folder);
+    assert.deepEqual(old.map((f) => left.includes(f)), [false, true, true], 'the newest three stay');
+    assert.ok(left.includes('pre-3d-mine.db') && left.includes('2026-01-01T00-00-00-000Z-canvas.db'), 'copies of other people stay');
     const copies = () => fs.readdirSync(path.join(s.dir, 'backups')).filter((f) => f.startsWith('pre-1.9')).length;
     assert.equal(copies(), 1);
     s.clock.at += 11 * MINUTE;
