@@ -5,6 +5,7 @@
 // Z-Axis tool) while painting pushes the line deeper.
 
 import { encodePoints, encodeSteps, toBase64 } from '../shared/codec.js';
+import { keepTurns } from '../shared/keep-turns.js';
 import { spaceKey } from '../shared/solids.js';
 import { axesOf, depthUnder, normalOf, planeFor, slideOn } from '../shared/brush-planes.js';
 import { FACE_UNIT, bodyOf } from '../shared/space-layout.js';
@@ -66,7 +67,8 @@ export function packStroke(meta, pts, solid) {
   if (pts.some((p) => Math.abs(p.z) > 1e-7 * SPACE_UNIT)) {
     let tol = tolerance;
     for (;;) {
-      const slim = simplifyDeep(pts, tol);
+      const thin = simplifyDeep(pts, tol);
+      const slim = tol === tolerance ? keepTurns(pts, thin, tol) : thin;
       bytes = encodePoints(slim, ox, oy, q);
       const depths = encodeSteps(slim.map((p) => p.z), q);
       view.z = toBase64(depths);

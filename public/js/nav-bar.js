@@ -1,4 +1,4 @@
-// Getting around, apart from the drawing tools: move, zoom, see all shapes. volume-spinner.js turns the shape.
+// Getting around, apart from the drawing tools: move, zoom, see all shapes, and the shapes of zoom-shapes.js over a face. volume-spinner.js turns the shape.
 
 import { icon } from './icons.js';
 
@@ -19,7 +19,7 @@ function navButton(glyph, label, title, onClick) {
   return b;
 }
 
-export function createNavBar({ onMove = null, onZoom, onShapes }) {
+export function createNavBar({ onMove = null, onZoom, onShapes, onGuides, guides = false }) {
   const bar = document.createElement('div');
   bar.className = 'nav-bar ui-adaptive hidden';
   bar.setAttribute('role', 'toolbar');
@@ -28,9 +28,12 @@ export function createNavBar({ onMove = null, onZoom, onShapes }) {
   const zoomIn = navButton('plus', 'Zoom In', 'Zoom in (+)', () => onZoom(1));
   const zoomOut = navButton('minus', 'Zoom Out', 'Zoom out (−)', () => onZoom(-1));
   const shapes = navButton('shapes', 'Shapes', 'Fly out to all shapes (O)', onShapes);
+  const guide = navButton('guides', 'Guides', 'Show a 3D shape for every step of zoom', () => setGuides(onGuides()));
+  const setGuides = (on) => { guide.classList.toggle('active', on); guide.setAttribute('aria-pressed', String(on)); };
+  setGuides(guides);
   zoomIn.classList.add('nav-zoom');
   zoomOut.classList.add('nav-zoom');
-  bar.append(...(move ? [move] : []), zoomIn, zoomOut, shapes);
+  bar.append(...(move ? [move] : []), zoomIn, zoomOut, guide, shapes);
   document.body.append(bar);
   return {
     setMoveActive(on) {

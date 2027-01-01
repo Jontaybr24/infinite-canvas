@@ -674,6 +674,17 @@ const parts = {
     await p.look('phone-free');
     const small = await p.evaluate(() => [...document.querySelectorAll('button')].filter((n) => { const r = n.getBoundingClientRect(); return r.width > 0 && getComputedStyle(n).visibility !== 'hidden' && (r.right > innerWidth + 1 || r.left < -1 || r.bottom > innerHeight + 1); }).map((n) => n.textContent.slice(0, 20)));
     check(small.length === 0, 'no button is cut off', small);
+    const side = await visit('/?s=cube&f=1&z=2', { w: 800, h: 360, touch: true });
+    const guides = side.locator('.nav-tool', { hasText: 'Guides' });
+    await guides.click();
+    check(await guides.getAttribute('aria-pressed') === 'true', 'Guides switches the zoom shapes on');
+    await side.look('phone-side');
+    const [bar, top] = await side.evaluate(() => [document.querySelector('.nav-bar').getBoundingClientRect().top, document.querySelector('.coords-share').getBoundingClientRect().bottom]);
+    check(bar > top, 'and the bar has room on a phone held sideways', `${bar} > ${top}`);
+    await side.reload();
+    await side.waitForTimeout(1500);
+    check(await guides.getAttribute('aria-pressed') === 'true', 'the choice is remembered');
+    await side.done();
     await p.done();
   },
 };

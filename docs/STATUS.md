@@ -156,14 +156,13 @@
   - Tried and dropped: leaving out more points (no gain over what pages do already), a coder of our own instead of Brotli (3 bytes a mark), 1,024 marks a block (3 bytes).
 - v1.9.1 (owner's wish, by Claude Opus 5.6): Safe Mode finds filled drawings (`public/js/nsfw-blobs.js`): hatched rings, soft discs, pointed shapes, and "V" for "U"; a shadow or highlight on a hidden word goes with it. Rebuilt from screenshots of the live site in `test/safe-mode-tricks.test.js`. Judged on all 636,000 marks of a copy of the live canvases: 28 more marks hidden, all of them highlights of hidden words, none shown again.
   - Left alone on purpose: a single brown smear with a dark blob. Too much else looks like that.
+- v1.10.0 (owner's wishes, by Claude Opus 5.6): lining up 3D drawings.
+  - Fixed: a line with a corner was saved as a wide arc, on the flat canvas as well, so 3D marks left the spot the guides had shown. Points that are left out to save room made the smoothing cut corners; `public/shared/keep-turns.js` keeps a point on both sides of every sharp turn. Marks saved before stay as they are.
+  - Looking around in Fly has no limit and no fixed horizon; every drag turns the view by its full length. Free never had a limit. The test that asked for a level horizon now asks for this instead.
+  - `public/js/zoom-shapes.js`: a shape for every whole Z, in Free and Fly always, on a face with the Guides button (off at first, remembered on the device). They sit around the middle of the view and their size follows the shorter side of the screen, so they are not the same on two different screens.
 - Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
 
 ## Remaining
-- **First after the reset, before the spaces (owner's wishes, 2027-01-01):**
-  1. Bug: 3D marks do not land where the guides show them. Seen on Cube, Face 3, Free view, far from the middle (X 12240.1, Y -415216.7, Z +3.11, mode Y + Z at Z -182; and X 12216.4, Y -415199.7, Z +2.34, mode X + Z at Z -177). Reproduce there first, and write a failing test. Cause not known yet.
-  2. Turning the camera has no limit anymore: it never locks at an angle (Free; check Fly too).
-  3. A guide shape at every 1 unit of zoom. People pass through them as they zoom; they are for lining up 3D drawings.
-  4. A switch in Face view that shows or hides the 3D shapes.
 - Real phones and other browsers than Chrome have not been tried.
 
 ## Measured v0.1.2.0 Benchmarks (on copy of live 90.00%-full, 351,122-stroke, 46-sheet Canvas #3)

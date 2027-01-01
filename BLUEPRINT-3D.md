@@ -23,8 +23,11 @@ Items marked **(call)** are the author's choices, not the owner's; change them i
   (`volume-look.js`). Each wall is a plane that goes on past its edges and fades out. Smaller drawings lie nested towards the middle, bigger ones
   further out. Zooming moves only the drawings, never the frame of the volume: they grow from the middle, dissolve on the walls in front
   once they are too big, and stay large on the walls at the back.
+- **A shape for every whole Z. (v1.10)** At Z = n the shape of n is as big as the volume; it grows with the drawings until the person has passed
+  through it (`zoom-shapes.js`). Free and Fly always show them. The Guides button shows them on a flat face too; there the front of each shape has its
+  true size on the canvas, and only its depth is in perspective.
 - **Fly. (v1.8)** The corner switch is `Face | Free | Fly`. Fly is the picture of Free with the eye somewhere else (`volume-fly.js`), so going over
-  to it moves nothing. A drag looks around with a level horizon, W A S D or the arrows fly, E and Q go up and down, Shift is faster, the wheel flies
+  to it moves nothing. A drag looks around without any limit (no level horizon since v1.10), W A S D or the arrows fly, E and Q go up and down, Shift is faster, the wheel flies
   forward and back; two fingers move, a pinch flies. F lands on the nearest face (the one the bar names), 0 goes back in front of the volume, the
   small shape turns the volume where it is seen. With the 3D brush on a drag paints, the right button looks, and Shift and Ctrl belong to the brush;
   nobody flies in the middle of a line. A free hand line is as deep as the middle of the volume, or at arm's length once that is closer. Reduced

@@ -1,5 +1,6 @@
 // Pointer, touch, trackpad, mouse wheel, and keyboard input handling.
 
+import { keepTurns } from '../shared/keep-turns.js';
 import { encodePoints, simplifyPoints, toBase64 } from '../shared/codec.js';
 import { leanMark } from '../shared/lean.js';
 import { brushCursorDiameter } from './brush-cursor.js';
@@ -25,7 +26,7 @@ export function shouldSliceZStroke(startZoom, curZoom, elapsedMs, stepOctaves = 
 
 export function fitPointsToByteBudget(pts, ox, oy, q, baseTol, maxPoints = MAX_POINTS, maxBytes = MAX_STROKE_BYTES) {
   let tol = Math.max(1e-7, baseTol);
-  let simplified = simplifyPoints(pts, tol);
+  let simplified = keepTurns(pts, simplifyPoints(pts, tol), tol);
   if (simplified.length > maxPoints) simplified = simplified.slice(0, maxPoints);
   let bytes = encodePoints(simplified, ox, oy, q);
 

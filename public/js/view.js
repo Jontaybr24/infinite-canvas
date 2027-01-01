@@ -9,6 +9,7 @@ import { bindNsfwToggle } from './safe-mode.js';
 import { initHudLayout, notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 import { createTimeBar } from './time-bar.js';
 import { createNavBar } from './nav-bar.js';
+import { createFaceShapes } from './zoom-shapes.js';
 import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
 import { createVisitGate } from './visit-gate.js';
 import { createAccountHud } from './account-hud.js';
@@ -64,7 +65,9 @@ function goOrigin() {
   return true;
 }
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
-const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes });
+const faceShapes = createFaceShapes({ renderer, camera, solidState });
+renderer.setOverlayDraw(faceShapes.paint);
+const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes, onGuides: faceShapes.toggle, guides: faceShapes.on });
 const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
 // The face in front of the visitor, also while they turn a shape

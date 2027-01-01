@@ -174,7 +174,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     if (flight && flight.landing) { flight.next = air ? 'fly' : 'free'; return; }
     const changed = flies !== air;
     flies = air && Boolean(painter());
-    if (flies && !fly) { fly = createFly({ name, face, q }); if (fresh || flight) fly.loose = 0; }
+    if (flies && !fly) { fly = createFly({ q }); if (fresh || flight) fly.loose = 0; }
     if (fresh || open < 1) travel({ q: tilted(name, face), open: 1 }, OPEN_MS);
     else if (changed && !flies && fly) travel({ open: 1 }, OPEN_MS);
     else if (changed) { aim(); moved(); onChange(); }
@@ -255,7 +255,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   function spin(axis, angle) {
     const before = q;
     q = quatNorm(quatMul(quatAxisAngle(...axis, angle), q));
-    if (fly) fly.orbit(before, q, face);
+    if (fly) fly.orbit(before, q);
   }
   // Fly: a drag by pixels of the screen looks around, and a step goes right, down and ahead, 1 = the way to the middle in Free
   function lookAround(dx, dy) {
@@ -371,7 +371,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         flight = null;
         movedAt = now;
         if (landing) return { next };
-        if (flies) fly.seat(q, face); else fly = null;
+        if (flies) fly.seat(q); else fly = null;
         aim();
         onChange();
       }
@@ -425,7 +425,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     if (!eye || !painter()) return;
     flies = true;
     frameFace = linked;
-    fly = createFly({ name, face, q, eye });
+    fly = createFly({ q, eye });
     face = nearestFace(name, fly.eye, quatToMat(q));
   }
   function settleAt(x, y, z) {

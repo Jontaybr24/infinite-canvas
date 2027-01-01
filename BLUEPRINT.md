@@ -67,6 +67,8 @@ public/shared/volume-math.js  the volume: walls that show every canvas of a shap
 public/shared/volume-look.js  how the open volume is seen: perspective, planes, and where 3D drawings lie in it
 public/js/volume-view.js  Face | Free | Fly inside the volume: turns, landing, the flight to Origin   volume-scene.js paints it
 public/js/volume-fly.js   Fly: where the eye is, looking around, held keys, the nearest face
+public/js/zoom-shapes.js  a shape for every whole Z that the person zooms through, in the volume and (Guides) on a face
+public/shared/keep-turns.js  keeps corners sharp when points of a line are left out
 public/js/volume-gl.js    puts the pictures of the walls on planes in perspective (WebGL 2; without it the volume is seen straight on)
 public/js/volume-ends.js  both ends of a flight are the flat canvas itself, so nothing moves when a turn lands
 public/js/volume-layers.js  the pictures on its walls: loading, sorting into sheets of glass, painting bit by bit
@@ -81,7 +83,7 @@ public/js/space-air.js    everything in the air around the front shape   space-l
 public/js/space-paint.js  paints 3D marks and finds the one under a finger
 public/js/space-brush.js  the 3D brush   space-guide.js its three anchor lines   public/shared/brush-planes.js its planes and what Ctrl and Shift swap   pen-pressure.js shared with input.js
 public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
-public/js/nav-bar.js      move, zoom, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
+public/js/nav-bar.js      move, zoom, Guides, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
 public/js/face-textures.js bounded <=38 MB face cache
 public/js/contributors-panel.js Gallery Contributors drawer   public/js/whats-new.js What's New feed & unread badges
 public/js/visit-gate.js   18+ prompt (only when turning Safe Mode off) & Master fresh-visit announcements   public/js/pwa.js SW registration & install prompt

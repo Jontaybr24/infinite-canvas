@@ -1,5 +1,5 @@
 // Paints the volume: the walls with everything drawn on them, sheet by sheet and on past their edges, the marks of the 3D
-// brush between them, the edges of the volume, and the smaller copies inside that show how deep things are.
+// brush between them, the edges of the volume, and a shape for every whole Z that the person zooms through (zoom-shapes.js).
 // What `look` holds is described in volume-look.js. The frame of the volume stays as it is while the person zooms; the
 // drawings grow from its middle until they are large on the walls at the back.
 
@@ -13,11 +13,11 @@ import { fillClaim } from './claims.js';
 import { linesFrom } from './dive-layer.js';
 import { cornerSpot, paintFaceNumber } from './face-number.js';
 import { faceNumber } from './solid-state.js';
+import { paintZoomShapes } from './zoom-shapes.js';
 
 const NUMBER = 0.3; // height of the numbers on the walls, in face units,
 const NUMBER_PX = 36; // and at most this on the screen
 const MAX_CLAIMS = 60; // backgrounds of claimed spaces on one wall
-const INSIDE = [0.5, 0.25, 0.125]; // the smaller copies
 const PAST_EDGE = 0.62; // strength of what lies beyond the edges
 const FAR_WALLS = 0.9;
 const BG_PX = 64;
@@ -30,12 +30,12 @@ function outline(ctx, l, plane, poly, size) {
   ctx.closePath();
 }
 
-// Edges of the copy of a shape that is `size` times as big as the volume.
-export function paintLevel(ctx, l, size, color, width) {
+// The edges of the volume itself, around the flat square that has only one wall
+function paintBody(ctx, l, color) {
   ctx.strokeStyle = color;
-  ctx.lineWidth = width;
+  ctx.lineWidth = 1;
   for (const face of bodyOf(l.name).faces) {
-    outline(ctx, l, planeOf(l, face, size), face.poly, l.wall * size);
+    outline(ctx, l, planeOf(l, face), face.poly, l.wall);
     ctx.stroke();
   }
 }
@@ -260,14 +260,13 @@ export function createVolumeScene({ dives, isHidden, claims = null, painter = ()
 
       paintWalls(faces.filter((f) => f.facing <= 0), false);
       if (open > 0.02) {
-        INSIDE.forEach((size, i) => {
-          ctx.globalAlpha = open * (dark ? 0.36 : 0.3) * (1 - i * 0.22);
-          paintLevel(ctx, l, size, dark ? '#c4b5fd' : '#7c5cd6', 1);
-        });
-        if (flat) paintLevel(ctx, l, 1, `rgb(${edge})`, 1);
+        paintZoomShapes(ctx, l, false);
+        ctx.globalAlpha = open * 0.25;
+        if (flat) paintBody(ctx, l, `rgb(${edge})`);
         ctx.globalAlpha = 1;
       }
       paintWalls(faces.filter((f) => f.facing > 0), true);
+      if (open > 0.02) paintZoomShapes(ctx, l, true);
       if (!flat) paintNumbers(ctx, l, faces, dpr);
       if (inside && inside.marks) inside.marks(ctx); // after the walls, or a painted wall would hide them from some sides
       if (inside && inside.over) inside.over(ctx);

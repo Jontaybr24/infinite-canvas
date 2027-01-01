@@ -11,6 +11,7 @@ import { bindNsfwToggle } from './safe-mode.js';
 import { initHudLayout } from './hud-layout.js';
 import { brushCursorDiameter, createBrushCursor } from './brush-cursor.js';
 import { createNavBar } from './nav-bar.js';
+import { createFaceShapes } from './zoom-shapes.js';
 import { createSolidState, formatFaceLabel, parseSolidFromSearch, solidDisplayName } from './solid-state.js';
 import { connectEvents, deleteStroke, fetchClaims, fetchState, postStroke } from './net.js';
 import { createClaims } from './claims.js';
@@ -205,10 +206,13 @@ let meState = { ink: 1_500_000, inkMax: 1_500_000, refillPerSec: 1_500_000 / 360
 
 let input = null;
 let solidCtrl = null;
+const faceShapes = createFaceShapes({ renderer, camera, solidState });
 const navBar = createNavBar({
   onMove: () => input.setHandMode(!input.handMode),
   onZoom: (dir) => input.zoomStep(dir),
   onShapes: () => showAllShapes(),
+  onGuides: () => faceShapes.toggle(),
+  guides: faceShapes.on,
 });
 const goFree = () => ensureSolidController().then((c) => c.setFree());
 // To 0, 0, 0 on the first face. False on that face itself, where a plain glide is enough.
@@ -522,6 +526,7 @@ async function handleUndo() {
 }
 
 renderer.setOverlayDraw((ctx, vw, vh) => {
+  faceShapes.paint(ctx, vw, vh);
   if (spotlight) drawSpotlight(ctx, vw, vh);
   if (!eraserCursor) return;
   ctx.save();

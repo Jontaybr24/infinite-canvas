@@ -14,21 +14,13 @@ const START_MS = 90; // it takes so long to get going,
 const STOP_MS = 170; // and to come to rest
 const NUDGE_MS = 70; // a step of the wheel is spread out over this
 const MOST = 4; // further out there is nothing left to see
-const STEEPEST = 1.5; // looking up or down, in radians
 const LOOK = 1.7; // a drag turns a bit further than the picture under the hand, or looking back would take many
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const row = (M, i) => M.slice(i * 3, i * 3 + 3);
 const intoShape = (M, v) => [0, 1, 2].map((i) => M[i] * v[0] + M[3 + i] * v[1] + M[6 + i] * v[2]);
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export const inFront = (M) => row(M, 2).map((v) => -v); // where the eye is in Free
-
-// Which way is up: the top of the face, when it is upright on the screen, or else the top of the screen
-export function upOf(name, face, M) {
-  const { V } = getShape(name).faces[face];
-  return Math.abs(dot(row(M, 0), V)) < 0.02 && dot(row(M, 1), V) > 0.3 ? V.map((v) => -v) : row(M, 1).map((v) => -v);
-}
 
 // The face whose middle is closest to the eye; of two that are equally far, the one it looks at
 export function nearestFace(name, eye, M) {
@@ -45,10 +37,8 @@ export function nearestFace(name, eye, M) {
   return best;
 }
 
-export function createFly({ name, face, q, eye = null }) {
-  const M0 = quatToMat(q);
-  let at = eye ? eye.slice() : inFront(M0);
-  let up = upOf(name, face, M0);
+export function createFly({ q, eye = null }) {
+  let at = eye ? eye.slice() : inFront(quatToMat(q));
   let speed = [0, 0, 0]; // in the view
   let want = null; // { dir, fast }
   let owed = [0, 0, 0]; // steps that still have to be flown, in the shape
@@ -72,19 +62,15 @@ export function createFly({ name, face, q, eye = null }) {
     // How far the eye is from the volume, at most 1: close by, walls are not hidden for being seen from the side
     get near() { return 1 + (Math.min(1, Math.hypot(...at)) - 1) * fly.loose; },
 
-    // Looks around by a drag, whose length is in distances of the eye. Returns the new turn.
+    // Looks around by a drag, whose length is in distances of the eye. Returns the new turn. It always follows the hand:
+    // there is no up or down here, so nothing stops straight above or below.
     look(turn, dx, dy) {
-      const M = quatToMat(turn);
-      const pitch = Math.asin(clamp(dot(row(M, 2), up), -1, 1));
-      const next = clamp(pitch + dy * LOOK, Math.min(pitch, -STEEPEST), Math.max(pitch, STEEPEST));
-      const yawed = quatMul(quatAxisAngle(...matMulVec(M, up).map((v) => -v), dx * LOOK), turn);
-      return quatNorm(quatMul(quatAxisAngle(1, 0, 0, pitch - next), yawed));
+      const far = Math.hypot(dx, dy);
+      return far > 0 ? quatNorm(quatMul(quatAxisAngle(-dy / far, dx / far, 0, far * LOOK), turn)) : turn;
     },
     // The volume is turned where it is on the screen: the eye goes around it.
-    orbit(before, after, front) {
-      const M = quatToMat(after);
-      at = intoShape(M, matMulVec(quatToMat(before), at));
-      up = upOf(name, front, M);
+    orbit(before, after) {
+      at = intoShape(quatToMat(after), matMulVec(quatToMat(before), at));
     },
     // Keys that are held: a direction of the view, or null
     steer(dir, fast = false) { want = dir && dir.some(Boolean) ? { dir: dir.map((v) => v / Math.hypot(...dir)), fast } : null; },
@@ -105,10 +91,8 @@ export function createFly({ name, face, q, eye = null }) {
     },
     stop() { speed = [0, 0, 0]; owed = [0, 0, 0]; },
     // In front of the volume again, as in Free
-    seat(turn, front) {
-      const M = quatToMat(turn);
-      at = inFront(M);
-      up = upOf(name, front, M);
+    seat(turn) {
+      at = inFront(quatToMat(turn));
       fly.loose = 1;
       fly.stop();
     },

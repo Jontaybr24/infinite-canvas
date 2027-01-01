@@ -150,6 +150,20 @@ const RELEASE_NOTES = [
       '- Nothing Lost: every old drawing keeps its exact shape, however far you zoom in.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v1.10.0',
+    title: 'Line Up Your 3D Drawings',
+    showOnVisit: false,
+    body: [
+      'It is easier now to put things exactly where you want them:',
+      '- Zoom Shapes: in Free and Fly there is a shape for every step of zoom. Each has its number, and you pass through them as you zoom in.',
+      '- Guides: the new button next to the canvas shows the same shapes while you draw on a face. Press it again to hide them.',
+      '- Sharp Corners: a line with a corner keeps it after you let go. Before, it could turn into a curve.',
+      '- Fly: look around as far as you like. Nothing stops you at the top or the bottom anymore.',
+      '- Safe Mode: it finds more rude drawings.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {
