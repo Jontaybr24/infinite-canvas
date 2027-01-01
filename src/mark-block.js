@@ -4,7 +4,7 @@
 import zlib from 'node:zlib';
 import { BRUSH_META, BRUSH_META_MAP } from '../public/shared/brushes/meta.js';
 import { decodePoints, inkCost, measurePoints } from '../public/shared/codec.js';
-import { leanMark, originGrid, stepWidth, stepZoom, widthStep, zoomStep } from '../public/shared/lean.js';
+import { PRESSURE_STEP, leanMark, originGrid, stepWidth, widthStep } from '../public/shared/lean.js';
 
 const VERSION = 1;
 const QUALITY = 11;
@@ -50,7 +50,7 @@ class Reader {
   }
 }
 
-// The varints of a mark's points: always steps of two, only the first pressure is a place of its own
+// The varints of a mark's points
 const readSteps = (pts) => {
   const r = new Reader(pts);
   const out = [];
@@ -68,9 +68,9 @@ function columnsOf(rows) {
   const col = Object.fromEntries(COLUMNS.map((c) => [c, new Writer()]));
   const people = new Map();
   const colors = new Map();
+  const zooms = new Map(); // q, exactly: most marks share it with others
   let id = 0;
   let time = 0;
-  let zoom = 0;
   let ox = 0;
   let oy = 0;
   for (const row of rows) {
@@ -89,9 +89,8 @@ function columnsOf(rows) {
     col.color.int(colors.get(row.color));
     col.opacity.byte(Math.round(m.opacity * 100));
     col.width.int(widthStep(m.width, m.q));
-    const z = zoomStep(m.q);
-    col.zoom.int(z - zoom);
-    zoom = z;
+    if (!zooms.has(m.q)) zooms.set(m.q, zooms.size);
+    col.zoom.int(zooms.get(m.q));
     if (!SEEDLESS.has(row.brush)) for (let s = 0; s < 32; s += 8) col.seed.byte((row.seed >>> s) & 255);
     const grid = originGrid(m.q);
     col.ox.int(Math.round(m.ox / grid) - Math.round(ox / grid));
@@ -101,17 +100,23 @@ function columnsOf(rows) {
     const steps = readSteps(m.pts);
     const n = steps.length / 3;
     col.count.int(n);
+    let was = 0;
+    let p = 0;
     for (let i = 0; i < n; i++) {
       if (i > 0) {
-        col.x.int(steps[i * 3] / 2);
-        col.y.int(steps[i * 3 + 1] / 2);
+        // How a step differs from the last one: smaller numbers
+        col.x.int(steps[i * 3] - (i > 1 ? steps[i * 3 - 3] : 0));
+        col.y.int(steps[i * 3 + 1] - (i > 1 ? steps[i * 3 - 2] : 0));
       }
-      col.p.int(steps[i * 3 + 2]);
+      p += steps[i * 3 + 2];
+      const now = Math.round(p / PRESSURE_STEP);
+      col.p.int(now - was);
+      was = now;
     }
   }
   const parts = COLUMNS.map((c) => col[c].done());
   const head = Buffer.from(JSON.stringify({
-    n: rows.length, sizes: parts.map((p) => p.length), people: [...people.keys()].map((p) => JSON.parse(p)), colors: [...colors.keys()],
+    n: rows.length, sizes: parts.map((p) => p.length), people: [...people.keys()].map((p) => JSON.parse(p)), colors: [...colors.keys()], zooms: [...zooms.keys()],
   }));
   const size = Buffer.alloc(4);
   size.writeUInt32LE(head.length);
@@ -141,14 +146,13 @@ export function unpackMarks(block) {
   if (block[0] !== VERSION) throw new Error(`Unknown block version ${block[0]}`);
   const raw = zlib.brotliDecompressSync(block.subarray(1));
   const start = 4 + raw.readUInt32LE(0);
-  const { n, sizes, people, colors } = JSON.parse(raw.toString('utf8', 4, start));
+  const { n, sizes, people, colors, zooms } = JSON.parse(raw.toString('utf8', 4, start));
   const col = {};
   let at = start;
   COLUMNS.forEach((c, i) => { col[c] = new Reader(raw.subarray(at, at += sizes[i])); });
   const rows = [];
   let id = 0;
   let time = 0;
-  let zoom = 0;
   let ox = 0;
   let oy = 0;
   for (let k = 0; k < n; k++) {
@@ -159,8 +163,7 @@ export function unpackMarks(block) {
     const color = colors[col.color.int()];
     const opacity = col.opacity.byte() / 100;
     const wide = col.width.int();
-    zoom += col.zoom.int();
-    const q = stepZoom(zoom);
+    const q = zooms[col.zoom.int()];
     const width = stepWidth(wide, q);
     let seed = 0;
     if (!SEEDLESS.has(brush)) for (let s = 0; s < 32; s += 8) seed = (seed | (col.seed.byte() << s)) >>> 0;
@@ -173,10 +176,16 @@ export function unpackMarks(block) {
     let x = 0;
     let y = 0;
     let p = 0;
+    let level = 0;
+    let dx = 0;
+    let dy = 0;
     for (let i = 0; i < count; i++) {
-      const dx = i > 0 ? col.x.int() * 2 : 0;
-      const dy = i > 0 ? col.y.int() * 2 : 0;
-      const dp = col.p.int();
+      if (i > 0) {
+        dx += col.x.int();
+        dy += col.y.int();
+      }
+      level += col.p.int();
+      const dp = Math.min(255, level * PRESSURE_STEP) - p;
       pts.int(dx);
       pts.int(dy);
       pts.int(dp);

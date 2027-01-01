@@ -40,7 +40,9 @@ Each task ends in a commit, so a usage limit costs at most one task. Order of wo
 | Sealed, grid 0.25 px, tolerance 0.15 px, 64 pressure steps | 42 |
 | Sealed, 0.5 px, 0.3 px, 16 steps: corners visibly rounder, **not used** | 31 |
 
-Chosen: grid 0.25 px, tolerance 0.1 px, 64 steps. About 45 bytes, so 1 GB holds about 20 million marks. Pixels are those of the zoom the mark was drawn at.
+| **Sealed, exact shape (grid 0.125 px, no point left out), 128 steps: used** | 54 |
+
+Grid 0.25 px was planned first. It looks the same at the zoom a mark was drawn at, but far zoomed in it put a dent into a big line, and people zoom into this canvas a lot. So lines keep their exact shape: 54 bytes, 57 with everything around them, and 1 GB holds about 18 million marks.
 
 ## Review Focus
 
@@ -56,12 +58,10 @@ Chosen: grid 0.25 px, tolerance 0.1 px, 64 steps. About 45 bytes, so 1 GB holds 
 
 ### Task 1: Lean geometry (`public/shared/lean.js`, `test/lean.test.js`)
 
-**Produces:** `leanMark(mark) -> mark` and `isLean(mark) -> boolean`; a mark is `{ brush, width, opacity, ox, oy, q, points: [{x, y, p}] }`, the result has the same fields plus `pts: Uint8Array`.
+**Produces:** `leanMark(mark) -> mark`; exact shape, round numbers for place, width, opacity and pressure.
 
-Rules: `q = 2^(-z/32) / 8` with whole `z`; origin on a power-of-two grid no coarser than `2q`; point offsets even numbers of `q` (0.25 px); pressure one of 64 steps of 0..255; width in steps of 1/64 octave; opacity in 1/100. Points are left out only while the *drawn* curve (midpoint curve of `rng.js`) stays within 0.1 px. Textured brushes keep all their points, because their grain follows them.
-
-- [ ] Tests: `leanMark` twice gives the same bytes; every spot of the drawn curve moves by at most 0.3 px in all; corners of a square stay within 0.3 px; a dot stays a dot; origin 2^30 and zoom 12 work; textured brushes keep their number of points.
-- [ ] Implement, run `node --test test/lean.test.js`, commit.
+- [x] Tests: twice makes no difference; shape unchanged at every zoom; dots; the far edge of the world.
+- [x] Done. Leaving out more points was tried and gained nothing.
 
 ### Task 2: Blocks (`src/mark-block.js`, `test/mark-block.test.js`)
 
@@ -69,8 +69,8 @@ Rules: `q = 2^(-z/32) / 8` with whole `z`; origin on a power-of-two grid no coar
 
 First byte is the version (1). One column after another: varints, dictionaries for people, brush and color, seed only for textured brushes, then Brotli (quality 9, chosen by time).
 
-- [ ] Tests: 256 mixed marks come back equal in every column; people as numbers or NULL; author names in any script; a damaged buffer throws; under 60 bytes per mark for a made-up drawing.
-- [ ] Implement, measure on the copy with `scripts/measure-blocks.js`, commit.
+- [x] Tests: 256 mixed marks come back equal in every column; people as numbers or NULL; author names in any script; a damaged buffer throws; under 60 bytes per mark for a made-up drawing.
+- [x] Implement, measure on the copy with `scripts/measure-blocks.js`, commit.
 
 ### Task 3: Store (`src/mark-store.js`, `test/mark-store.test.js`, `src/db.js`)
 
@@ -82,28 +82,28 @@ Tables: `mark_blocks(id, canvas_id, first_id, last_id, n, left, minx, maxx, miny
 - `byIds(ids) -> rows`, `inBox(canvasId, box, qMin, qMax, limit) -> rows` (newest first), `after(canvasId, id, limit) -> rows` (rising ids, `strokes` and blocks together), `each(canvasId, fn)`;
 - unpacked blocks are kept in memory up to 16 MB.
 
-- [ ] Tests: seal, then `after` gives the same marks in the same order; `takeOut` then remove, restore and flag work; a second `takeOut` does nothing; sealing again after a restore; an error inside `seal` leaves all as it was.
-- [ ] Implement, commit.
+- [x] Tests: seal, then `after` gives the same marks in the same order; `takeOut` then remove, restore and flag work; a second `takeOut` does nothing; sealing again after a restore; an error inside `seal` leaves all as it was.
+- [x] Implement, commit.
 
 ### Task 4: All readers use the store
 
 Every statement that reads `strokes` must see sealed marks: `spatial-index.js` (loading, `readRows`), `strokes.js` (undo, remove, restore, session removal), `safety.js` and `safety-scan.js` (neighbors, artist's newest marks), `flagged.js`, `flag-reviews.js`, `drawing-reports.js` (`takeOut` first), `contributors.js`, `stats.js`, `reports.js`, `canvas-file.js` (export, delete), `outer.js`, `dives.js`, `claims.js`, `face-cast.js`, `canvases.js`.
 
-- [ ] A test helper seals everything after each write when `SEAL=1` is set; `SEAL=1 node --test test/*.test.js` must pass as well as the plain run.
-- [ ] Move the readers over file by file, commit.
+- [x] A test helper seals everything after each write when `SEAL=1` is set; `SEAL=1 node --test test/*.test.js` must pass as well as the plain run.
+- [x] Move the readers over file by file, commit.
 
 ### Task 5: Sealing in the background, move of the old marks
 
-- [ ] `src/sealer.js`: one block per step, a pause between steps, only while nobody waits; stops cleanly with the server. Backup before the first run (`pre-1.9`). After the first full run the file is made smaller once with `VACUUM`, only if twice its size is free on the disk.
-- [ ] Pages send lean marks (`public/js/input.js` calls `leanMark`), so nothing changes when a mark is sealed.
-- [ ] Try on a copy: count, picture of 6 places before and after, time, file size. Write the numbers into STATUS.md.
+- [x] `src/sealer.js`: one block per step, a pause between steps, only while nobody waits; stops cleanly with the server. Backup before the first run (`pre-1.9`). After the first full run the file is made smaller once with `VACUUM`, only if twice its size is free on the disk.
+- [x] Pages send lean marks (`public/js/input.js` calls `leanMark`), so nothing changes when a mark is sealed.
+- [x] Try on a copy: count, picture of 6 places before and after, time, file size. Write the numbers into STATUS.md.
 
 ### Task 6: Real bytes and memory
 
-- [ ] `src/room.js`: `usedBytes(rootId)` = blocks + ordinary marks × 340; the dashboard shows it as "Room used"; a canvas closes at 300 MB of real bytes. Existing canvases keep their old limit until they close.
-- [ ] `spatial-index.js`: limit by bytes (400 MB) instead of 500,000 marks and 64 sheets; the sheet unused for longest goes first; test with small limits.
-- [ ] Backups: keep the newest 3 the server made itself; check for free disk space first.
-- [ ] Release v1.9.0.
+- [x] `src/room.js`: `usedBytes(rootId)` = blocks + ordinary marks × 340; the dashboard shows it as "Room used"; a canvas still closes at 50 MB, now of real bytes. 300 MB has to wait until sheets are loaded in parts: one sheet of that size would need more than 1 GB of memory.
+- [x] `spatial-index.js`: limit by bytes (400 MB) instead of 500,000 marks and 64 sheets; the sheet unused for longest goes first; test with small limits.
+- [x] Backups: keep the newest 3 the server made itself; check for free disk space first.
+- [ ] Release.
 
 ## v2.0.0 Spaces (own detailed plan after v1.9.0)
 

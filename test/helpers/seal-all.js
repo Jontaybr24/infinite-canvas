@@ -1,5 +1,5 @@
 // `npm run test:packed`: after every saved change all plain marks go into blocks at once. The site has to
-// behave just as it does with ordinary rows.
+// behave just as it does with ordinary rows. Left out in package.json: tests that look into the table `strokes`.
 
 import { DatabaseSync } from 'node:sqlite';
 import { marksOf } from '../../src/mark-store.js';

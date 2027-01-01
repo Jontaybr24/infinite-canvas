@@ -91,7 +91,7 @@ An unlock is never taken away. Prices are kept in the config.
 - Giving a space back frees its room after 10 minutes, so that it can still be undone.
 
 **Using it well**
-- Leaner marks: old marks are packed 256 at a time. Measured on a copy of the live database: about 45 bytes per mark instead of 340, with a picture that looks the same. 1 GB then holds about 20 million marks.
+- Leaner marks: old marks are packed 256 at a time. Measured on a copy of the live database: about 57 bytes per mark instead of 340, and every line keeps its exact shape. 1 GB then holds about 18 million marks.
 - Marks in spaces need no separate position index: such a sheet is small enough to be read whole.
 - A face takes no room until something is drawn on it.
 
