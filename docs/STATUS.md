@@ -154,6 +154,8 @@
   - Known: "and shows the same picture" of `view3d` fails (also in v1.8.0) when several browsers run at once, and `test/safe-mode-hands.test.js` failed once under load with "statement has been finalized".
   - Canvases still close at 50 MB (`CANVAS_MAX_MB`), not at the 300 MB of the design: a sheet is held in memory as a whole, and one of 300 MB would need more than 1 GB. Load sheets in parts before raising it.
   - Tried and dropped: leaving out more points (no gain over what pages do already), a coder of our own instead of Brotli (3 bytes a mark), 1,024 marks a block (3 bytes).
+- v1.9.1 (owner's wish, by Claude Opus 5.6): Safe Mode finds filled drawings (`public/js/nsfw-blobs.js`): hatched rings, soft discs, pointed shapes, and "V" for "U"; a shadow or highlight on a hidden word goes with it. Rebuilt from screenshots of the live site in `test/safe-mode-tricks.test.js`. Judged on all 636,000 marks of a copy of the live canvases: 28 more marks hidden, all of them highlights of hidden words, none shown again.
+  - Left alone on purpose: a single brown smear with a dark blob. Too much else looks like that.
 - Next: `docs/superpowers/specs/2026-12-31-spaces-and-free-roam-design.md` (approved by the owner) and the plan in `docs/superpowers/plans/`.
 
 ## Remaining

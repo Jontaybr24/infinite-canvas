@@ -7,6 +7,7 @@ import {
   detectSwastikaCluster,
   extractStrokeFeatures,
 } from './nsfw-shapes.js';
+import { findFilled, findHatchedArch, withoutHatching } from './nsfw-blobs.js';
 import { sameInk } from './nsfw-features.js';
 import { detectBloodSplatter } from './nsfw-gore.js';
 import { goesOn, jointLines, writingLines } from './nsfw-lines.js';
@@ -274,26 +275,57 @@ function findShape(feats, threshold) {
   const swastika = detectSwastikaCluster(feats);
   if (swastika >= threshold) return { score: swastika, category: 'hate', reason: 'hate_symbol', feats };
 
+  return findOutlined(feats, feats, threshold) || findHatched(feats, threshold);
+}
+
+// `lines` is what is looked at, `feats` all of the drawing
+function findOutlined(lines, feats, threshold) {
   let best = null;
-  const phallic = detectPhallicCluster(feats);
+  const phallic = detectPhallicCluster(lines);
   if (phallic.score >= threshold) {
     best = { score: phallic.score, category: 'nsfw', reason: 'shape', feats };
     const core = phallic.coreIndices;
     if (core && core.length >= 2 && core.length < feats.length) {
-      const box = boundsOf(core.map((k) => feats[k]));
+      const own = new Set(core.map((k) => lines[k]));
+      const box = boundsOf([...own]);
       const span = Math.max(box.maxx - box.minx, box.maxy - box.miny);
-      const coreSet = new Set(core);
-      best.feats = feats.filter((f, k) => coreSet.has(k) || (
+      best.feats = feats.filter((f) => own.has(f) || (
         !f.isWash && f.extent <= span * 0.55
         && f.cx >= box.minx && f.cx <= box.maxx && f.cy >= box.miny && f.cy <= box.maxy
       ));
     }
   }
-  const pair = detectAnatomicalPairCluster(feats);
+  const pair = detectAnatomicalPairCluster(lines);
   if (pair >= threshold && (!best || pair > best.score)) {
     best = { score: pair, category: 'nsfw', reason: 'anatomy', feats };
   }
   return best;
+}
+
+// The same with round parts that are hatched, for which both of them have to be
+function findHatched(feats, threshold) {
+  const plain = withoutHatching(feats);
+  const arch = plain && findHatchedArch(feats, plain);
+  if (arch) return { score: 0.85, category: 'nsfw', reason: 'shape', feats: arch };
+  const phallic = plain && detectPhallicCluster(plain.lines);
+  if (!phallic || phallic.score < threshold || !phallic.coreIndices) return null;
+  return phallic.coreIndices.slice(0, 2).every((k) => plain.hatched.has(plain.lines[k]))
+    ? findOutlined(plain.lines, feats, threshold) : null;
+}
+
+const follows = (f, l) => l.extent <= f.extent * 1.5 && f.extent <= l.extent * 1.5 && Math.abs(f.cx - l.cx) + Math.abs(f.cy - l.cy) <= l.extent * 0.6
+  && f.pts.every((p) => l.pts.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= l.extent * 0.2));
+
+// Strokes that follow those of a word: a shadow, or the same letters once more in another color
+function secondPass(letters, items, used) {
+  const own = new Set(letters);
+  const box = boundsOf(letters);
+  const tall = Math.max(...letters.map((f) => f.extent));
+  const pad = tall * 0.2;
+  const hands = new Set(letters.map((f) => f.rec.artist));
+  const inWord = (f) => !own.has(f) && hands.has(f.rec.artist) && !f.empty && !used.has(f.id) && f.extent <= tall * 1.3 && f.extent >= tall * 0.2
+    && f.minx >= box.minx - pad && f.maxx <= box.maxx + pad && f.miny >= box.miny - pad && f.maxy <= box.maxy + pad;
+  return items.filter((f) => inWord(f) && letters.some((l) => follows(f, l)));
 }
 
 // Blobs and drops of the same red within a splatter, however much thicker or thinner their strokes are.
@@ -310,7 +342,7 @@ function withStains(feats, items) {
 // opts.maxSteps: stop looking for words after that much work; the regions then have `cut` set.
 export function analyzeStrokesForNsfw(records, opts = {}) {
   const threshold = opts.threshold ?? DETECTION_THRESHOLD;
-  const focus = opts.focusIds || null;
+  let focus = opts.focusIds || null;
   if (!records) return [];
 
   const items = [];
@@ -323,6 +355,10 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
     if (!focus) f.letGo();
   }
   if (items.length === 0) return [];
+  if (focus) { // a second pass over a letter belongs to what the first one is part of
+    const added = items.filter((f) => focus.has(f.id) && !f.empty);
+    focus = new Set([...focus, ...items.filter((l) => !l.empty && added.some((f) => f !== l && follows(f, l))).map((l) => l.id)]);
+  }
 
   const regions = [];
   const addRegion = (feats, info) => {
@@ -333,12 +369,19 @@ export function analyzeStrokesForNsfw(records, opts = {}) {
   const byId = new Map(items.map((f) => [f.id, f]));
   const addWords = (hits) => {
     for (const h of hits) {
-      for (const id of h.strokeIds) used.add(id);
-      addRegion(h.strokeIds.map((id) => byId.get(id)), { score: h.score, category: h.category, reason: h.reason, word: h.word });
+      const letters = h.strokeIds.map((id) => byId.get(id));
+      const feats = [...letters, ...secondPass(letters, items, used)];
+      for (const f of feats) used.add(f.id);
+      addRegion(feats, { score: h.score, category: h.category, reason: h.reason, word: h.word });
     }
   };
   allowSteps(opts.maxSteps ?? Infinity);
   addWords(findWords(items, focus));
+
+  for (const feats of findFilled(items.filter((f) => !used.has(f.id) && !f.empty), focus)) {
+    for (const f of feats) used.add(f.id);
+    addRegion(feats, { score: 0.85, category: 'nsfw', reason: 'anatomy' });
+  }
 
   let last = [];
   for (const feats of clusterByScaleAndSpace(items.filter((f) => !used.has(f.id) && !f.empty))) {

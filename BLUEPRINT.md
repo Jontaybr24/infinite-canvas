@@ -104,6 +104,7 @@ public/js/claim-mode.js   "Claim a Space": the frame, what is in its way, Next F
 public/js/report-mode.js  "Report a Drawing" from the menu: tap a mark, its drawing is framed, reason, send (loaded on first use)
 public/js/nsfw-shapes.js  anatomical/symbol detectors + stroke features
 public/js/nsfw-phallic.js phallic shape detector + rocket/balloon/eyes guards
+public/js/nsfw-blobs.js   drawings that are filled: hatched rings, soft discs, pointed shapes, without trusting single lines
 public/js/nsfw-gore.js    splattered blood
 public/js/nsfw-lines.js   which strokes may be a line of writing (no frames, dashes or underlines)
 public/js/nsfw-read.js    reads words stroke after stroke: tilted, spread out, drawn out, starred

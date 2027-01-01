@@ -114,13 +114,14 @@ function scoreShaftDirection(feats, skipA, skipB, mx, my, ax, ay, px, py, avgExt
     });
   }
 
+  const isFlower = feats.filter((f) => f.isRoundLobe).length > 4; // or the blades of a fan
   // Both sides of the shaft are drawn with one pen, in strokes longer than the round parts are wide.
   const drawnWith = (ink) => {
     let inkMin = Infinity; let inkMax = -Infinity; let inkLen = 0;
     for (let i = 0; i < proj.length; i++) {
       const { u, v, k } = proj[i];
       const f = feats[k];
-      if ((f.isRoundLobe && f.aspect < 1.5) || !sameInk(f.rec.color, ink)) continue;
+      if ((f.isRoundLobe && f.aspect < 1.5 && (isFlower || f.rCv < 0.22)) || !sameInk(f.rec.color, ink)) continue;
       if (f.extent > inkLen) inkLen = f.extent;
       if (u < uBodyLo || u > uBodyHi) continue;
       if (v < inkMin) inkMin = v;
