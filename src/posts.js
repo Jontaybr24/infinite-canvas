@@ -231,6 +231,23 @@ const RELEASE_NOTES = [
       '- Without an account you can still erase your marks for 10 minutes.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.3.2',
+    title: 'Placing a Space Tells You Sooner',
+    showOnVisit: false,
+    body: [
+      '- Placing a Space: a place no longer shows as free when your space cannot go there. You see the reason right away, before you press Place Here.',
+      '- This covers spaces more than 5 deep, a canvas with no room for new spaces, and too many people with a space on your network.',
+    ].join('\n'),
+  },
+  {
+    kind: 'patch_note',
+    version: 'v2.3.3',
+    title: 'More Spaces for Families and Groups',
+    showOnVisit: false,
+    body: '- Shared Internet: up to 10 people on the same network can now have spaces on a canvas. Before, it was 3.',
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {
