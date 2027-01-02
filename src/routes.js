@@ -34,6 +34,7 @@ import { spacesFor } from './spaces.js';
 import { createFlagEvents } from './flag-events.js';
 import { createDrawingFinder } from './drawings.js';
 import { createReportTrust } from './report-trust.js';
+import { createMyDrawings } from './my-drawings.js';
 import { createFlagReviews } from './flag-reviews.js';
 import { cleanReport, createDrawingReports } from './drawing-reports.js';
 import { createRateLimiter, getBudgetSnapshot } from './budget.js';
@@ -133,6 +134,8 @@ export function createRouter({
   const flagEvents = createFlagEvents(dbCtx, events);
   const reviews = createFlagReviews(dbCtx, safetyMgr, limits);
   const drawings = createDrawingFinder(dbCtx);
+  const myDrawings = createMyDrawings(dbCtx, limits);
+  const mineLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: 0.5, RATE_BURST: 8 });
   const drawingReports = createDrawingReports(dbCtx, safetyMgr, drawings, limits, createReportTrust(dbCtx, limits), (alarm) => reportNews.changed(true, alarm));
   const reportLimiter = createRateLimiter({ ...limits, RATE_PER_SEC: limits.REPORTS_PER_HOUR / 3600, RATE_BURST: limits.REPORTS_PER_HOUR });
   // Nobody taps faster, and finding a whole drawing on a busy sheet takes up to 70 ms
@@ -645,6 +648,17 @@ export function createRouter({
         await nextTurn();
         const flagRes = safetyMgr.evaluateNeighborhood(result.canvasId, [{ ...result.bbox, q: result.q, id: result.id }]);
         flagEvents.emitFlags(result.canvasId, flagRes);
+        return;
+      }
+
+      m = pathname.match(/^\/api\/canvases\/(\d+)\/my-drawings$/);
+      if (m && method === 'GET') {
+        const allowed = mineLimiter.consume(auth.getOrCreateVisitorSession(req, res), auth.getIpKey(req), nowFn());
+        if (!allowed.ok) { sendJson(req, res, 429, { error: 'Slow down a moment.', retryAfter: allowed.retryAfter }, { 'Retry-After': String(allowed.retryAfter) }); return; }
+        const root = getRootCanvasById(dbCtx, Number(m[1]));
+        if (!root) { sendJson(req, res, 404, { error: 'Canvas not found' }); return; }
+        const who = { userId: auth.getAccount(req)?.id ?? null, painterKey: auth.getOrCreatePainterKey(req, res) };
+        sendJson(req, res, 200, await myDrawings(root, who), { 'Cache-Control': 'no-store' });
         return;
       }
 

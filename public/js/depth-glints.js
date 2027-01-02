@@ -1,4 +1,6 @@
-// Subtle Depth Glint discovery HUD for buried and micro-scale drawings.
+// Glints: markers on drawings that are buried, or too small at this zoom to be noticed.
+
+const MOST = 24;
 
 export function collectVisibleEchoes(rawEchoes, camera, vw, vh) {
   if (!rawEchoes || rawEchoes.length === 0) return [];
@@ -23,7 +25,7 @@ export function collectVisibleEchoes(rawEchoes, camera, vw, vh) {
       hit.count += e.count || 1;
       if (e.targetZ > hit.targetZ) hit.targetZ = e.targetZ;
       if (e.buried) hit.buried = true;
-    } else if (merged.length < 12) {
+    } else {
       merged.push({
         x: e.x,
         y: e.y,
@@ -35,7 +37,7 @@ export function collectVisibleEchoes(rawEchoes, camera, vw, vh) {
       });
     }
   }
-  return merged;
+  return merged.sort((a, b) => b.count - a.count).slice(0, MOST); // the largest drawings when there are too many
 }
 
 export function createDepthHud(containerEl, stageEl, camera, renderer, opts = {}) {
@@ -124,39 +126,35 @@ export function createDepthHud(containerEl, stageEl, camera, renderer, opts = {}
     if (!glintsEnabled) return false;
 
     const anim = !reduceMotion();
-    const t = anim ? (now * 0.0014) : 0.35;
+    const t = anim ? now * 0.0008 : 0.35;
     ctx.save();
-    for (let i = 0; i < n; i++) {
-      const e = visibleEchoes[i];
-      const phase = (t + i * 0.37) % 1;
-      const ringR = 6 + phase * 12;
-      const ringAlpha = anim ? (1 - phase) * 0.55 : 0.4;
-
+    ctx.lineJoin = 'round';
+    for (const e of visibleEchoes) {
+      // Always there in full; only the ring that runs outwards comes and goes
+      if (anim) {
+        const phase = (((t + e.x * 0.37) % 1) + 1) % 1;
+        ctx.beginPath();
+        ctx.arc(e.sx, e.sy, 12 + phase * 12, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - phase).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
       ctx.beginPath();
-      ctx.arc(e.sx, e.sy, ringR, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(15, 23, 42, ${(ringAlpha * 0.55).toFixed(3)})`;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-      ctx.strokeStyle = `rgba(56, 189, 248, ${ringAlpha.toFixed(3)})`;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-
-      const r = 4.2 + (anim ? Math.sin(t * Math.PI * 2 + i) * 0.7 : 0);
-      ctx.beginPath();
-      ctx.moveTo(e.sx, e.sy - r);
-      ctx.lineTo(e.sx + r * 0.35, e.sy - r * 0.35);
-      ctx.lineTo(e.sx + r, e.sy);
-      ctx.lineTo(e.sx + r * 0.35, e.sy + r * 0.35);
-      ctx.lineTo(e.sx, e.sy + r);
-      ctx.lineTo(e.sx - r * 0.35, e.sy + r * 0.35);
-      ctx.lineTo(e.sx - r, e.sy);
-      ctx.lineTo(e.sx - r * 0.35, e.sy - r * 0.35);
-      ctx.closePath();
-      ctx.fillStyle = '#e0f2fe';
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.75)';
-      ctx.lineWidth = 1.2;
+      ctx.arc(e.sx, e.sy, 11, 0, Math.PI * 2);
+      ctx.fillStyle = '#0369a1';
       ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
       ctx.stroke();
+
+      ctx.beginPath();
+      for (let k = 0; k < 8; k++) { // a star with four points
+        const r = k % 2 === 0 ? 7.5 : 2.6;
+        ctx.lineTo(e.sx + Math.sin((k * Math.PI) / 4) * r, e.sy - Math.cos((k * Math.PI) / 4) * r);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
     }
     ctx.restore();
     return anim;

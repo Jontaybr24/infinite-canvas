@@ -1,6 +1,6 @@
 // Installable web app service worker: caches static public shell, network-first for live pages & API.
 
-const CACHE_NAME = 'ic-shell-v2.3.3';
+const CACHE_NAME = 'ic-shell-v2.4.0';
 const SHELL_ASSETS = [
   '/',
   '/css/style.css',

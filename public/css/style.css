@@ -1814,12 +1814,8 @@ body.gallery-page {
 .contrib-tab,
 .contrib-jump-btn,
 .account-inp,
-.account-sm-btn,
-.account-bm-del {
+  .account-sm-btn {
     min-height: 44px;
-  }
-  .account-bm-del {
-    min-width: 44px;
   }
 }
 
@@ -1966,7 +1962,7 @@ body.gallery-page {
   background: rgba(15, 23, 42, 0.8); color: #e2e8f0; border-color: rgba(125, 211, 252, 0.34);
 }
 
-/* Corner Account & Bookmarks HUD */
+/* Corner Account HUD */
 .account-corner-btn { gap: 7px; text-transform: none; letter-spacing: 0.01em; }
 .account-avatar {
   width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
@@ -2021,19 +2017,6 @@ body:has(.account-link.has-unread) .account-corner-btn::after,
 }
 .account-sm-btn.primary {
   border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.18);
-}
-.account-bm-list { display: flex; flex-direction: column; gap: 5px; max-height: 190px; overflow-y: auto; }
-.account-bm-row { display: flex; align-items: center; gap: 6px; }
-.account-bm-link {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 6px 9px; border-radius: 9px; text-decoration: none; font-size: 12px;
-  background: rgba(148, 163, 184, 0.09); border: 1px solid rgba(148, 163, 184, 0.2);
-}
-.account-bm-link:hover { border-color: var(--cyan); }
-.account-bm-del {
-  appearance: none; min-width: 32px; min-height: 32px; border-radius: 8px; cursor: pointer;
-  border: 1px solid rgba(244, 63, 94, 0.34); background: rgba(244, 63, 94, 0.12);
-  color: inherit; font-size: 15px; line-height: 1;
 }
 .account-empty { margin: 2px 0; font-size: 12px; opacity: 0.68; }
 
@@ -2139,6 +2122,23 @@ body.placing .stage:active { cursor: grabbing !important; }
   .space-panel { right: 8px; left: 8px; top: auto; bottom: 8px; width: auto; max-height: 44dvh; } /* the upper part of the space stays in sight */
 }
 /* === end of Spaces === */
+
+/* === My Places (js/places-panel.js) === */
+.places-list { display: flex; flex-direction: column; gap: 6px; }
+.place-line { display: flex; gap: 6px; }
+.place-row {
+  appearance: none; flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center; gap: 10px; padding: 5px 10px; text-align: left;
+  border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.3); background: rgba(148, 163, 184, 0.1); color: inherit; font: inherit; cursor: pointer;
+}
+.place-row:hover { border-color: var(--cyan); }
+.place-row:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.place-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.place-words b, .place-words small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place-words b { font-size: 14px; }
+.place-words small { font-size: 12px; opacity: 0.75; }
+.place-picture { flex: none; width: 52px; height: 52px; border-radius: 9px; background: #dbe4f0; }
+.places-status:empty { display: none; }
+/* === end of My Places === */
 
 /* Safari on a phone makes the page larger for a text field with smaller letters, and leaves it that way */
 @media (pointer: coarse) { input:not([type="button"]):not([type="submit"]):not([type="range"]), textarea, select { font-size: 16px !important; } }

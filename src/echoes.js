@@ -13,8 +13,89 @@ export function extractTileEchoes(visibleRows, hiddenRows, tileZ, tileWorld, til
   return findEchoes(cols, vis, hid, tileZ, tileWorld, tileOriginX, tileOriginY);
 }
 
+const SPECK = 14 / 512; // of a tile: whatever is smaller is on the screen, but nobody notices it
+const UNCOVERED = 2.5; // so many steps of zoom closer than a large stroke was drawn, it no longer hides what it covers
+
+// The marks of small drawings that nobody would notice: too small to be sent (`hid`), or only a speck. A detail of a
+// larger drawing is none, and neither are many small marks that make one picture together. Marks are put into cells
+// the size of a speck, by place and by the zoom they were drawn at (two steps are one level).
+function findSpecks({ q, minx, maxx, miny, maxy }, vis, hid, tileWorld) {
+  const size = tileWorld * SPECK;
+  const small = [];
+  const large = [];
+  for (let k = 0; k < vis.length; k++) (maxx[vis[k]] - minx[vis[k]] < size && maxy[vis[k]] - miny[vis[k]] < size ? small : large).push(vis[k]);
+  const seen = small.length; // from here on the ones that were not sent
+  for (let k = 0; k < hid.length; k++) small.push(hid[k]);
+  if (small.length === 0) return [];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const i of small) {
+    if (minx[i] < x0) x0 = minx[i];
+    if (miny[i] < y0) y0 = miny[i];
+    if (maxx[i] > x1) x1 = maxx[i];
+    if (maxy[i] > y1) y1 = maxy[i];
+  }
+  const wide = Math.floor((x1 - x0) / size) + 3, high = Math.floor((y1 - y0) / size) + 3; // one empty cell around
+  const levelOf = (i) => Math.round(Math.log2(drawZoomFromQ(q[i])) / 2) + 32;
+  const keyOf = (level, cx, cy) => (level * high + cy) * wide + cx;
+
+  const cells = new Map();
+  for (let k = 0; k < small.length; k++) {
+    const i = small[k];
+    const cx = Math.floor(((minx[i] + maxx[i]) / 2 - x0) / size) + 1, cy = Math.floor(((miny[i] + maxy[i]) / 2 - y0) / size) + 1;
+    const level = levelOf(i);
+    const key = keyOf(level, cx, cy);
+    let c = cells.get(key);
+    if (!c) cells.set(key, c = { level, cx, cy, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, rows: [], seen: false, done: false });
+    c.rows.push(i);
+    if (k < seen) c.seen = true;
+    c.x0 = Math.min(c.x0, minx[i]);
+    c.y0 = Math.min(c.y0, miny[i]);
+    c.x1 = Math.max(c.x1, maxx[i]);
+    c.y1 = Math.max(c.y1, maxy[i]);
+  }
+  // Where there is something larger of the same scale
+  const taken = new Set();
+  for (const i of large) {
+    const ax = Math.max(0, Math.floor((minx[i] - x0) / size) + 1), bx = Math.min(wide - 1, Math.floor((maxx[i] - x0) / size) + 1);
+    const ay = Math.max(0, Math.floor((miny[i] - y0) / size) + 1), by = Math.min(high - 1, Math.floor((maxy[i] - y0) / size) + 1);
+    const level = levelOf(i);
+    for (let cy = ay; cy <= by; cy++) for (let cx = ax; cx <= bx; cx++) taken.add(keyOf(level, cx, cy));
+  }
+
+  const out = [];
+  for (const first of cells.values()) {
+    if (first.done) continue;
+    first.done = true;
+    const group = [first];
+    const box = { ...first };
+    let isPart = false;
+    for (let n = 0; n < group.length; n++) {
+      const c = group[n];
+      box.x0 = Math.min(box.x0, c.x0);
+      box.y0 = Math.min(box.y0, c.y0);
+      box.x1 = Math.max(box.x1, c.x1);
+      box.y1 = Math.max(box.y1, c.y1);
+      if (c.seen) box.seen = true;
+      for (let level = c.level - 1; level <= c.level + 1; level++) {
+        for (let cy = c.cy - 1; cy <= c.cy + 1; cy++) {
+          for (let cx = c.cx - 1; cx <= c.cx + 1; cx++) {
+            const key = keyOf(level, cx, cy);
+            if (taken.has(key)) isPart = true;
+            const next = cells.get(key);
+            if (next && !next.done) { next.done = true; group.push(next); }
+          }
+        }
+      }
+    }
+    if (isPart || (box.seen && Math.max(box.x1 - box.x0, box.y1 - box.y0) >= size * 2)) continue;
+    for (const c of group) out.push(...c.rows);
+  }
+  return out;
+}
+
 // The same on columns of numbers: `vis` and `hid` are lists of row numbers.
-export function findEchoes({ ids, q, minx, maxx, miny, maxy, flag }, vis, hid, tileZ, tileWorld, tileOriginX, tileOriginY) {
+export function findEchoes(cols, vis, hid, tileZ, tileWorld, tileOriginX, tileOriginY) {
+  const { ids, q, minx, maxx, miny, maxy, flag } = cols;
   const vn = vis.length;
   const hn = hid.length;
   if (vn === 0 && hn === 0) return [];
@@ -32,7 +113,8 @@ export function findEchoes({ ids, q, minx, maxx, miny, maxy, flag }, vis, hid, t
   }
 
   const canHaveBuried = vn > 0 && maxQ >= minQ * 4;
-  if (!canHaveBuried && hn === 0) return [];
+  const specks = findSpecks(cols, vis, hid, tileWorld);
+  if (!canHaveBuried && specks.length === 0) return [];
 
   const cellSize = Math.max(1e-6, tileWorld / 8);
   const buckets = new Map();
@@ -49,7 +131,8 @@ export function findEchoes({ ids, q, minx, maxx, miny, maxy, flag }, vis, hid, t
       }
     }
     const macros = [];
-    for (let k = 0; k < vn; k++) if (q[vis[k]] >= minQ * 4) macros.push(vis[k]);
+    const stillHides = (i) => Math.log2(drawZoomFromQ(q[i])) > tileZ - UNCOVERED;
+    for (let k = 0; k < vn; k++) if (q[vis[k]] >= minQ * 4 && stillHides(vis[k])) macros.push(vis[k]);
     if (macros.length > 0) {
       // Single sort by q DESC (smallest macroDrawZ first), then insert up to 16 macros per cell (~50x faster than 64 sorts).
       macros.sort((a, b) => (q[b] - q[a]) || (ids[b] - ids[a]));
@@ -120,16 +203,17 @@ export function findEchoes({ ids, q, minx, maxx, miny, maxy, flag }, vis, hid, t
     return null;
   }
 
+  const isSpeck = new Set(specks);
   if (canHaveBuried) {
     for (let k = 0; k < vn; k++) {
       if (q[vis[k]] > maxQ * 0.25) continue;
       const mz = findCoveringMacroZ(vis[k]);
-      if (mz !== null) addCandidate(vis[k], true, mz);
+      if (mz !== null) { addCandidate(vis[k], true, mz); isSpeck.delete(vis[k]); }
     }
   }
-  for (let k = 0; k < hn; k++) {
-    const mz = canHaveBuried ? findCoveringMacroZ(hid[k]) : null;
-    addCandidate(hid[k], mz !== null, mz);
+  for (const i of isSpeck) {
+    const mz = canHaveBuried ? findCoveringMacroZ(i) : null;
+    addCandidate(i, mz !== null, mz);
   }
 
   if (buckets.size === 0) return [];

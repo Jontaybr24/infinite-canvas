@@ -8,7 +8,7 @@ import { displayNameProblem, isReservedName } from './names.js';
 import { readJsonBody, resolveSafeFile, sendJson, serveStaticFile } from './http-utils.js';
 
 const MAX_BOOKMARKS_PER_USER = 100;
-const MAX_SIGNUPS = 10; // new accounts from one network in 15 minutes
+const MAX_SIGNUPS = 30; // new accounts from one network in 15 minutes: a school class
 
 function formatBookmark(r) {
   return {
@@ -139,7 +139,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir, repor
     }
 
     if (pathname === '/api/bookmarks' && method === 'GET') {
-      const user = auth.getUser(req);
+      const user = auth.getAccount(req);
       if (!user) { sendJson(req, res, 401, { error: 'Sign in required' }); return true; }
       const rows = dbCtx.stmts.listUserBookmarks.all(user.id);
       sendJson(req, res, 200, { bookmarks: rows.map(formatBookmark) }, { 'Cache-Control': 'no-store' });
@@ -148,7 +148,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir, repor
 
     if (pathname === '/api/bookmarks' && method === 'POST') {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
-      const user = auth.getUser(req);
+      const user = auth.getAccount(req, true);
       if (!user) { sendJson(req, res, 401, { error: 'Sign in required' }); return true; }
       const body = await readJsonBody(req, limits.BODY_MAX_BYTES);
       const canvasId = Number(body?.canvasId);
@@ -185,7 +185,7 @@ export function createUserHandler({ dbCtx, config, auth, nowFn, publicDir, repor
     const bm = pathname.match(/^\/api\/bookmarks\/(\d+)$/);
     if (bm && method === 'DELETE') {
       if (!auth.checkSameOrigin(req)) { sendJson(req, res, 403, { error: 'Origin mismatch' }); return true; }
-      const user = auth.getUser(req);
+      const user = auth.getAccount(req);
       if (!user) { sendJson(req, res, 401, { error: 'Sign in required' }); return true; }
       const chg = dbCtx.stmts.deleteBookmark.run(Number(bm[1]), user.id);
       if (chg.changes === 0) { sendJson(req, res, 404, { error: 'Bookmark not found' }); return true; }

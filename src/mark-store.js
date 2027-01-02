@@ -2,7 +2,7 @@
 // reported ones. Whoever reads marks asks here and gets both; whoever changes one calls takeOut first.
 
 import { createBlockCache } from './block-cache.js';
-import { canPack, packMarks, unpackMarks } from './mark-block.js';
+import { canPack, packMarks, peopleIn, unpackMarks } from './mark-block.js';
 
 export const BLOCK_MARKS = 512;
 const LINE_BYTES = 160; // a line of mark_blocks and its indexes, without its texts
@@ -62,6 +62,7 @@ function createStore(db) {
   const cache = createBlockCache(db);
   const { open } = cache;
   const known = new Map();
+  const drewIn = new Map(); // block id -> who drew in it; a block never changes, only marks go
   const sql = (text) => { // each statement is prepared when it is first needed
     let s = known.get(text);
     if (!s) known.set(text, s = db.prepare(text));
@@ -89,6 +90,18 @@ function createStore(db) {
       if (found.length > 0) out.push({ meta, found });
     }
     return out;
+  }
+
+  // May a block hold marks of this account, or some without one by this painter?
+  function mayHold(meta, { userId = null, painter = null }) {
+    let who = drewIn.get(meta.id);
+    if (!who) {
+      const block = sql('SELECT data FROM mark_blocks WHERE id = ?').get(meta.id);
+      if (!block) return false; // all of its marks were taken out meanwhile
+      who = new Set(peopleIn(block.data).map(([, , key, user]) => (user === null ? `p${key}` : `u${user}`)));
+      drewIn.set(meta.id, who);
+    }
+    return (userId !== null && who.has(`u${userId}`)) || (painter !== null && who.has(`p${painter}`));
   }
 
   const rising = (ids) => [...new Set(ids)].map(Number).sort((a, b) => a - b);
@@ -311,5 +324,5 @@ function createStore(db) {
     }
   }
 
-  return { byIds, inBox, near, warm, after, each, chunk, blocks, packed, sums, spread, inside, newestOf, takeOut, ripe, put, seal, forget: cache.clear };
+  return { byIds, inBox, near, warm, after, each, chunk, blocks, packed, sums, spread, inside, newestOf, mayHold, takeOut, ripe, put, seal, forget() { cache.clear(); drewIn.clear(); } };
 }

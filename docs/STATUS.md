@@ -189,6 +189,11 @@
 - v2.3.1 (fix, by Claude Opus 5.6): placing said "This place is free" five spaces deep, where the server then refused. `check` and `free` now ask the same rule as placing (`barred` in `src/spaces.js`: depth, private, full, inside itself) and the page shows its reason.
 - v2.3.2 (owner's wish, by Claude Opus 5.6): `check` and `free` also say when the person can have no new space here (`noNew` in `src/spaces.js`, shared with `create`: network, room, one of each shape, locked). The What's New note covers v2.3.1 too. Owner's rule: no push to `dev` without a What's New note.
 - v2.3.3 (owner's wish, by Claude Opus 5.6): ten people per network may have spaces on one canvas instead of three (`MAX_PER_NETWORK` in `src/spaces.js`). The limit is there against one person with many accounts, who would use up the 2 MB promised to everybody.
+- v2.4.0 (owner's wishes, by Claude Opus 5.6): finding the way back.
+  - My Places (`public/js/places-panel.js`, button in the bar for getting around and in the menu): saved spots and My Drawings. Spots without an account are kept in localStorage (`ic_places`), with one they are the bookmarks there were before; the bookmark list in the menu is gone. The owner and moderators can save spots too.
+  - `src/my-drawings.js` finds marks by account (index `idx_strokes_account`) or, without one, by browser, also packed ones: each block is asked once who drew in it (`mayHold` in `src/mark-store.js`). At most 3,000 marks and 60 drawings. Marks an account drew never show to somebody signed out in the same browser.
+  - Glints (`src/echoes.js`, `public/js/depth-glints.js`): also for drawings that are only a speck (under 14 px, `findSpecks`), not just for those under half a pixel; drawn larger and without fading; up to 24 in sight, those with the most marks first. One gigantic stroke over the middle had made the page drop all glints below it; covers that have moved out of the way no longer count (`UNCOVERED`). Costs about 0.5 ms more per busy tile.
+  - 30 new accounts per network in 15 minutes instead of 10 (`MAX_SIGNUPS`).
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.

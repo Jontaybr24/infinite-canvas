@@ -65,6 +65,7 @@ renderer.setSpaces(spaces);
 
 let contribPanel = null;
 let accountHud = null;
+let placesPanel = null;
 const faceChangeListeners = [];
 const liftedListeners = [];
 const canvasListeners = [];
@@ -79,7 +80,7 @@ function goOrigin() {
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
 const faceShapes = createFaceShapes({ renderer, camera, solidState });
 renderer.setOverlayDraw(faceShapes.paint);
-const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes, onGuides: faceShapes.toggle, guides: faceShapes.on });
+const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes, onPlaces: () => openPlaces(), onGuides: faceShapes.toggle, guides: faceShapes.on });
 const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
 // The face in front of the visitor, also while they turn a shape
@@ -114,20 +115,8 @@ if (visitGate) {
   initPwa();
   visitGate.start();
   accountHud = createAccountHud(topNav, {
-    getCurrentSpot() {
-      if (!canvasId) return null;
-      const c = camera.getCoords();
-      return {
-        canvasId: current ? current.id : canvasId,
-        ...faceInFront(),
-        x: c.x,
-        y: c.y,
-        z: c.z,
-      };
-    },
-    async onJumpBookmark(bm) {
-      jumpTo({ x: bm.x, y: bm.y, z: bm.z, solid: bm.solid, face: bm.face });
-    },
+    onPlaces: openPlaces,
+    onUserChange() { if (placesPanel) placesPanel.close(); },
     onReport: () => import('./report-mode.js')
       .then((m) => m.startReportMode({ stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo })).catch(() => {}),
   });
@@ -222,6 +211,7 @@ function updateContrast() {
   if (contribBtn) contribBtn.classList.toggle('on-dark', darkRight);
   if (contribDrawer) contribDrawer.classList.toggle('on-dark', darkRight);
   if (accountHud) accountHud.updateContrast(darkRight);
+  if (placesPanel) placesPanel.setDark(darkRight);
   crumb.updateContrast(darkLeft);
 }
 
@@ -259,6 +249,27 @@ async function jumpTo({ x, y, z, solid, face, view, bbox }) {
   solidState.saveCamera(camera);
   renderer.scheduleDraw(true);
   if (coordsHud) coordsHud.sync();
+}
+
+// "My Places": saved spots and the person's own drawings
+async function openPlaces() {
+  if (!current) return;
+  const { openPlacesPanel } = await import('./places-panel.js').catch(() => ({}));
+  if (!openPlacesPanel) return;
+  placesPanel = openPlacesPanel({
+    isSignedIn: () => Boolean(accountHud && accountHud.isSignedIn()),
+    getSpot() {
+      const { solid, face } = faceInFront();
+      return { canvasId: current.id, ...(spaces.here ? { mainId: spaces.here.main } : {}), solid, face, ...camera.getCoords() };
+    },
+    async onGo(p) {
+      if (p.home !== current.id && !await travel.goTo(p.home)) return false;
+      await jumpTo(p);
+      return true;
+    },
+    onClose() { placesPanel = null; },
+  });
+  updateContrast();
 }
 
 function listen(id) {

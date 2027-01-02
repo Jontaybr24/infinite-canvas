@@ -1,10 +1,8 @@
 // The one menu in the top right corner of every public page: the other pages, who is signed in (artist,
-// moderator or owner), the artwork credit and the bookmarks.
+// moderator or owner), the artwork credit, and the way to My Places (places-panel.js).
 
-import { formatCoordsQuery } from './camera.js';
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 import { icon } from './icons.js';
-import { formatFaceLabel } from './solid-state.js';
 import { createStaffNews } from './staff-news.js';
 
 async function apiJson(url, method = 'GET', body) {
@@ -25,7 +23,6 @@ export function createAccountHud(navEl, opts = {}) {
   if (!navEl) return { isSignedIn: () => false, updateContrast() {} };
   let user = null;
   let staff = null; // { name, home } for a moderator or the owner
-  let bookmarks = [];
   let open = false;
   let isDark = false;
   // The page links work before this script runs; from then on they live in the menu.
@@ -71,11 +68,6 @@ export function createAccountHud(navEl, opts = {}) {
     news.sync();
   }
 
-  function bookmarkHref(b) {
-    const q = formatCoordsQuery({ x: b.x, y: b.y, z: b.z, s: b.solid !== 'flat' ? b.solid : null, f: b.face, space: b.mainId ? b.canvasId : null });
-    return b.canvasState === 'closed' ? `/gallery/${b.mainId ?? b.canvasId}${q}` : `/${q}`;
-  }
-
   function menuLink(text, href, cls = '') {
     const a = document.createElement('a');
     a.className = `account-link ${cls}`.trim();
@@ -90,7 +82,7 @@ export function createAccountHud(navEl, opts = {}) {
     const next = encodeURIComponent(window.location.pathname + window.location.search);
     const hint = document.createElement('p');
     hint.className = 'account-empty';
-    hint.textContent = 'Drawing works without an account. Sign in to get a space of your own, keep bookmarks and put your name on your art.';
+    hint.textContent = 'Drawing works without an account. Sign in to get a space of your own, find your places and drawings on every device, and put your name on your art.';
     box.append(menuLink('Sign In', `/login?next=${next}`, 'primary'), hint);
     return box;
   }
@@ -133,6 +125,14 @@ export function createAccountHud(navEl, opts = {}) {
         space.addEventListener('click', () => { close(); opts.onSpace(); });
         box.append(space);
       }
+      const places = document.createElement(opts.onPlaces ? 'button' : 'a');
+      places.className = 'account-link';
+      places.textContent = 'My Places';
+      if (opts.onPlaces) {
+        places.type = 'button';
+        places.addEventListener('click', () => { close(); opts.onPlaces(); });
+      } else places.href = '/?my-places=1';
+      box.append(places);
       if (opts.onReport) {
         const report = document.createElement('button');
         report.type = 'button';
@@ -165,7 +165,6 @@ export function createAccountHud(navEl, opts = {}) {
     outBtn.addEventListener('click', async () => {
       await apiJson('/api/auth/logout', 'POST', {});
       user = null;
-      bookmarks = [];
       close();
       syncBtn();
       if (opts.onUserChange) opts.onUserChange(staff);
@@ -216,111 +215,10 @@ export function createAccountHud(navEl, opts = {}) {
     nameForm.addEventListener('submit', (e) => { e.preventDefault(); persistProfile(); });
     creditBox.append(signLbl, nameForm);
 
-    // Bookmarks section
-    const bmBox = document.createElement('div');
-    bmBox.className = 'account-section';
-    const bmHead = document.createElement('div');
-    bmHead.className = 'account-sec-head';
-    const bmTitle = document.createElement('span');
-    bmTitle.className = 'family-title';
-    bmTitle.textContent = `Bookmarks (${bookmarks.length})`;
-    bmHead.appendChild(bmTitle);
-
-    const spot = opts.getCurrentSpot ? opts.getCurrentSpot() : null;
-    if (spot && spot.canvasId) {
-      const addForm = document.createElement('form');
-      addForm.className = 'account-inline-form';
-      const lblInp = document.createElement('input');
-      lblInp.type = 'text';
-      lblInp.className = 'account-inp';
-      lblInp.maxLength = 64;
-      lblInp.placeholder = 'Bookmark this spot…';
-      lblInp.setAttribute('aria-label', 'Bookmark label');
-      const addBtn = document.createElement('button');
-      addBtn.type = 'submit';
-      addBtn.className = 'account-sm-btn primary';
-      addBtn.textContent = '+ Save';
-      addForm.append(lblInp, addBtn);
-      addForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const cur = opts.getCurrentSpot();
-        if (!cur || !cur.canvasId) return;
-        const r = await apiJson('/api/bookmarks', 'POST', {
-          canvasId: cur.canvasId,
-          solid: cur.solid || 'flat',
-          face: cur.face || 0,
-          x: cur.x,
-          y: cur.y,
-          z: cur.z,
-          label: lblInp.value.trim(),
-        });
-        if (r.ok && r.data && r.data.bookmark) {
-          bookmarks.unshift(r.data.bookmark);
-          renderPop();
-          if (opts.onToast) opts.onToast('Spot bookmarked.', 2200);
-        } else if (r.data && r.data.error && opts.onToast) {
-          opts.onToast(r.data.error, 2600);
-        }
-      });
-      bmBox.append(bmHead, addForm);
-    } else {
-      bmBox.append(bmHead);
-    }
-
-    const bmList = document.createElement('div');
-    bmList.className = 'account-bm-list';
-    if (bookmarks.length === 0) {
-      const emp = document.createElement('p');
-      emp.className = 'account-empty';
-      emp.textContent = 'No bookmarks saved yet.';
-      bmList.appendChild(emp);
-    } else {
-      for (const b of bookmarks) {
-        const row = document.createElement('div');
-        row.className = 'account-bm-row';
-        const go = document.createElement('a');
-        go.className = 'account-bm-link';
-        go.href = bookmarkHref(b);
-        const faceTxt = b.solid && b.solid !== 'flat' ? ` · ${formatFaceLabel(b.solid, b.face)}` : '';
-        go.textContent = `${b.label}${faceTxt}`;
-        go.addEventListener('click', (e) => {
-          const cur = opts.getCurrentSpot ? opts.getCurrentSpot() : null;
-          if (opts.onJumpBookmark && cur && cur.canvasId === b.canvasId) {
-            e.preventDefault();
-            close();
-            opts.onJumpBookmark(b);
-          }
-        });
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'account-bm-del';
-        del.setAttribute('aria-label', `Delete bookmark ${b.label}`);
-        del.textContent = '×';
-        del.addEventListener('click', async () => {
-          const r = await apiJson(`/api/bookmarks/${b.id}`, 'DELETE');
-          if (r.ok) {
-            bookmarks = bookmarks.filter((x) => x.id !== b.id);
-            renderPop();
-          }
-        });
-        row.append(go, del);
-        bmList.appendChild(row);
-      }
-    }
-    bmBox.appendChild(bmList);
-    pop.append(head, creditBox, bmBox);
+    pop.append(head, creditBox);
   }
 
-  async function loadBookmarks() {
-    if (!user) return;
-    const r = await apiJson('/api/bookmarks');
-    if (r.ok && r.data && Array.isArray(r.data.bookmarks)) {
-      bookmarks = r.data.bookmarks;
-      if (open) renderPop();
-    }
-  }
-
-  btn.addEventListener('click', async (e) => {
+  btn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (open) { close(); return; }
     open = true;
@@ -329,7 +227,6 @@ export function createAccountHud(navEl, opts = {}) {
     btn.classList.add('active');
     pop.classList.remove('hidden');
     renderPop();
-    await loadBookmarks();
   });
 
   document.addEventListener('pointerdown', (e) => {
@@ -345,7 +242,6 @@ export function createAccountHud(navEl, opts = {}) {
       syncBtn();
       renderPop();
       if (opts.onUserChange) opts.onUserChange(user || staff);
-      if (user) loadBookmarks();
     }
   }
 

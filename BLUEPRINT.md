@@ -40,6 +40,7 @@ src/clear-canvas.js       removes a canvas with all its sheets and everything th
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
 src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
+src/my-drawings.js        what one person drew on a canvas and in its spaces, for My Places
 src/drawings.js           which marks belong to a tapped one: the mark, its figure or word, or everything by that hand around it
 src/report-trust.js       how much a report counts, by how moderators answered earlier ones of the same visitor or network
 src/report-news.js        moderators hear about reports: number in the menu, live message, notifications per device
@@ -91,6 +92,7 @@ public/js/space-air.js    everything in the air around the front shape   space-l
 public/js/space-paint.js  paints 3D marks and finds the one under a finger
 public/js/space-brush.js  the 3D brush   space-guide.js its three anchor lines   public/shared/brush-planes.js its planes and what Ctrl and Shift swap   pen-pressure.js shared with input.js
 public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
+public/js/places-panel.js My Places: saved spots and own drawings   saved-places.js keeps the spots, in the account or in the browser
 public/js/nav-bar.js      move, zoom, Guides, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
 public/js/face-textures.js bounded <=38 MB face cache
 public/js/contributors-panel.js Gallery Contributors drawer   public/js/whats-new.js What's New feed & unread badges
@@ -104,7 +106,7 @@ public/js/tile-pool.js    byte-budgeted pool   public/js/tile-render.js dual SFW
 public/js/tile-mutations.js live stroke/remove/restore/flags mutations
 public/js/stroke-store.js compact ref-counted typed-array stroke store
 public/js/depth-echoes.js decides per stroke (never per tile) which large strokes sink under finer art
-public/js/depth-glints.js breathing depth glints + HUD jump pill
+public/js/depth-glints.js glints on buried and very small drawings + HUD jump pill
 public/js/macro-shift.js  OKLCH color shift of a large stroke that covers finer art, one color per stroke
 public/js/nsfw-filter.js  cluster orchestration: words first (so only the word is hidden), then shapes per artist
 public/js/hidden-notice.js tells an artist their drawing is hidden: Show Me, Ask for Review, the answer
@@ -369,6 +371,7 @@ GET  /api/canvases/:id/spaces            {spaces:[{id, home, outer, name, owner,
 POST /api/canvases/:id/spaces {solid, on, face, x, y, z}   account needed -> 201 | 401 | 409 {reason, check?}; :id may be a space (whitelist or public)
 GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way; or why nothing can be placed in here (too deep, private, full, or without `move` no new space for this person: network, room, one, locked)
 GET  /api/canvases/:id/spaces/free?...   {place}: the nearest free one, or null (with `reason` and `error` when nothing can be placed in here)
+GET  /api/canvases/:id/my-drawings       {drawings:[{id, canvasId, home, space?, solid, face, view?, x, y, z, bbox, marks, at, picture}], more}: one's own, on the canvas and in its spaces
 GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked, next?: {solid, have, price, least}, used, room, unlimited?}   unlimited: the master, as many spaces as they like and no 429
 PATCH /api/spaces/:id {isPublic, bg} | DELETE /api/spaces/:id   its owner only; DELETE can be undone for 10 minutes:
 POST /api/spaces/:id/restore | /place {root, on, face, x, y, z} (moves it) | /out (also the owner of the space it lies in)

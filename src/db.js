@@ -509,6 +509,7 @@ export function openDb(dataDir) {
       ON strokes(canvas_id, painter_key) WHERE removed_at IS NULL;
     CREATE INDEX IF NOT EXISTS idx_strokes_session ON strokes(session_id);
     CREATE INDEX IF NOT EXISTS idx_strokes_sheet ON strokes(canvas_id);
+    CREATE INDEX IF NOT EXISTS idx_strokes_account ON strokes(user_id) WHERE user_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_strokes_time
       ON strokes(canvas_id, created_at) WHERE removed_at IS NULL
   `);

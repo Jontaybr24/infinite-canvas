@@ -892,6 +892,87 @@ const parts = {
 
   // Spaces on the canvas turn like the shapes of All Shapes
   // An account erases what it drew before, here from a second device; the marks of others stay
+  async places() {
+    for (const [w, h, touch] of [[1280, 800, false], [390, 780, true]]) {
+      const size = `${w}px`;
+      const at = `/?x=${touch ? 84000 : 81000}&y=81000&z=0`;
+      const p = await visit(at, { w, h, touch });
+      const list = () => p.locator('.places-panel');
+      const toggle = () => p.getByRole('button', { name: 'Places', exact: true }).click();
+      await p.evaluate(() => document.activeElement?.blur());
+      await p.drag([120, 300], [220, 360]);
+      await p.waitForTimeout(900);
+      await toggle();
+      await p.waitForTimeout(1200);
+      await p.look(`places-1-${size}`);
+      check(await list().locator('.place-picture').count() === 1, `${size}: the drawing is in the list`, await list().textContent());
+      await p.getByLabel('Name of this spot').fill('My tree');
+      await p.getByRole('button', { name: 'Save Spot' }).click();
+      await p.waitForTimeout(400);
+      check(/My tree/.test(await list().locator('.place-line').textContent()), `${size}: a spot is saved without an account`);
+      await p.goto(`${base}/?s=cube&f=2&x=0&y=0&z=1`);
+      await p.waitForTimeout(2200);
+      await toggle();
+      await p.waitForTimeout(900);
+      await list().locator('.place-line .place-row').click();
+      await p.waitForTimeout(900);
+      const back = await p.place();
+      check(Math.abs(back.x - (touch ? 84000 : 81000)) < 2 && Math.abs(back.y - 81000) < 2 && !/Cube/.test(back.face), `${size}: the spot leads back from another shape`, back);
+      check(await list().count() === (touch ? 0 : 1), `${size}: the panel ${touch ? 'makes room' : 'stays open'}`);
+      await p.goto(`${base}/?x=0&y=0&z=0`);
+      await p.waitForTimeout(2200);
+      await toggle();
+      await p.waitForTimeout(900);
+      await list().locator('.place-row:has(.place-picture)').first().click();
+      await p.waitForTimeout(900);
+      const there = await p.place();
+      check(Math.abs(there.y - 81000) < 400 && there.x > 80000, `${size}: and so does the picture of the drawing`, there);
+      await p.look(`places-2-${size}`);
+      if (touch) { await toggle(); await p.waitForTimeout(700); }
+      await p.getByRole('button', { name: 'Delete My tree' }).click();
+      await p.waitForTimeout(300);
+      check(await list().locator('.place-line').count() === 0, `${size}: a spot can be deleted`);
+      await p.goto(`${base}/gallery`);
+      await p.waitForTimeout(1200);
+      await p.getByRole('button', { name: /^Menu/ }).click();
+      await p.getByRole('link', { name: 'My Places' }).click();
+      await p.waitForTimeout(2500);
+      check(await list().count() === 1, `${size}: the menu of other pages leads here`);
+      await p.done();
+    }
+  },
+
+  async glints() {
+    const p = await visit('/?x=81500&y=83000&z=3');
+    await p.drag([500, 300], [620, 360]);
+    await p.waitForTimeout(900);
+    for (const z of [-1, -3, -6]) {
+      await p.goto(`${base}/?x=81500&y=83000&z=${z}`);
+      await p.waitForTimeout(2500);
+      check(/hidden/.test(await p.textContent('.depth-pill')) && await p.locator('.depth-pill.hidden').count() === 0, `a small drawing has a glint at zoom ${z}`);
+      await p.look(`glints${z}`);
+    }
+    await p.goto(`${base}/?x=0&y=0&z=-3`);
+    await p.waitForTimeout(3000);
+    await p.look('glints-middle');
+    await p.done();
+  },
+
+  async masterplaces() {
+    const p = await visit('/');
+    await p.evaluate(async (pw) => { await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'master', password: pw }) }); }, password);
+    await p.goto(`${base}/?x=50&y=60&z=1`);
+    await p.waitForTimeout(2200);
+    const signedIn = /Signed in as/.test(await p.locator('.account-corner-btn').getAttribute('aria-label'));
+    await p.getByRole('button', { name: 'Places', exact: true }).click();
+    await p.getByLabel('Name of this spot').fill('Owner spot');
+    await p.getByRole('button', { name: 'Save Spot' }).click();
+    await p.waitForTimeout(600);
+    const saved = await p.evaluate(async () => (await (await fetch('/api/bookmarks')).json()).bookmarks.map((b) => b.label));
+    check(signedIn && saved.includes('Owner spot') && /Owner spot/.test(await p.textContent('.places-panel')), 'the master saves a spot in the account', [signedIn, saved]);
+    await p.done();
+  },
+
   async own() {
     const at = '/?x=70000&y=70000&z=0';
     const name = `own-${Date.now().toString(36)}`;

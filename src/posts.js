@@ -248,6 +248,20 @@ const RELEASE_NOTES = [
     showOnVisit: false,
     body: '- Shared Internet: up to 10 people on the same network can now have spaces on a canvas. Before, it was 3.',
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.4.0',
+    title: 'Find Your Way Back',
+    showOnVisit: false,
+    body: [
+      '- My Places: a new Places button next to the zoom buttons. It is also in the menu.',
+      '- My Drawings: see everything you drew on the canvas with small pictures, the newest first. Tap one to go there, even if it is on another shape or in a space.',
+      '- Save a Spot: give any spot a name and come back with one tap. This works without an account too. With an account, your spots are on all your devices.',
+      '- Your bookmarks are now in My Places.',
+      '- Brighter Glints: the markers on small and hidden drawings are larger and no longer fade. They show up as soon as a drawing is hard to see, not only when it has vanished.',
+      '- Sign Up Together: up to 30 people on the same network can make an account within 15 minutes. Before, it was 10.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

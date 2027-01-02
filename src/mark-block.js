@@ -142,6 +142,13 @@ export function packMarksAside(rows) {
   });
 }
 
+// Only who drew in a block: [[session, network, painter, account, name], ...]
+export function peopleIn(block) {
+  if (block[0] !== VERSION) throw new Error(`Unknown block version ${block[0]}`);
+  const raw = zlib.brotliDecompressSync(block.subarray(1));
+  return JSON.parse(raw.toString('utf8', 4, 4 + raw.readUInt32LE(0))).people;
+}
+
 export function unpackMarks(block) {
   if (block[0] !== VERSION) throw new Error(`Unknown block version ${block[0]}`);
   const raw = zlib.brotliDecompressSync(block.subarray(1));
