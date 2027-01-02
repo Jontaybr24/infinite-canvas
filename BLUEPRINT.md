@@ -40,7 +40,7 @@ src/clear-canvas.js       removes a canvas with all its sheets and everything th
 src/flag-events.js        broadcasts flag changes and tells only the artist (`my-flags`)
 src/flag-reviews.js       an artist's own hidden drawings and their review requests
 src/drawing-reports.js    "Report a Drawing": anybody's reports, joined per drawing with a count, and the answers to them
-src/my-drawings.js        what one person drew on a canvas and in its spaces, for My Places
+src/my-drawings.js        what one person drew on a canvas and in its spaces, for My Drawings
 src/drawings.js           which marks belong to a tapped one: the mark, its figure or word, or everything by that hand around it
 src/report-trust.js       how much a report counts, by how moderators answered earlier ones of the same visitor or network
 src/report-news.js        moderators hear about reports: number in the menu, live message, notifications per device
@@ -92,7 +92,8 @@ public/js/space-air.js    everything in the air around the front shape   space-l
 public/js/space-paint.js  paints 3D marks and finds the one under a finger
 public/js/space-brush.js  the 3D brush   space-guide.js its three anchor lines   public/shared/brush-planes.js its planes and what Ctrl and Shift swap   pen-pressure.js shared with input.js
 public/js/face-cast.js    3D marks shown on the flat faces   dive-layer.js Z-Axis lines, flat and in space
-public/js/places-panel.js My Places: saved spots and own drawings   saved-places.js keeps the spots, in the account or in the browser
+public/js/drawings-panel.js My Drawings   mark-button.js the bookmark next to Share   spot-list.js the saved spots in the menu
+public/js/saved-places.js keeps the spots, in the account or in the browser   api.js one request to the server
 public/js/nav-bar.js      move, zoom, Guides, All Shapes   icons.js toolbar icons   size-loupe.js magnifier for the brush size
 public/js/face-textures.js bounded <=38 MB face cache
 public/js/contributors-panel.js Gallery Contributors drawer   public/js/whats-new.js What's New feed & unread badges

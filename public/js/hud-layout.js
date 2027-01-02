@@ -21,6 +21,7 @@ export function initHudLayout() {
   if (typeof document === 'undefined') return () => {};
   const root = document.documentElement;
   const topEl = document.querySelector('.hud-top');
+  const navEl = document.querySelector('.hud-top .top-nav');
   const bottomEls = Array.from(document.querySelectorAll('.toolbar-wrap, .time-bar-wrap, .mod-bar'));
 
   let raf = 0;
@@ -28,6 +29,9 @@ export function initHudLayout() {
     raf = 0;
     const topRect = topEl ? topEl.getBoundingClientRect() : null;
     const topH = topRect && topRect.height > 0 ? Math.ceil(topRect.bottom) : 64;
+    // Panels hang right below the button that opens them, also when the other side of the top is taller
+    const below = (el) => { const r = el && el.getBoundingClientRect(); return r && r.height > 0 ? Math.ceil(r.bottom) : topH; };
+    const pill = topEl && topEl.querySelector('.coords-pill');
     let bottomH = 0;
     for (let i = 0; i < bottomEls.length; i++) {
       const el = bottomEls[i];
@@ -41,6 +45,8 @@ export function initHudLayout() {
       }
     }
     root.style.setProperty('--hud-top-h', `${topH}px`);
+    root.style.setProperty('--hud-nav-h', `${below(navEl)}px`);
+    root.style.setProperty('--hud-pill-h', `${below(pill)}px`);
     root.style.setProperty('--hud-bottom-h', `${Math.max(16, bottomH)}px`);
     window.dispatchEvent(new Event(LAYOUT_EVENT));
   }
@@ -53,6 +59,7 @@ export function initHudLayout() {
   if (typeof ResizeObserver !== 'undefined') {
     ro = new ResizeObserver(schedule);
     if (topEl) ro.observe(topEl);
+    if (navEl) ro.observe(navEl);
     for (const el of bottomEls) ro.observe(el);
   }
   window.addEventListener('resize', schedule, { passive: true });

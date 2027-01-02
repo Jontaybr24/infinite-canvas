@@ -2,6 +2,7 @@
 
 import { Z_MAX, Z_MIN, buildShareUrl } from './camera.js';
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
+import { createMarkButton } from './mark-button.js';
 
 function formatAxis(v, zoom) {
   const dec = zoom >= 32 ? 2 : zoom >= 4 ? 1 : 0;
@@ -104,7 +105,9 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   shareLbl.textContent = 'Share';
   shareBtn.append(shareIcon, shareLbl);
 
-  pill.append(faceBadge, readoutBtn, shareBtn);
+  // `opts.mark`: { getSpot, isSignedIn, onSaved } for the bookmark
+  const mark = opts.mark ? createMarkButton(opts.mark) : null;
+  pill.append(faceBadge, readoutBtn, shareBtn, ...(mark ? [mark.btn] : []));
 
   // Warp popover
   const pop = document.createElement('form');
@@ -155,7 +158,7 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
   actions.append(goBtn, homeBtn, copyBtn);
 
   pop.append(head, fields, actions);
-  containerEl.append(pill, pop, faceLive);
+  containerEl.append(pill, pop, ...(mark ? [mark.pop] : []), faceLive);
 
   function fillInputs() {
     const c = camera.getCoords();
@@ -285,10 +288,12 @@ export function createCoordsHud(containerEl, camera, renderer, opts = {}) {
     updateContrast(isDark) {
       pill.classList.toggle('on-dark', isDark);
       pop.classList.toggle('on-dark', isDark);
+      if (mark) mark.pop.classList.toggle('on-dark', isDark);
     },
     setVisible(vis) {
       containerEl.classList.toggle('hidden', !vis);
       if (!vis) setOpen(false);
+      if (!vis && mark) mark.close();
     },
   };
 }

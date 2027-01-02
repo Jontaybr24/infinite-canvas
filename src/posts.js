@@ -262,6 +262,19 @@ const RELEASE_NOTES = [
       '- Sign Up Together: up to 30 people on the same network can make an account within 15 minutes. Before, it was 10.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.5.0',
+    title: 'Bookmarks Next to Share',
+    showOnVisit: false,
+    body: [
+      '- Bookmark: a new button next to Share saves the spot you are at. Give it a name, or keep the one that is there.',
+      '- Saved Spots: your bookmarks are now a list in the menu, right under My Spaces. Tap one to go there.',
+      '- My Drawings: the Places button is now called Drawings and shows only what you drew.',
+      '- Tidier Screen: buttons, bars and panels now share the same sizes and spacing, and panels open right below their button.',
+      '- Phones: the glints counter and the menu share one row, so more of the canvas is free.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

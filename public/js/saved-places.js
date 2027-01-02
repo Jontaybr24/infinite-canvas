@@ -1,6 +1,7 @@
 // The places somebody saved: in their account when they are signed in, otherwise in this browser. Those of the
 // browser stay in the list after signing in.
 
+import { api as askServer } from './api.js';
 import { formatCoordsQuery } from './camera.js';
 
 const KEY = 'ic_places';
@@ -9,7 +10,9 @@ const FAILED = 'No connection. Please try again.';
 
 const isPlace = (p) => Boolean(p) && [p.x, p.y, p.z, p.canvasId].every(Number.isFinite) && typeof p.label === 'string';
 
-export function createSavedPlaces({ storage, api, isSignedIn }) {
+const browser = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) }; // asked late: it may be forbidden
+
+export function createSavedPlaces({ storage = browser, api = askServer, isSignedIn }) {
   const read = () => {
     try {
       const all = JSON.parse(storage.getItem(KEY) || '[]');

@@ -194,8 +194,13 @@
   - `src/my-drawings.js` finds marks by account (index `idx_strokes_account`) or, without one, by browser, also packed ones: each block is asked once who drew in it (`mayHold` in `src/mark-store.js`). At most 3,000 marks and 60 drawings. Marks an account drew never show to somebody signed out in the same browser.
   - Glints (`src/echoes.js`, `public/js/depth-glints.js`): also for drawings that are only a speck (under 14 px, `findSpecks`), not just for those under half a pixel; drawn larger and without fading; up to 24 in sight, those with the most marks first. One gigantic stroke over the middle had made the page drop all glints below it; covers that have moved out of the way no longer count (`UNCOVERED`). Costs about 0.5 ms more per busy tile.
   - 30 new accounts per network in 15 minutes instead of 10 (`MAX_SIGNUPS`).
+- v2.5.0 (owner's wishes, by Claude Opus 5.6): bookmarks next to Share, and one set of sizes.
+  - The bookmark in the coordinates pill (`public/js/mark-button.js`) saves a spot. The saved ones are in the menu under My Spaces (`public/js/spot-list.js`), on every public page. `places-panel.js` became `drawings-panel.js` and holds My Drawings only. The admin viewer has no menu and so no bookmark.
+  - Sizes of everything over the canvas are variables at the top of `style.css` (`--edge`, `--gap`, `--bar-*`, `--panel-*`, `--control-*`). New panels should use them. Panels hang below `--hud-nav-h` or `--hud-pill-h` (`hud-layout.js`), not below the whole top.
 
 ## Remaining
+- Three checks of `scripts/e2e.mjs` failed here on v2.5.0 and v2.4.0 alike: `volume` (stays the way it was let go, then a screenshot timeout), `view3d` (same picture, 9 to 13 % differs) and `flyland` (F lands without a jump, 2.99 %). Not looked into yet. `spaces` and `guests` both make an Ann: run them on separate copies.
+- `test/my-drawings.test.js` failed once on a busy machine: work left over after a test met a closed database ("statement has been finalized").
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.
 
 ## Measured v0.1.2.0 Benchmarks (on copy of live 90.00%-full, 351,122-stroke, 46-sheet Canvas #3)

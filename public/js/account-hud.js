@@ -1,8 +1,9 @@
 // The one menu in the top right corner of every public page: the other pages, who is signed in (artist,
-// moderator or owner), the artwork credit, and the way to My Places (places-panel.js).
+// moderator or owner), the artwork credit, the saved spots, and the way to My Drawings (drawings-panel.js).
 
 import { notifyPopoverOpen, onOtherPopoverOpen } from './hud-layout.js';
 import { icon } from './icons.js';
+import { createSpotList } from './spot-list.js';
 import { createStaffNews } from './staff-news.js';
 
 async function apiJson(url, method = 'GET', body) {
@@ -41,6 +42,8 @@ export function createAccountHud(navEl, opts = {}) {
   pop.setAttribute('aria-label', 'Menu');
   document.body.appendChild(pop);
 
+  // `opts.spots`: { getSpot, onGo } on a page with a canvas
+  const spots = createSpotList({ ...opts.spots, isSignedIn: () => Boolean(user || staff), onDone: () => close() });
   const news = createStaffNews({ btn, getStaff: () => staff, onToast: opts.onToast });
 
   function close() {
@@ -82,7 +85,7 @@ export function createAccountHud(navEl, opts = {}) {
     const next = encodeURIComponent(window.location.pathname + window.location.search);
     const hint = document.createElement('p');
     hint.className = 'account-empty';
-    hint.textContent = 'Drawing works without an account. Sign in to get a space of your own, find your places and drawings on every device, and put your name on your art.';
+    hint.textContent = 'Drawing works without an account. Sign in to get a space of your own, find your saved spots and drawings on every device, and put your name on your art.';
     box.append(menuLink('Sign In', `/login?next=${next}`, 'primary'), hint);
     return box;
   }
@@ -125,14 +128,15 @@ export function createAccountHud(navEl, opts = {}) {
         space.addEventListener('click', () => { close(); opts.onSpace(); });
         box.append(space);
       }
-      const places = document.createElement(opts.onPlaces ? 'button' : 'a');
-      places.className = 'account-link';
-      places.textContent = 'My Places';
-      if (opts.onPlaces) {
-        places.type = 'button';
-        places.addEventListener('click', () => { close(); opts.onPlaces(); });
-      } else places.href = '/?my-places=1';
-      box.append(places);
+      box.append(spots.el);
+      const drawings = document.createElement(opts.onDrawings ? 'button' : 'a');
+      drawings.className = 'account-link wide';
+      drawings.textContent = 'My Drawings';
+      if (opts.onDrawings) {
+        drawings.type = 'button';
+        drawings.addEventListener('click', () => { close(); opts.onDrawings(); });
+      } else drawings.href = '/?my-drawings=1';
+      box.append(drawings);
       if (opts.onReport) {
         const report = document.createElement('button');
         report.type = 'button';
@@ -227,6 +231,13 @@ export function createAccountHud(navEl, opts = {}) {
     btn.classList.add('active');
     pop.classList.remove('hidden');
     renderPop();
+    spots.refresh();
+    if (!btn.closest('.hud-top')) { // a page whose menu is not in the corner
+      const r = btn.getBoundingClientRect();
+      pop.style.top = `${Math.round(r.bottom) + 8}px`;
+      pop.style.right = `${Math.max(8, Math.round(Math.min(window.innerWidth - r.right, window.innerWidth - pop.offsetWidth - 8)))}px`;
+      pop.style.maxHeight = `calc(100dvh - ${Math.round(r.bottom) + 16}px)`;
+    }
   });
 
   document.addEventListener('pointerdown', (e) => {

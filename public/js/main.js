@@ -165,7 +165,7 @@ const spaces = createSpaces({
   },
 });
 let spacePanel = null;
-let placesPanel = null;
+let drawingsPanel = null;
 const travel = createSpaceTravel({
   camera, renderer, spaces, fetchCanvas, open: openCanvas, toast: (msg) => showToast(msg),
   isBusy: () => Boolean(solidCtrl && solidCtrl.isLifted),
@@ -221,7 +221,7 @@ const navBar = createNavBar({
   onMove: () => input.setHandMode(!input.handMode),
   onZoom: (dir) => input.zoomStep(dir),
   onShapes: () => showAllShapes(),
-  onPlaces: () => openPlaces(),
+  onDrawings: () => openDrawings(),
   onGuides: () => faceShapes.toggle(),
   guides: faceShapes.on,
 });
@@ -305,6 +305,11 @@ const coordsHud = coordsWrap
     },
     onCopied: (msg) => showToast(msg, 2400),
     onOrigin: goOrigin,
+    mark: {
+      getSpot: hereNow,
+      isSignedIn: () => Boolean(accountHud && accountHud.isSignedIn()),
+      onSaved: (name) => showToast(`Saved: ${name}. It is in the menu.`, 2400),
+    },
   })
   : null;
 
@@ -405,7 +410,7 @@ function updateAdaptiveContrast() {
   if (nsfwToggle) nsfwToggle.classList.toggle('on-dark', darkTopRight);
   if (accountHud) accountHud.updateContrast(darkTopRight);
   if (spacePanel) spacePanel.setDark(darkTopRight);
-  if (placesPanel) placesPanel.setDark(darkTopRight);
+  if (drawingsPanel) drawingsPanel.setDark(darkTopRight);
   crumb.updateContrast(darkTopLeft);
 }
 
@@ -624,33 +629,37 @@ async function jumpToSpot({ solid, face, x, y, z }) {
 
 // Somebody who had to sign in first comes back with ?my-space=1
 let wantsSpace = new URLSearchParams(window.location.search).has('my-space');
-let wantsPlaces = new URLSearchParams(window.location.search).has('my-places'); // from the menu of another page
-if (wantsSpace || wantsPlaces) {
+let wantsDrawings = new URLSearchParams(window.location.search).has('my-drawings'); // from the menu of another page
+if (wantsSpace || wantsDrawings) {
   const url = new URL(window.location.href);
   url.searchParams.delete('my-space');
-  url.searchParams.delete('my-places');
+  url.searchParams.delete('my-drawings');
   window.history.replaceState(null, '', url.pathname + url.search);
 }
 
-// "My Places": saved spots and the person's own drawings
-async function openPlaces() {
+// Where the person is, as a spot to save
+function hereNow() {
+  if (!currentCanvas) return null;
+  const { solid, face } = faceInFront();
+  return { canvasId: currentCanvas.id, canvasState: 'open', ...(spaces.here ? { mainId: spaces.here.main } : {}), solid, face, ...camera.getCoords() };
+}
+async function goToPlace(p) {
+  if (p.home !== currentCanvas.id && !await travel.goTo(p.home)) return false;
+  await (p.bbox ? showOwnDrawing(p) : jumpToSpot(p));
+  return true;
+}
+
+// "My Drawings"
+async function openDrawings() {
   if (!currentCanvas || !accountHud) return;
   try {
-    const { openPlacesPanel } = await import('./places-panel.js');
+    const { openDrawingsPanel } = await import('./drawings-panel.js');
     if (spacePanel) spacePanel.close();
-    placesPanel = openPlacesPanel({
+    drawingsPanel = openDrawingsPanel({
       isSignedIn: accountHud.isSignedIn,
-      getSpot() {
-        if (!currentCanvas) return null;
-        const { solid, face } = faceInFront();
-        return { canvasId: currentCanvas.id, ...(spaces.here ? { mainId: spaces.here.main } : {}), solid, face, ...camera.getCoords() };
-      },
-      async onGo(p) {
-        if (p.home !== currentCanvas.id && !await travel.goTo(p.home)) return false;
-        await (p.bbox ? showOwnDrawing(p) : jumpToSpot(p));
-        return true;
-      },
-      onClose() { placesPanel = null; },
+      getSpot: hereNow,
+      onGo: goToPlace,
+      onClose() { drawingsPanel = null; },
     });
     updateAdaptiveContrast();
   } catch { showToast('No connection. Please try again.'); }
@@ -667,7 +676,7 @@ async function openSpaces() {
   if (!accountHud.isSignedIn()) { signIn(); return; }
   try {
     const { openSpacePanel } = await import('./space-panel.js');
-    if (placesPanel) placesPanel.close();
+    if (drawingsPanel) drawingsPanel.close();
     spacePanel = openSpacePanel({
       rootId: currentCanvas.id, spaces, onSignIn: signIn, onToast: showToast, onPlace: placeSpace,
       onGo: (space) => travel.goTo(space.home),
@@ -677,7 +686,7 @@ async function openSpaces() {
   } catch { showToast('No connection. Please try again.'); }
 }
 async function placeSpace(moving, solid = 'flat') {
-  const [{ startPlacing }, { api }] = await Promise.all([import('./space-place.js'), import('./space-panel.js')]);
+  const [{ startPlacing }, { api }] = await Promise.all([import('./space-place.js'), import('./api.js')]);
   if (spaces.here && !spaces.here.place) { showToast('You cannot place a space inside this one. Go out to the canvas first.'); return; }
   if (solidCtrl && solidCtrl.isLifted) await solidCtrl.openFace(...Object.values(faceInFront()).slice(0, 2));
   const rootId = currentCanvas.id;
@@ -1020,17 +1029,18 @@ Promise.all([import('./visit-gate.js'), import('./account-hud.js'), import('./pw
     initPwa();
     accountHud = createAccountHud(topNav, {
       onToast: (msg, dur) => showToast(msg, dur),
-      onPlaces: openPlaces,
+      onDrawings: openDrawings,
+      spots: { getSpot: hereNow, onGo: goToPlace },
       onUserChange(who) {
         if (!who && spacePanel) spacePanel.close();
-        if (placesPanel) placesPanel.close(); // somebody else's list now
+        if (drawingsPanel) drawingsPanel.close(); // somebody else's list now
         currentReady.then(() => {
           travel.forget();
           if (spaces.here) refreshCanvas(); else spaces.load();
           if (who && wantsSpace) openSpaces();
           wantsSpace = false;
-          if (wantsPlaces) openPlaces();
-          wantsPlaces = false;
+          if (wantsDrawings) openDrawings();
+          wantsDrawings = false;
         });
       },
       spaceLabel: () => (currentCanvas && currentCanvas.state === 'open' ? 'My Spaces' : ''),

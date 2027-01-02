@@ -2,6 +2,7 @@
 // back. Loaded on first use. Everything is saved at once; inside the space the canvas shows it while a color is picked.
 
 import { ANGLES, MAX_COLORS } from '../shared/backgrounds.js';
+import { api } from './api.js';
 import { button } from './space-place.js';
 import { nextShape, ownName, shapeButtons } from './space-shapes.js';
 
@@ -20,13 +21,6 @@ function el(tag, className, words = '') {
 }
 const title = (words) => el('span', 'family-title', words);
 const size = (bytes) => (bytes < 100_000 ? (bytes > 0 ? 'less than 0.1 MB' : '0 MB') : `${Number((bytes / 1_048_576).toFixed(1))} MB`);
-
-export async function api(method, path, body) {
-  const res = await fetch(path, {
-    method, credentials: 'same-origin', ...(method === 'POST' || body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) } : {}),
-  }).catch(() => null);
-  return { ok: Boolean(res && res.ok), status: res ? res.status : 0, data: res ? await res.json().catch(() => null) : null };
-}
 
 // `onPlace(space or null, shape)` starts placing, `onGo(space)` goes into one, `onEdit(space)` shows changes before they are saved,
 // `onSignIn()` leads to the sign-in page and back

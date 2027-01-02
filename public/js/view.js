@@ -65,7 +65,7 @@ renderer.setSpaces(spaces);
 
 let contribPanel = null;
 let accountHud = null;
-let placesPanel = null;
+let drawingsPanel = null;
 const faceChangeListeners = [];
 const liftedListeners = [];
 const canvasListeners = [];
@@ -80,7 +80,7 @@ function goOrigin() {
 const showAllShapes = () => ensureSolidController().then((c) => c.showAll());
 const faceShapes = createFaceShapes({ renderer, camera, solidState });
 renderer.setOverlayDraw(faceShapes.paint);
-const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes, onPlaces: () => openPlaces(), onGuides: faceShapes.toggle, guides: faceShapes.on });
+const navBar = createNavBar({ onZoom: (dir) => input.zoomStep(dir), onShapes: showAllShapes, onDrawings: () => openDrawings(), onGuides: faceShapes.toggle, guides: faceShapes.on });
 const inSpace = () => Boolean(solidCtrl && solidCtrl.isLifted);
 
 // The face in front of the visitor, also while they turn a shape
@@ -115,8 +115,9 @@ if (visitGate) {
   initPwa();
   visitGate.start();
   accountHud = createAccountHud(topNav, {
-    onPlaces: openPlaces,
-    onUserChange() { if (placesPanel) placesPanel.close(); },
+    onDrawings: openDrawings,
+    spots: { getSpot: hereNow, onGo: goToPlace },
+    onUserChange() { if (drawingsPanel) drawingsPanel.close(); },
     onReport: () => import('./report-mode.js')
       .then((m) => m.startReportMode({ stageEl, camera, renderer, solidState, getSpace: ensureSolidController, jumpTo })).catch(() => {}),
   });
@@ -129,6 +130,7 @@ const coordsHud = coordsWrap
       return { solid, face, label: placeLabel(), space: spaces.here?.home, shareSolid: solid === 'flat' ? null : solid, shareFace: face, open: solidCtrl && solidCtrl.freePlace };
     },
     onOrigin: goOrigin,
+    mark: accountHud && { getSpot: hereNow, isSignedIn: () => accountHud.isSignedIn() }, // the list is in the menu
   })
   : null;
 let glintClickEnabled = true;
@@ -211,7 +213,7 @@ function updateContrast() {
   if (contribBtn) contribBtn.classList.toggle('on-dark', darkRight);
   if (contribDrawer) contribDrawer.classList.toggle('on-dark', darkRight);
   if (accountHud) accountHud.updateContrast(darkRight);
-  if (placesPanel) placesPanel.setDark(darkRight);
+  if (drawingsPanel) drawingsPanel.setDark(darkRight);
   crumb.updateContrast(darkLeft);
 }
 
@@ -251,23 +253,28 @@ async function jumpTo({ x, y, z, solid, face, view, bbox }) {
   if (coordsHud) coordsHud.sync();
 }
 
-// "My Places": saved spots and the person's own drawings
-async function openPlaces() {
+// Where the person is, as a spot to save
+function hereNow() {
+  if (!current) return null;
+  const { solid, face } = faceInFront();
+  return { canvasId: current.id, ...(spaces.here ? { mainId: spaces.here.main } : {}), solid, face, ...camera.getCoords() };
+}
+async function goToPlace(p) {
+  if (p.home !== current.id && !await travel.goTo(p.home)) return false;
+  await jumpTo(p);
+  return true;
+}
+
+// "My Drawings"
+async function openDrawings() {
   if (!current) return;
-  const { openPlacesPanel } = await import('./places-panel.js').catch(() => ({}));
-  if (!openPlacesPanel) return;
-  placesPanel = openPlacesPanel({
+  const { openDrawingsPanel } = await import('./drawings-panel.js').catch(() => ({}));
+  if (!openDrawingsPanel) return;
+  drawingsPanel = openDrawingsPanel({
     isSignedIn: () => Boolean(accountHud && accountHud.isSignedIn()),
-    getSpot() {
-      const { solid, face } = faceInFront();
-      return { canvasId: current.id, ...(spaces.here ? { mainId: spaces.here.main } : {}), solid, face, ...camera.getCoords() };
-    },
-    async onGo(p) {
-      if (p.home !== current.id && !await travel.goTo(p.home)) return false;
-      await jumpTo(p);
-      return true;
-    },
-    onClose() { placesPanel = null; },
+    getSpot: hereNow,
+    onGo: goToPlace,
+    onClose() { drawingsPanel = null; },
   });
   updateContrast();
 }
