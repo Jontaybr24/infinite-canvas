@@ -5,7 +5,7 @@
 
 import { createCamera } from './camera.js';
 
-const FADE_MS = 180;
+export const FADE_MS = 180;
 const MELT_MS = 220;
 const HOLD_MS = 2500; // so long the last picture waits for a canvas that is still loading
 

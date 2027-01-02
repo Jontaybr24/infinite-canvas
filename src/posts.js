@@ -275,6 +275,16 @@ const RELEASE_NOTES = [
       '- Phones: the glints counter and the menu share one row, so more of the canvas is free.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.5.1',
+    title: 'Nothing Missing in Free',
+    showOnVisit: false,
+    body: [
+      '- Free: drawings just outside your screen no longer go missing from the wall in front when you open the shape.',
+      '- Smoother Landing: on slower devices, landing on a face no longer goes from blurry to sharp as often.',
+    ].join('\n'),
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

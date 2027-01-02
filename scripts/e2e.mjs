@@ -75,7 +75,8 @@ async function visit(url, { w = 1280, h = 800, touch = false, context = null } =
   // Until the page has nothing left to paint; without a graphics card the walls at the back take some seconds
   page.idle = () => page.waitForFunction(() => performance.now() - window.lastFrame > 500, null, { timeout: 25000, polling: 100 }).catch(() => {});
   // The color of the picture around a point, to see whether something changed there
-  page.patch = async (x, y, w, h) => (await page.screenshot({ clip: { x, y, width: w, height: h } })).toString('base64');
+  // A tab behind another one never gets its picture taken, so it comes to the front first
+  page.patch = async (x, y, w, h) => { await page.bringToFront(); return (await page.screenshot({ clip: { x, y, width: w, height: h } })).toString('base64'); };
   page.done = async (keep = false) => { check(page.errors.length === 0, 'no errors in the page', page.errors.slice(0, 3).join(' / ')); if (keep) await page.close(); else await ctx.close(); };
   return page;
 }
@@ -274,11 +275,13 @@ const parts = {
     check(/[?&]r=/.test(link), 'Share copies the turned volume', link);
     await p.mouse.move(640, 5);
     await p.waitForTimeout(600);
+    await p.idle();
     await p.look('link-from');
     const grid = (page) => page.evaluate(() => { const c = document.getElementById('stage'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const out = []; for (let i = 0; i < d.length; i += 4 * 37) out.push(d[i] + d[i + 1] + d[i + 2]); return out; });
     const picture = await grid(p);
     const other = await visit(link.replace(/^https?:\/\/[^/]+/, ''));
     await other.waitForTimeout(1500);
+    await other.idle();
     await other.look('link-to');
     check((await other.place()).body.includes('in-volume'), 'the link opens the volume');
     const again = await grid(other);

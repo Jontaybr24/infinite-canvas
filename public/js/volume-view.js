@@ -11,7 +11,7 @@ import { planeToSpace, spaceToPlane } from '../shared/space-math.js';
 import { bendAt, frameOfFace, planeOf, underSpot } from '../shared/volume-look.js';
 import { glideView, middleDrawing, middleOf, volumeSize } from '../shared/volume-math.js';
 import { Z_MAX, Z_MIN } from './camera.js';
-import { createFlatEnds } from './volume-ends.js';
+import { FADE_MS, createFlatEnds } from './volume-ends.js';
 import { createFly, nearestFace } from './volume-fly.js';
 import { createVolumeScene } from './volume-scene.js';
 
@@ -24,7 +24,7 @@ const SLOW_MS = 2600; // and half way it slows down for at most so long, or the 
 const REST_MS = 220;
 const PAINT_MS = 6; // of each frame, for pictures that are not ready yet
 const STILL_MS = 13; // while nothing moves
-const ARRIVE_MS = 350; // a landing waits this long for the flat canvas
+const ARRIVE_MS = 500; // a landing waits this long for the flat canvas
 const FRAME_MS = 130; // 3D drawings of other places follow the wall in front this fast
 const DRAFT = 0.6; // resolution while things move, on machines without a graphics card
 const KEEP_MS = 30_000;
@@ -114,6 +114,9 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
   const facesSeen = (M, all) => getShape(name).faces.filter((f) => all || facingOf(f, M) > 0.04).map((f) => f.index);
   const many = () => ({ most: getShape(name).faces.length > 8 ? 4 : 6 });
 
+  // How far from the middle of the volume the drawings on the screen are known in every direction
+  const inSight = () => { const { vw, vh } = renderer.size; return Math.max(0, Math.min(vw / 2 - Math.abs(off[0]), vh / 2 - Math.abs(off[1]))) / zoom(); };
+
   // The drawing in the middle of the screen becomes the middle of the volume.
   function findMiddle(strokes) {
     const { vw, vh } = renderer.size;
@@ -146,7 +149,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
     const p = pivotOf();
     mid = middleOf(name, p.x, p.y);
     seen = camera.getCoords();
-    if (strokes.length > 0 && !linked) layers.give(name, face, windowAt(camera.getCoords(), 0), strokes, many().most);
+    if (strokes.length > 0 && !linked) layers.give(name, face, windowAt(camera.getCoords(), 0), strokes, many().most, inSight());
     solidState.saveCamera(camera);
     dives.want(name);
     on = true;
@@ -362,8 +365,8 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
       } else if (to.mid) mid = mid.map((_, i) => lerp(from.mid[i], to.mid[i], e));
       if (fly) { const s = clamp(e / 0.6, 0, 1); fly.loose = from.loose * (1 - s * s * (3 - 2 * s)); } // in its place before the wall turns into the flat canvas
       if (t >= 1) flight.overAt ||= now;
-      ends.tick(now, e, !flight.waits);
-      if (t >= 1 && landing && !ends.arrived && now < flight.overAt + ARRIVE_MS) return true;
+      ends.tick(now, e, !flight.waits && t < 1); // at the end nothing moves any more: all the time for the flat canvas
+      if (t >= 1 && landing && !ends.arrived && now < flight.overAt + ARRIVE_MS + (ends.ready ? FADE_MS : 0)) return true;
       if (t >= 1) {
         const { next } = flight;
         flight = null;
@@ -554,7 +557,7 @@ export function createVolumeView({ stageEl, camera, renderer, solidState, layers
         if (extra) extra.warm(middleOf(name, at.x, at.y), zoom());
         const here = solidState.faceIndex;
         const strokes = renderer.getStrokesInSight();
-        if (strokes && !layers.get(name, here)) layers.give(name, here, at, strokes, many().most);
+        if (strokes && !layers.get(name, here)) layers.give(name, here, at, strokes, many().most, inSight());
         const M = quatToMat(tilted(name, here));
         const list = getShape(name).faces.filter((f) => facingOf(f, M) > 0.2).map((f) => f.index);
         if (layers.prepare(name, [here, ...list.filter((f) => f !== here)], at, { fine: here, budgetMs: 4, ...many() })) warming = setTimeout(step, 20);

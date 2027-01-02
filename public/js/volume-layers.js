@@ -68,7 +68,7 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
   const near = (set, at) => Math.abs(set.z - at.z) <= 1.5 && Math.hypot(set.x - at.x, set.y - at.y) <= at.half;
   const helps = (set, sid, at) => set && set.sid === sid && !set.stale && near(set, at) && set.half * 2 ** (set.z - at.z) >= at.half * 0.92;
   const spanOf = (name, face, at) => Math.min(at.crop, at.half * (at.spare ?? SPARE) * getShape(name).faces[face].poly.reduce((m, [u, v]) => Math.max(m, Math.abs(u), Math.abs(v)), 1));
-  const covers = (data, at, span) => Math.abs(data.z - at.z) <= Z_STEP && data.half - Math.max(Math.abs(data.x - at.x), Math.abs(data.y - at.y)) >= span * 0.86;
+  const covers = (data, at, span) => Math.abs(data.z - at.z) <= Z_STEP && Math.min(data.half, data.reach ?? Infinity) - Math.max(Math.abs(data.x - at.x), Math.abs(data.y - at.y)) >= span * 0.86;
 
   function begin(entry, name, face, sid, at) {
     const old = entry.next || entry.shown;
@@ -274,7 +274,8 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
       return list.some((face) => { const e = faces.get(keyOf(face)); return e.next || !fits(e.shown, solidState.sheetIdFor(name, face), at, face === fine); });
     },
     // Strokes that are on the page already spare the way to the server.
-    give(name, face, at, strokes, most = 4) {
+    // `reach`: how far around the middle of `at` they are all there; for more, the server is asked.
+    give(name, face, at, strokes, most = 4, reach = Infinity) {
       const sid = solidState.sheetIdFor(name, face);
       if (sid == null) return;
       const list = strokes.filter((s) => Number.isInteger(s.id));
@@ -284,7 +285,7 @@ export function createVolumeLayers({ solidState, getFilter, onDirty, fetchBatch 
       faces.set(key, entry);
       if (fits(entry.shown, sid, at)) return;
       const set = begin(entry, name, face, sid, { ...at, fine: true, most, room: FINE_BYTES });
-      set.data = dataOf(set, list);
+      set.data = { ...dataOf(set, list), reach };
     },
     // Never the picture of another canvas that had this place before
     get(name, face, tag = '') { const set = faces.get(`${tag}${name}:${face}`)?.shown; return set && set.sid === solidState.sheetIdFor(name, face) ? set : null; },

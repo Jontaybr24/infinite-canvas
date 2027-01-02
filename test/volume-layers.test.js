@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodePoints } from '../public/shared/codec.js';
+import { decodeFaceStroke } from '../public/js/face-textures.js';
 import { createSpaceLayer } from '../public/js/space-layer.js';
 import { createVolumeControls } from '../public/js/volume-controls.js';
 import { createVolumeLayers } from '../public/js/volume-layers.js';
@@ -36,6 +37,23 @@ function setup(strokes, { faces = [0], filter = { hideFlagged: true, maxTimeMs: 
   const load = async () => { frame(); await reply(); for (let i = 0; i < 50 && frame(); i++); };
   return { layers, ids, filter, requests, frame, reply, seen, load };
 }
+
+test('the drawings of the screen stand in for the server only as far as the screen goes', async () => {
+  const inSight = raw(1, '#00aa00'), below = raw(2, '#ff0000', { pts: [[0, 430], [200, 470]] });
+  const open = { ...AT, half: 200, spare: 2.6, crop: Infinity }; // smaller walls, but they go on past their edges
+  for (const [reach, asks, colors] of [[Infinity, 0, ['#00aa00']], [400, 1, ['#00aa00', '#ff0000']]]) {
+    const t = setup(() => [inSight, below]);
+    t.layers.give('cube', 0, AT, [decodeFaceStroke(inSight)], 4, reach);
+    for (let i = 0; i < 50 && t.frame(); i++);
+    assert.deepEqual(t.seen(), ['#00aa00'], 'the first picture comes from the page');
+    assert.equal(t.requests.length, 0);
+    t.frame(open);
+    await t.reply();
+    for (let i = 0; i < 50 && t.frame(open); i++);
+    assert.equal(t.requests.length, asks);
+    assert.deepEqual(t.seen().sort(), colors);
+  }
+});
 
 test('hidden and removed art leaves the walls at once, whatever else is on its way', async () => {
   const t = setup(() => [raw(1, '#00aa00'), raw(2, '#ff0000'), raw(3, '#0000ff')]);

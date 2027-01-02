@@ -197,9 +197,13 @@
 - v2.5.0 (owner's wishes, by Claude Opus 5.6): bookmarks next to Share, and one set of sizes.
   - The bookmark in the coordinates pill (`public/js/mark-button.js`) saves a spot. The saved ones are in the menu under My Spaces (`public/js/spot-list.js`), on every public page. `places-panel.js` became `drawings-panel.js` and holds My Drawings only. The admin viewer has no menu and so no bookmark.
   - Sizes of everything over the canvas are variables at the top of `style.css` (`--edge`, `--gap`, `--bar-*`, `--panel-*`, `--control-*`). New panels should use them. Panels hang below `--hud-nav-h` or `--hud-pill-h` (`hud-layout.js`), not below the whole top.
+- v2.5.1 (fix, by Claude Opus 5.6): the three failing 3D checks.
+  - `view3d`, a real fault: opening the volume takes the drawings on the screen for the wall in front (`give` in `volume-layers.js`), and these were taken to reach as far as the whole wall. What lay just outside the screen stayed missing. `give` now says how far they reach (`inSight` in `volume-view.js`); for more, the server is asked. The check also waits until the page is idle before it compares.
+  - `flyland`: without a graphics card the flat canvas came up to 90 ms too late, so the soft picture of the wall was seen first. The end of a landing paints with the full budget and waits up to 500 ms instead of 350 (`ARRIVE_MS`), only as long as it takes.
+  - `volume`, a fault of the check: a tab behind another one never gets its picture taken. It comes to the front first now.
 
 ## Remaining
-- Three checks of `scripts/e2e.mjs` failed here on v2.5.0 and v2.4.0 alike: `volume` (stays the way it was let go, then a screenshot timeout), `view3d` (same picture, 9 to 13 % differs) and `flyland` (F lands without a jump, 2.99 %). Not looked into yet. `spaces` and `guests` both make an Ann: run them on separate copies.
+- `scripts/e2e.mjs`: `spaces` and `guests` both make an Ann, so run them on separate copies. Run `volume`, `view3d`, `fly` and `flyland` alone: without a graphics card the walls take about 13 s, and several browsers at once make them miss their times.
 - `test/my-drawings.test.js` failed once on a busy machine: work left over after a test met a closed database ("statement has been finalized").
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.
 
