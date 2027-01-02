@@ -367,8 +367,8 @@ GET  /api/strokes/own?ids=1,2            {ids}: those of up to 100 marks that we
 DELETE /api/strokes/:id                  own, recent, or drawn with the same account at any time (Undo and visitor Eraser, works across 3D faces); in a space everything, by its owner and the people they invite
 GET  /api/canvases/:id/spaces            {spaces:[{id, home, outer, name, owner, solid, on, face, x, y, z, isPublic, bg, sheets, role?, draw, place}]}
 POST /api/canvases/:id/spaces {solid, on, face, x, y, z}   account needed -> 201 | 401 | 409 {reason, check?}; :id may be a space (whitelist or public)
-GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way
-GET  /api/canvases/:id/spaces/free?...   {place}: the nearest free one
+GET  /api/canvases/:id/spaces/check?solid=&on=&face=&x=&y=&z=&move=   is this place free, and what is in the way; or why nothing can be placed in here (too deep, private, full)
+GET  /api/canvases/:id/spaces/free?...   {place}: the nearest free one, or null (with `reason` and `error` when nothing can be placed in here)
 GET  /api/canvases/:id/my-spaces         {spaces, invited, unlocked, next?: {solid, have, price, least}, used, room, unlimited?}   unlimited: the master, as many spaces as they like and no 429
 PATCH /api/spaces/:id {isPublic, bg} | DELETE /api/spaces/:id   its owner only; DELETE can be undone for 10 minutes:
 POST /api/spaces/:id/restore | /place {root, on, face, x, y, z} (moves it) | /out (also the owner of the space it lies in)

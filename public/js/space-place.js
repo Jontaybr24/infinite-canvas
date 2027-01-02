@@ -193,7 +193,7 @@ export function startPlacing({ stageEl, camera, renderer, solidState, spaces, ro
     if (active !== mode) return;
     if (res.ok && res.data.place) glide({ x: res.data.place.x, y: res.data.place.y, z: res.data.place.z });
     else {
-      notice = res.ok ? 'No free place near here. Zoom in for a smaller one.' : res.data?.error || 'No connection. Please try again.';
+      notice = res.data?.error || (res.ok ? 'No free place near here. Zoom in for a smaller one.' : 'No connection. Please try again.');
       noticeKey = keyOf(here());
     }
   }

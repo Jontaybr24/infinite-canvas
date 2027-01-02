@@ -96,6 +96,9 @@ export function createSpaceHandler({ dbCtx, config, auth, news, nowFn }) {
         const spot = cleanSpot({ solid: get('solid'), on: get('on'), face: num('face'), x: num('x'), y: num('y'), z: num('z') });
         if (!spot) return answer(400, { error: 'Invalid place' });
         const moving = get('move') === null ? null : num('move');
+        const own = moving === null ? null : spaces.byId(moving);
+        const no = spaces.barred(root, user.id, own?.ownerId === user.id ? own : null);
+        if (no) return answer(200, { ok: false, place: null, reason: no.reason, error: no.error, marks: [] });
         if (ask === 'check') {
           await spaces.prepare(root.id, spot);
           return answer(200, spaces.check(root.id, spot, moving));

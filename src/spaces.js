@@ -198,7 +198,8 @@ function createSpaces(dbCtx) {
   // Shapes somebody may have here
   const unlockedFor = (mainId, userId, limits, unlimited = false) => (unlimited ? [...SHAPES] : unlocks.unlocked(mainId, userId, limits));
 
-  function mayPlace(outerRoot, spot, userId, space = null) {
+  // Why this person can place nothing in here, wherever they try, or null. `space` is the one that is being moved.
+  function barred(outerRoot, userId, space = null) {
     const outer = byHome(outerRoot.id);
     if (outerRoot.state !== 'open') return refuse(409, 'This canvas is closed.', 'closed');
     if (!access(outer, userId).place) return refuse(403, 'You cannot place a space in here.', 'private');
@@ -206,6 +207,12 @@ function createSpaces(dbCtx) {
     if (space && mainOf(outerRoot.id) !== space.mainId) return refuse(409, 'This space belongs to another canvas.', 'other');
     if (depthOf(outerRoot.id) + (space ? heightOf(space) : 1) > MAX_DEPTH) return refuse(409, `Spaces can lie inside each other up to ${MAX_DEPTH} deep.`, 'deep');
     if (space?.outerId !== outerRoot.id && sql.count.get(outerRoot.id).n >= MAX_PER_CANVAS) return refuse(409, 'There is no more room for spaces here.', 'full');
+    return null;
+  }
+
+  function mayPlace(outerRoot, spot, userId, space = null) {
+    const no = barred(outerRoot, userId, space);
+    if (no) return no;
     const seen = check(outerRoot.id, spot, space?.id);
     return seen.ok ? seen : { ...refuse(409, 'This place is not free.', 'taken'), check: seen };
   }
@@ -327,7 +334,7 @@ function createSpaces(dbCtx) {
 
   return {
     all: (mainId) => sql.all.all(mainId).map(shape),
-    byId, byHome, list, mainOf, access, chain, check, prepare, findFree, create, move, sendOut, release, restore, update, addMember, removeMember, members, purge,
+    byId, byHome, list, mainOf, access, chain, barred, check, prepare, findFree, create, move, sendOut, release, restore, update, addMember, removeMember, members, purge,
     publicSpace, inside, nameOf, unlockedFor, unlocks, room, trail: (space) => trailOf(chain(space)),
     mine: (mainId, userId) => sql.ofPerson.all(mainId, userId).map(shape),
     invited: (mainId, userId) => sql.ofMember.all(mainId, userId).map(shape),

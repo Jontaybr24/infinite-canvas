@@ -133,9 +133,18 @@ test('five deep and no deeper, and closing reaches the innermost', () => site(as
   let root = canvas.id;
   const made = [];
   for (const [i, p] of people.entries()) {
-    const res = await p.place(i === 0 ? FREE : spot(0, 0, { z: 2 }), root);
+    const at = i === 0 ? FREE : spot(0, 0, { z: 2 });
+    const seen = await p.check(at, 'check', root);
+    const res = await p.place(at, root);
     nets.run();
-    if (i === 5) { assert.equal(res.reason, 'deep'); break; }
+    if (i === 5) {
+      assert.equal(res.reason, 'deep');
+      assert.deepEqual([seen.ok, seen.reason, seen.error, seen.marks], [false, 'deep', res.error, []], 'it does not look free before');
+      const free = await p.check(at, 'free', root);
+      assert.deepEqual([free.place, free.reason, free.error], [null, 'deep', res.error]);
+      break;
+    }
+    assert.equal(seen.ok, true);
     assert.equal(res.status, 201, res.error);
     await p.call('PATCH', `/api/spaces/${res.space.id}`, { isPublic: true });
     made.push(res.space);
@@ -144,6 +153,13 @@ test('five deep and no deeper, and closing reaches the innermost', () => site(as
   const last = made[4];
   assert.equal((await people[5].inside(last)).trail.length, 4);
   // The third takes the two inside along: 1 + 3 is fine at the top, not at the bottom of another five
+  const other = (await people[5].place(spot(9000))).space;
+  nets.run();
+  await people[5].call('PATCH', `/api/spaces/${other.id}`, { isPublic: true });
+  const taking = (s, root) => people[made.indexOf(s)].check({ ...spot(0, 0, { z: 2 }), move: s.id }, 'check', root);
+  assert.equal((await taking(made[1], other.home)).ok, true, '1 + 4');
+  assert.equal((await taking(made[0], other.home)).reason, 'deep', '1 + 5');
+  assert.equal((await taking(made[2], last.home)).reason, 'self');
   const soon = Date.now() + 60_000;
   updateCanvas(app.dbCtx, canvas.id, { title: 'New', closesAt: soon }, Date.now(), app.config.limits);
   const home = app.dbCtx.stmts.getCanvasById.get(last.home);
