@@ -260,11 +260,19 @@ test('the owner pays with room, strangers with ink, and nobody uses up the room 
   assert.equal(count(db, "SELECT COUNT(*) AS n FROM canvases WHERE state = 'closed'"), 0);
 }));
 
-test('the master has as many spaces as they like, everybody else one', () => site(async ({ app, visitor }) => {
+test('the master has as many spaces as they like, everybody else one', () => site(async ({ app, canvas, visitor }) => {
   const [master, ann] = [await visitor(), await visitor('ann')];
   for (const name of ['bob', 'cem']) assert.equal((await (await visitor(name)).place(spot(name === 'bob' ? -5000 : -9000))).status, 201);
   await ann.place(spot(-13000));
+  // A family or a small group fits behind one address: ten people, not eleven
+  for (let i = 4; i <= 9; i++) assert.equal((await (await visitor(`person-${i}`)).place(spot(-5000, i * 4000))).status, 201);
   const dan = await visitor('dan');
+  assert.equal((await dan.check(spot(5000))).ok, true, 'the tenth');
+  // Somebody else is faster. Put in directly, as one network makes ten accounts in 15 minutes at most
+  const { db } = app.dbCtx;
+  const tenth = Number(db.prepare("INSERT INTO users (username, display_name, password_hash, created_at) VALUES ('tenth', 'Tenth', 'x', ?)").run(Date.now()).lastInsertRowid);
+  const { ip_key: ipKey } = db.prepare('SELECT ip_key FROM spaces LIMIT 1').get();
+  assert.equal(spacesFor(app.dbCtx).create({ id: canvas.id, state: 'open' }, spot(-5000, 40000), { userId: tenth, ipKey }, app.config.limits, Date.now()).ok, true);
   const refused = await dan.place(spot(5000));
   for (const what of ['check', 'free']) {
     const seen = await dan.check(spot(5000), what);
@@ -275,7 +283,7 @@ test('the master has as many spaces as they like, everybody else one', () => sit
   await master.call('POST', '/api/auth/login', { username: 'master', password: 'pw' });
   const empty = await master.mine();
   assert.deepEqual([empty.status, empty.spaces, empty.unlimited], [200, [], true], 'the list opens before there is a first space');
-  // Faster than others may, and although three people of this network have one
+  // Faster than others may, and although ten people of this network have one
   const made = [];
   for (let i = 0; i < 25; i++) {
     const res = await master.place(spot(5000 + i * 3000));

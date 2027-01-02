@@ -241,6 +241,13 @@ const RELEASE_NOTES = [
       '- This covers spaces more than 5 deep, a canvas with no room for new spaces, and too many people with a space on your network.',
     ].join('\n'),
   },
+  {
+    kind: 'patch_note',
+    version: 'v2.3.3',
+    title: 'More Spaces for Families and Groups',
+    showOnVisit: false,
+    body: '- Shared Internet: up to 10 people on the same network can now have spaces on a canvas. Before, it was 3.',
+  },
 ];
 
 export function publishReleaseNotes(dbCtx, nowMs = Date.now()) {

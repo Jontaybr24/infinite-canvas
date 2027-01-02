@@ -14,7 +14,7 @@ import { createRoom } from './space-room.js';
 import { createUnlocks } from './space-unlocks.js';
 
 export const MAX_MEMBERS = 50;
-export const MAX_PER_NETWORK = 3; // people with a space from one network on one canvas
+export const MAX_PER_NETWORK = 10; // people with a space from one network on one canvas
 export const MAX_PER_CANVAS = 2000; // spaces that lie directly on one canvas
 const MAX_SHOWN = 30; // so many drawings in the way are pointed out
 const SEARCH_MS = 2500; // work on one search; waiting for others does not count,

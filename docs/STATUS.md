@@ -188,6 +188,7 @@
   - The eraser takes every mark drawn with the account, also packed ones (`public/js/own-marks.js`, `ownStrokeIds` in `src/strokes.js`, `test/own-marks.test.js`, part `own`). Marks drawn before signing in carry no account and keep to the ten minutes. In the 3D view only the mark in front is erased, as before.
 - v2.3.1 (fix, by Claude Opus 5.6): placing said "This place is free" five spaces deep, where the server then refused. `check` and `free` now ask the same rule as placing (`barred` in `src/spaces.js`: depth, private, full, inside itself) and the page shows its reason.
 - v2.3.2 (owner's wish, by Claude Opus 5.6): `check` and `free` also say when the person can have no new space here (`noNew` in `src/spaces.js`, shared with `create`: network, room, one of each shape, locked). The What's New note covers v2.3.1 too. Owner's rule: no push to `dev` without a What's New note.
+- v2.3.3 (owner's wish, by Claude Opus 5.6): ten people per network may have spaces on one canvas instead of three (`MAX_PER_NETWORK` in `src/spaces.js`). The limit is there against one person with many accounts, who would use up the 2 MB promised to everybody.
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.
@@ -212,7 +213,7 @@
 - Per owner direction (`v0.9.2`–`v1.0.0`), expanded zoom range symmetrically to `2^-12..2^12` (`-11..+11` draw range), kept `public/shared/background.js` untouched, added 3D Turning Solids (`BLUEPRINT-3D.md`), anonymous drawing stats, Gallery Contributors, Master fresh-visit posts & `/whats-new`, 18+ prompt, PWA install support, optional user accounts/bookmarks/artwork credit, and unified flowing ASCII infinity sign-in screens.
 
 ## Known Problems
-- **Spaces:** people from three accounts per network and canvas: a school or a family behind one address may need a moderator's help. Spaces do not show in All Shapes, because the middle of a canvas is always free of them.
+- **Spaces:** people from ten accounts per network and canvas: a school or an office behind one address may need a moderator's help. Spaces do not show in All Shapes, because the middle of a canvas is always free of them.
 - **KYS:** about 4 of 10 handwritten "KYS" are found (8 of 12 upright hands), "kill yourself" nearly always.
 - **Reports:** the list shows the oldest 200 open ones; clearing cookies lets one network raise a count (at most 30 reports an hour per network).
 - **Volume:** it repaints while it waits for the server, which costs battery offline.
