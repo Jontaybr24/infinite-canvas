@@ -187,6 +187,7 @@
   - A space from 40 px on turns with a drag and settles on the nearest side (`public/js/space-spin.js`, `test/space-spin.test.js`, part `spin` of `scripts/e2e.mjs`). Everybody turns it only for themselves, until the page is loaded again. A tap enters the side in front; right, middle or Space drag still moves the canvas. To draw on the canvas one starts beside the space, as before.
   - The eraser takes every mark drawn with the account, also packed ones (`public/js/own-marks.js`, `ownStrokeIds` in `src/strokes.js`, `test/own-marks.test.js`, part `own`). Marks drawn before signing in carry no account and keep to the ten minutes. In the 3D view only the mark in front is erased, as before.
 - v2.3.1 (fix, by Claude Opus 5.6): placing said "This place is free" five spaces deep, where the server then refused. `check` and `free` now ask the same rule as placing (`barred` in `src/spaces.js`: depth, private, full, inside itself) and the page shows its reason.
+- v2.3.2 (owner's wish, by Claude Opus 5.6): `check` and `free` also say when the person can have no new space here (`noNew` in `src/spaces.js`, shared with `create`: network, room, one of each shape, locked). The What's New note covers v2.3.1 too. Owner's rule: no push to `dev` without a What's New note.
 
 ## Remaining
 - Real phones have not been tried here. Safari's engine has (v2.0.1), Firefox has not.

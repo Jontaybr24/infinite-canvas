@@ -217,14 +217,22 @@ function createSpaces(dbCtx) {
     return seen.ok ? seen : { ...refuse(409, 'This place is not free.', 'taken'), check: seen };
   }
 
+  // Why this person can have no new space of this shape on this canvas, or null
+  function noNew(mainId, solid, { userId, ipKey, unlimited = false }, limits, nowMs) {
+    if (!unlockedFor(mainId, userId, limits, unlimited).includes(solid)) return refuse(403, 'You have not unlocked this shape yet.', 'locked');
+    if (!unlimited && sql.ofPerson.all(mainId, userId).some((s) => s.solid === solid)) return refuse(409, 'You already have this space on this canvas.', 'one');
+    if (!unlimited && sql.people.get(mainId, ipKey, userId).n >= MAX_PER_NETWORK) return refuse(409, 'Too many people from your network have a space here.', 'network');
+    if (!room.hasRoomFor(mainId, userId, limits, nowMs, unlimited)) return refuse(409, 'There is no room for new spaces on this canvas right now.', 'room');
+    return null;
+  }
+
   // `unlimited`: the site's owner has as many spaces as they like. Only the room of the canvas ends that.
-  function create(outerRoot, spot, { userId, ipKey, unlimited = false }, limits, nowMs) {
+  function create(outerRoot, spot, who, limits, nowMs) {
+    const { userId, ipKey, unlimited = false } = who;
     const mainId = mainOf(outerRoot.id);
     return dbCtx.tx(() => {
-      if (!unlockedFor(mainId, userId, limits, unlimited).includes(spot.solid)) return refuse(403, 'You have not unlocked this shape yet.', 'locked');
-      if (!unlimited && sql.ofPerson.all(mainId, userId).some((s) => s.solid === spot.solid)) return refuse(409, 'You already have this space on this canvas.', 'one');
-      if (!unlimited && sql.people.get(mainId, ipKey, userId).n >= MAX_PER_NETWORK) return refuse(409, 'Too many people from your network have a space here.', 'network');
-      if (!room.hasRoomFor(mainId, userId, limits, nowMs, unlimited)) return refuse(409, 'There is no room for new spaces on this canvas right now.', 'room');
+      const no = noNew(mainId, spot.solid, who, limits, nowMs);
+      if (no) return no;
       const may = mayPlace(outerRoot, spot, userId);
       if (!may.ok) return may;
       const main = stmts.getCanvasById.get(mainId);
@@ -334,7 +342,7 @@ function createSpaces(dbCtx) {
 
   return {
     all: (mainId) => sql.all.all(mainId).map(shape),
-    byId, byHome, list, mainOf, access, chain, barred, check, prepare, findFree, create, move, sendOut, release, restore, update, addMember, removeMember, members, purge,
+    byId, byHome, list, mainOf, access, chain, barred, noNew, check, prepare, findFree, create, move, sendOut, release, restore, update, addMember, removeMember, members, purge,
     publicSpace, inside, nameOf, unlockedFor, unlocks, room, trail: (space) => trailOf(chain(space)),
     mine: (mainId, userId) => sql.ofPerson.all(mainId, userId).map(shape),
     invited: (mainId, userId) => sql.ofMember.all(mainId, userId).map(shape),
